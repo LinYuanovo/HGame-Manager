@@ -330,6 +330,8 @@ enum NavRoute {
 
 路由枚举还包含图标。七个内容页由 `AppRouter` 切换；「设置」通过侧边栏打开弹窗，游戏详情也是弹窗。
 
+详情、图库和设置通过 `DraftExitGuard` 处理关闭、返回和遮罩：以各自的待提交值判断是否询问。`WindowController.runCloseIfAllowed` 先从内到外收集所有草稿的决定，再清理并关闭主窗；任一层选择继续编辑时保留所有草稿。整库导入和正在提交的表单会阻止关闭。
+
 ## 核心服务
 
 ### GameScannerService
@@ -397,6 +399,8 @@ enum NavRoute {
 - `DatabaseHelper.runMaintenance` 阻止新的数据库访问跨越替换阶段；文件系统与 SQLite 之间仍不具备断电原子性
 
 ### 列表封面
+
+详情的「管理图片」以路径标识封面。`GalleryDraftStore` 把本地或网络新增图片暂存在系统临时目录，确认时独占创建目标并复制；`GameRepository.setGameImages` 在同一 SQLite 事务提交顺序和封面索引。事务失败只回收本次发布的文件，草稿可重试；成功后才清理已移出的托管文件，保留外部图片、其他已登记图片和正文／本游戏元数据仍可能引用的图片。清理出错单独报告，不回滚已提交图集。
 - ListView/GridView 按需构建 `Image`，使用 Flutter 图片缓存管理生命周期
 - 默认保留原始分辨率；启用「节省封面内存」后按宽度 768 解码，原文件保持不变，详情媒体独立处理
 - 下载器写入及共享刮削发布同路径图片后同时失效原图和省内存缓存；列表以图片路径、图片记录 ID 和刷新状态更新组件
@@ -542,6 +546,7 @@ class GlassConstants {
 - 基于 JSON 文件的配置存储
 - 存储位置: `<exe_dir>/hgame_manager_data/settings.json`
 - 替代 SharedPreferences，保持数据本地化
+- 设置表单比较打开时的基线，只把更改过的键交给 `commitValues`。它与去抖自动保存、`flush`、窗口状态保存共用写入队列；先写同目录临时文件并替换原文件，成功才在内存发布表单值。写入失败向调用者报告，其他即时偏好仍保留。
 
 ### 配置项
 - `cover_memory_saving` - 封面节省内存模式，默认 false 使用原图分辨率；true 按 768px 宽解码，列表与海报共用。

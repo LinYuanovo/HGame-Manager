@@ -1,13 +1,13 @@
 # HGame-Manager 界面与操作链交接
 
-**接手位置：首轮 K01–K05 已本地提交，第二轮推进 K08。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
+**接手位置：K01–K05、K08 已本地提交；第三批为 K09/K10。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
 
 ## 工作区与最短接手路径
 
 - 仓库为 `E:\Programs\Trae Projects\HGame-Manager`。首轮提交 `4b7aaf2` 位于本地 `codex/kubai-design-review`；父提交 `1447e51` 提供刮削确认、自定义名称与重新定位。`git diff 1447e51..4b7aaf2` 只看首批改动，包含三份总文档及 `kubai-tasks/`。审查时同目录已有其他未提交修改，仍应单独保留。
 - 进仓先执行 `git status --short --branch`、`git rev-parse --short HEAD`，阅读[项目约束](../../AGENTS.md)和[架构](../../ARCHITECTURE.md)。若有 `.codegraph/`，先定位符号；索引提示已变更时以当前文件为准。不要用清理、切分支或全量暂存来制造“干净基线”。
 - 本轮沿用两条既有行为（不是新的产品审批）：D1 保留主动跨页选择，危险操作显示筛选外数量并可取消调整；D2 以右键已有的「预设系列不可修改」对齐批量入口，同名普通标签仍可删。K06、K07 分别依赖 D3、D4；其他独立项可按计划先做。
-- 每完成一项，在下方对应行补「日期、采用的决定、实际改动、专项命令/结果、未跑项及原因」，保留审查报告原意。真实行为落地后按项目约定更新 README/指南/FAQ、架构和必要的开发约束；用户没有要求提交、推送、改版本或发布。
+- 每完成一项，在下方对应行补「日期、采用的决定、实际改动、专项命令/结果、未跑项及原因」，保留审查报告原意。真实行为落地后按项目约定更新 README/指南/FAQ、架构和必要的开发约束。提交边界在每轮验收中单列。
 
 ## 已有证据如何使用
 
@@ -42,9 +42,9 @@
 | K05 | 已实施并通过 Windows 8 项 | [详情页实际保存、回环 HTTP 与 SQLite](../../integration_test/detail_rescrape_after_save_windows_test.dart)：立即使用新 URL 抓当前 ID 一次，确认/自动保存均生效；忙时不重入。稍后、未改、清空和保存失败均零请求；抓取失败保留资料，手动再试成功，手动名称未被覆盖。 |
 | K06 | 等 D3 决策再改行为 | 真实路由往返、在途请求、队列及候选对账，前台停止或后台继续均按所选契约 |
 | K07 | 等 D4 决策再改行为 | 自动/手动两入口，进度路由退出方式、底层任务与恢复入口相符 |
-| K08 | 已实施；本地改动，未提交 | [游戏及复用列表](../../test/ui/widgets/library_search_states_test.dart)、[分类](../../test/ui/pages/categories/categories_search_states_test.dart)、[攻略](../../test/ui/pages/games/guide_search_loading_test.dart)、[刮削清单](../../test/ui/pages/scraper/scraper_scan_states_test.dart)均有经实际控件触发的回归；详情见本轮验收。 |
-| K09 | 待实施 | 退出动作与草稿矩阵、隔离图片目录前后清单、保存失败后继续编辑 |
-| K10 | 待实施 | 即时、保存、取消、重启四种预期；校验指向字段；设置不反向影响已在确认中的任务 |
+| K08 | 已本地提交 `3d4cfa2` | [游戏及复用列表](../../test/ui/widgets/library_search_states_test.dart)、[分类](../../test/ui/pages/categories/categories_search_states_test.dart)、[攻略](../../test/ui/pages/games/guide_search_loading_test.dart)、[刮削清单](../../test/ui/pages/scraper/scraper_scan_states_test.dart)均有经实际控件触发的回归；详情见第二轮验收。 |
+| K09 | 第三批工作区已实施 | [退出守卫](../../test/ui/widgets/draft_exit_guard_test.dart)验证遮罩、Esc、返回及嵌套关窗；[详情](../../integration_test/detail_draft_windows_test.dart)与[图库](../../integration_test/gallery_draft_windows_test.dart)比对真实 SQLite、临时游戏目录和元数据。 |
+| K10 | 第三批工作区已实施 | [设置表单](../../test/ui/pages/settings/settings_commit_draft_test.dart)区分即时与待保存项、校验首错、失败重试；[Windows 设置](../../integration_test/settings_draft_windows_test.dart)验证关窗保稿、重开配置与回环代理测试。见六组[设置说明](../guide/settings.md)。 |
 | K11 | 待实施 | 操作型提示悬停/焦点暂停和关闭，失败可就地处理，技术详情脱敏 |
 | K12 | 待实施 | 悬停、离开宽限、键盘与 Esc 回焦、单击完整评论/双击复制、减弱动效 |
 | K13 | 待实施 | 图库草稿与分类落盘各验拖出/Esc、键盘、首尾；封面身份、隐藏项、嵌套裁切 |
@@ -64,7 +64,16 @@
 - **首批提交复核：** 从 `4b7aaf2` 对应树独立检出了 8 组组件、服务与迁移专项；分组复核共 110 项通过。该树的[详情重刮 Windows 专项](../../integration_test/detail_rescrape_after_save_windows_test.dart)另有 8 项通过。第二轮的工作区改动没有混入这笔提交。
 - **第二轮：11 个专项文件共 98 项通过。** 其中游戏库及复用列表 6、分类 5、攻略界面 9、[2DFan 回环 HTTP](../../test/services/guide_search_response_test.dart) 1、刮削清单 5；另外 72 项为列表、分类删除、主题与下拉控件回归。清词恢复页码和输入焦点，真空分类可创建首项；攻略以已提交上下文重试，晚到结果不覆盖新查询；来源页拒绝访问与成功零结果分别验证。
 - **Windows 原生另有 3 项通过。** [扫描](../../integration_test/scraper_scan_states_windows_test.dart)使用临时游戏库的真实来源与元数据，验证一键包含已刮削游戏、目录缺失和恢复；[对齐回归](../../integration_test/dropdown_control_exe_test.dart)覆盖设置和游戏工具栏；[搜索提示像素测试](../../integration_test/search_hint_contrast_windows_test.dart)渲染真实游戏列表。1280×800 的浅色工具栏，背景 `#EFEFF4`、字形 `#A0A3AF` → `#374244`，对比度 **2.19 → 9.05:1**；深色背景 `#202230`、字形 `#6B707D` → `#E0E0E0`，**3.18 → 11.93:1**。此结果是该玻璃表面的实际取样，不是所有平台或字体的保证。
-- **接手位置：** K08 源码、专项和指南留在工作区，尚未提交。可接 K09 与 K10（详情/设置的草稿和生效时机）；D3、D4、D5 未改变。没有使用真实站点账号或游戏库，也未运行全量 Flutter 测试。
+- **提交复核：** 本地 `3d4cfa2` 的父提交为 `4b7aaf2`。独立候选树复验 48 项组件/服务，以及 Windows 搜索提示像素和刮削扫描各 1 项；扫描仍能从已有元数据恢复游戏资料。此复验和工作区的 98＋3 分开记录。未使用真实账号或游戏库。
+
+### 2026-11-26 第三轮：K09/K10 草稿与设置
+
+- **详情 → 编辑 → 退出。** [Windows 详情专项](../../integration_test/detail_draft_windows_test.dart) 14 项：资料、标签、正文和攻略的保留／放弃、恢复原值、保存失败再试；旧目录迁移迟到不会改写已开始编辑的正文。全屏预览优先返回；再次 Esc 才处理详情草稿。保存、回读使用隔离目录和 SQLite。
+- **图库 → 暂存 → 发布。** [Windows 图库专项](../../integration_test/gallery_draft_windows_test.dart) 10 项：实走文件选择结果和回环 HTTP；比对取消、继续编辑、迟到下载、写库失败重试、实际拖排后的封面、成功后清理失败。普通托管图保存移除后，扫描日志确认处理 1/1、跳过 0，图未复活；仍被另一游戏以不同大小写／斜杠登记，或本游戏元数据仍引用的原文件保留。盘上仍有的被引用图片可能随以后重扫再列入图库。
+- **设置 → 测试／保存 → 重开。** [Windows 设置专项](../../integration_test/settings_draft_windows_test.dart) 1 项跨流程：弃稿后原设置未改，保存后从 JSON 重读；系统发送真实关闭请求，选择继续后窗口和草稿仍在；回环服务实际收到请求，测试本身不写入代理偏好。原生关窗测试有独立保护，未执行系统进程终止。[设置说明](../guide/settings.md)已对照注册表六组 30 项，代表路径做了交互验证，并非 30 项逐项原生实测。
+- **专项与回归。** `flutter test --no-pub --concurrency=1` 串行验证 12 个文件、120 项：含共享退出、设置写盘故障与并发、翻译校验、浅深色确认、控件对齐、WebDAV 列表和代理。另有 [命名与重新定位](../../integration_test/game_naming_windows_test.dart) 2 项、[图片刷新](../../integration_test/image_refresh_windows_test.dart) 4 项和[保存新来源后重刮](../../integration_test/detail_rescrape_after_save_windows_test.dart) 8 项 Windows 回归。不同轮次的重跑不重复计数。
+- **静态与文档。** Dart 3.11.5 对本批 21 个文件的格式复检通过；定向 `dart analyze` 为 0 错误、2 条基线警告（详情图片多余非空断言、未传值的 `isLink` 参数）和 88 条提示。`npm run docs:build` 通过，计划、交接和两张任务卡的 89 个相对文件链接有效。
+- **交付边界。** K09/K10 在工作区，尚未提交。第三批开始前的工作区基线树为 `0809f90729c05ce593f6913ab7266b4740395693`，包含同目录其他工作；下次提交须区分该树、本批新增文件与当前分支 HEAD。D3、D4、D5 未变。未验真实账号与个人游戏库、断电、多屏 DPI、读屏器、真实字体重启；图片清理不扫描其他游戏目录中未登记的元数据。后续可独立接 [K11 消息与错误恢复](../../kubai-tasks/016-feedback-and-errors.md)。
 
 ## 验证指引
 

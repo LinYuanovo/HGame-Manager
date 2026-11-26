@@ -2,7 +2,7 @@ import '../services/app_logger.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show mapEquals, visibleForTesting;
 import 'package:flutter/widgets.dart' show VoidCallback;
 import 'app_paths.dart';
 import 'cleared_game_path_utils.dart';
@@ -55,6 +55,7 @@ class AppSettings {
   Map<String, dynamic> _data = {};
   final String _filePath;
   bool _dirty = false;
+  Future<void> _pendingWrite = Future<void>.value();
   final Debouncer _saveDebouncer =
       Debouncer(delay: const Duration(milliseconds: 500));
 
@@ -122,59 +123,57 @@ class AppSettings {
     }
   }
 
-  Future<void> _saveToFile() async {
-    if (!_dirty) return;
+  Future<void> _enqueueWrite(Future<void> Function() write) {
+    final result = _pendingWrite.then((_) => write());
+    _pendingWrite =
+        result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return result;
+  }
+
+  Future<void> commitValues(Map<String, dynamic> values) {
+    final changes = Map<String, dynamic>.of(values);
+    return _enqueueWrite(() async {
+      if (changes.isEmpty && !_dirty) return;
+      final candidate = {..._data, ...changes};
+      await _writeSnapshot(candidate);
+      _data.addAll(changes);
+      _dirty = !mapEquals(_data, candidate);
+    });
+  }
+
+  Future<void> _saveToFile() => _enqueueWrite(() async {
+        if (!_dirty) return;
+        try {
+          final snapshot = Map<String, dynamic>.of(_data);
+          await _writeSnapshot(snapshot);
+          _dirty = !mapEquals(_data, snapshot);
+        } catch (error, stackTrace) {
+          AppLogger.instance.error(
+              'Settings',
+              '[AppSettings] Save error: ${error.runtimeType}',
+              null,
+              stackTrace);
+        }
+      });
+
+  Future<void> _writeSnapshot(Map<String, dynamic> snapshot) async {
+    final contents = jsonEncode(snapshot);
+    final destination = File(_filePath);
+    await destination.parent.create(recursive: true);
+    final temp = File('$_filePath.tmp');
     try {
-      final file = File(_filePath);
-      final dir = file.parent;
-      if (!await dir.exists()) {
-        await dir.create(recursive: true);
-      }
-
-      // 保存前创建备份
-      if (await file.exists()) {
-        final backupFile = File('$_filePath.bak');
+      await temp.writeAsString(contents, flush: true);
+      if (await destination.exists()) {
         try {
-          await file.copy(backupFile.path);
-        } catch (_) {
-          // 备份创建失败时继续保存
+          await destination.copy('$_filePath.bak');
+        } on FileSystemException catch (error) {
+          AppLogger.instance
+              .warning('Settings', '无法更新设置备份：${error.runtimeType}');
         }
       }
-
-      final tempFile = File('$_filePath.tmp');
-      // 清理可能残留的旧临时文件
-      if (await tempFile.exists()) {
-        try {
-          await tempFile.delete();
-        } catch (_) {
-          // 旧临时文件清理失败时继续
-        }
-      }
-      await tempFile.writeAsString(jsonEncode(_data), flush: true);
-
-      try {
-        await tempFile.rename(_filePath);
-      } catch (e) {
-        // 如果 rename 失败（文件被占用），尝试先删除再重命名
-        try {
-          if (await file.exists()) {
-            await file.delete();
-          }
-          await tempFile.rename(_filePath);
-        } catch (e2) {
-          // 如果还是失败，尝试直接写入目标文件
-          await file.writeAsString(jsonEncode(_data), flush: true);
-          try {
-            await tempFile.delete();
-          } catch (_) {
-            // 临时文件清理失败时忽略
-          }
-        }
-      }
-      _dirty = false;
-    } catch (e, stackTrace) {
-      AppLogger.instance.error('Settings',
-          '[AppSettings] Save error: ${e.runtimeType}', null, stackTrace);
+      await temp.rename(destination.path);
+    } finally {
+      if (await temp.exists()) await temp.delete();
     }
   }
 
@@ -265,26 +264,6 @@ class AppSettings {
     }
     _dirty = true;
     _saveDebouncer.run(() => _saveToFile());
-  }
-
-  /// Synchronous version for use in window close handlers.
-  /// Uses synchronous file I/O to ensure data is written before window closes.
-  void setValuesSync(Map<String, dynamic> values) {
-    for (final entry in values.entries) {
-      _data[entry.key] = entry.value;
-    }
-    _dirty = true;
-    try {
-      final file = File(_filePath);
-      final dir = file.parent;
-      if (!dir.existsSync()) {
-        dir.createSync(recursive: true);
-      }
-      file.writeAsStringSync(jsonEncode(_data), flush: true);
-      _dirty = false;
-    } catch (e) {
-      // 忽略错误，窗口正在关闭
-    }
   }
 
   /// Returns all keys currently stored.

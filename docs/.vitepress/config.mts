@@ -72,6 +72,7 @@ export default defineConfig({
             { text: '攻略管理', link: '/guide/guide' },
             { text: '导入工具与转区启动', link: '/guide/tools' },
             { text: '自定义管理', link: '/guide/customize' },
+            { text: '设置说明', link: '/guide/settings' },
             { text: '软件更新', link: '/guide/update-app' },
             { text: 'WebDav', link: '/guide/webdav' },
             { text: '网络代理', link: '/guide/network-proxy' },

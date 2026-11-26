@@ -8,12 +8,19 @@ import '../../core/utils/app_settings.dart';
 import '../../core/utils/proxy_client.dart';
 import '../../core/services/app_logger.dart';
 
+abstract interface class WindowDraft {
+  bool get blocksWindowClose;
+  Future<bool> approveWindowClose();
+  Future<bool> finishWindowClose();
+}
+
 class WindowController extends ChangeNotifier with WindowListener {
   static bool _closeBlocked = false;
+  static bool _checkingClose = false;
+  static final _drafts = <WindowDraft>[];
 
   final AppSettings _prefs;
   bool _isMaximized = false;
-  bool _isClosing = false;
   Size? _lastNormalSize;
   Offset? _lastNormalPosition;
 
@@ -26,6 +33,32 @@ class WindowController extends ChangeNotifier with WindowListener {
 
   static void setCloseBlocked(bool blocked) {
     _closeBlocked = blocked;
+  }
+
+  static void registerDraft(WindowDraft draft) => _drafts.add(draft);
+
+  static void unregisterDraft(WindowDraft draft) => _drafts.remove(draft);
+
+  static Future<void> runCloseIfAllowed(Future<void> Function() close) async {
+    if (_checkingClose || _closeBlocked) return;
+    _checkingClose = true;
+    try {
+      final drafts = _drafts.reversed.toList(growable: false);
+      bool blocked() =>
+          _closeBlocked ||
+          drafts.length != _drafts.length ||
+          drafts.any(
+              (draft) => !_drafts.contains(draft) || draft.blocksWindowClose);
+      for (final draft in drafts) {
+        if (blocked() || !await draft.approveWindowClose()) return;
+      }
+      for (final draft in drafts) {
+        if (blocked() || !await draft.finishWindowClose()) return;
+      }
+      if (!blocked()) await close();
+    } finally {
+      _checkingClose = false;
+    }
   }
 
   Future<void> initialize() async {
@@ -66,9 +99,9 @@ class WindowController extends ChangeNotifier with WindowListener {
     await windowManager.focus();
   }
 
-  void _saveWindowSettings() {
+  Future<void> _saveWindowSettings() async {
     try {
-      _prefs.setValuesSync({
+      await _prefs.commitValues({
         'window_maximized': _isMaximized,
         'window_width': _lastNormalSize?.width ?? defaultWindowWidth,
         'window_height': _lastNormalSize?.height ?? defaultWindowHeight,
@@ -106,11 +139,10 @@ class WindowController extends ChangeNotifier with WindowListener {
     _closeWindow();
   }
 
-  Future<void> _closeWindow() async {
-    if (_closeBlocked) return;
-    if (_isClosing) return;
-    _isClosing = true;
-    _saveWindowSettings();
+  Future<void> _closeWindow() => runCloseIfAllowed(_finishClose);
+
+  Future<void> _finishClose() async {
+    await _saveWindowSettings();
     closeAllClients();
     AppLogger.instance.info('Lifecycle', '关闭主窗口，刷新日志');
     await AppLogger.instance.flush().timeout(
@@ -161,7 +193,7 @@ class WindowController extends ChangeNotifier with WindowListener {
     // 保存最大化后的实际尺寸
     _lastNormalSize = await windowManager.getSize();
     _lastNormalPosition = await windowManager.getPosition();
-    _saveWindowSettings();
+    unawaited(_saveWindowSettings());
     // 延迟通知，避免在动画过程中调用 setState
     WidgetsBinding.instance.addPostFrameCallback((_) {
       notifyListeners();
@@ -171,7 +203,7 @@ class WindowController extends ChangeNotifier with WindowListener {
   @override
   void onWindowUnmaximize() async {
     _isMaximized = false;
-    _saveWindowSettings();
+    unawaited(_saveWindowSettings());
     // 延迟通知，避免在动画过程中调用 setState
     WidgetsBinding.instance.addPostFrameCallback((_) {
       notifyListeners();

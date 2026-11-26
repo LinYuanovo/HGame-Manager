@@ -23,6 +23,9 @@ class LayoutConstants {
   static const double reviewDialogHeight = 820;
   static const double reviewSplitWidth = 880;
   static const double reviewImageHeight = 160;
+  static const double compactFormDialogWidth = 440;
+  static const double galleryDialogWidthFraction = .5;
+  static const double galleryDialogHeightFraction = .7;
   static const double scraperControlPanelWidth = 300;
   static const double scraperControlWidth = 240;
   // 表单控件与批量导入布局
@@ -186,6 +189,22 @@ abstract final class AppTypography {
 }
 
 abstract final class AppButtonStyles {
+  static WidgetStateProperty<Color?> controlOverlay(BuildContext context) {
+    final primary = AppTheme.getPrimaryColor(context);
+    return WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.focused)) {
+        return primary.withValues(alpha: 0.14);
+      }
+      if (states.contains(WidgetState.pressed)) {
+        return primary.withValues(alpha: 0.12);
+      }
+      if (states.contains(WidgetState.hovered)) {
+        return primary.withValues(alpha: 0.08);
+      }
+      return Colors.transparent;
+    });
+  }
+
   static const _compactPadding = EdgeInsets.symmetric(
     horizontal: GlassConstants.spacingCompact,
     vertical: GlassConstants.spacingTiny,
@@ -2249,7 +2268,7 @@ Future<T?> showGlassDialog<T>({
           actions: {
             _DismissDialogIntent: CallbackAction<_DismissDialogIntent>(
               onInvoke: (_) {
-                Navigator.of(context).pop();
+                Navigator.of(context).maybePop();
                 return null;
               },
             ),

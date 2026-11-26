@@ -1058,6 +1058,28 @@ class GameRepository implements PlayTimeRepository {
     });
   }
 
+  Future<Set<String>> getReferencedGalleryPaths(Iterable<String> paths) async {
+    final db = await _db;
+    final candidates = paths.map(GamePathUtils.comparisonKey).toSet();
+    final referenced = <String>{};
+    final images = await db.query('game_images', columns: ['image_path']);
+    for (final row in images) {
+      final key = GamePathUtils.comparisonKey(row['image_path'] as String);
+      if (candidates.contains(key)) referenced.add(key);
+    }
+    for (final key in candidates.difference(referenced)) {
+      final name = path.windows.basename(key);
+      final matches = await db.query('games',
+          columns: ['id'],
+          where:
+              'instr(lower(intro), ?) OR instr(lower(features), ?) OR instr(lower(changelog), ?) OR instr(lower(guide), ?)',
+          whereArgs: [name, name, name, name],
+          limit: 1);
+      if (matches.isNotEmpty) referenced.add(key);
+    }
+    return referenced;
+  }
+
   Future<void> deleteGameImage(int imageId) async {
     final db = await _db;
     await db.delete('game_images', where: 'id = ?', whereArgs: [imageId]);

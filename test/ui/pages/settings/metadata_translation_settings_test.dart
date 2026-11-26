@@ -167,7 +167,11 @@ void main() {
     await tester.tap(find.widgetWithText(ElevatedButton, '保存').last);
     await tester.pumpAndSettle();
     expect(find.byType(SettingsDialogContent), findsOneWidget);
-    expect(find.text('请填写有效的 LLM 接口地址和模型名称'), findsOneWidget);
+    expect(tester.widget<TextField>(field('接口地址')).decoration?.errorText,
+        '请输入有效的接口地址');
+    expect(
+        tester.widget<TextField>(field('模型名称')).decoration?.errorText, isNull);
+    expect(tester.widget<TextField>(field('接口地址')).focusNode?.hasFocus, isTrue);
     expect(MetadataTranslationConfig.fromSettings(settings).enabled, isFalse);
     await tester.pump(const Duration(seconds: 4));
     expect(tester.takeException(), isNull);
@@ -227,6 +231,11 @@ class _MemorySettings implements AppSettings {
   int? getInt(String key) => values[key] as int?;
   @override
   Object? get(String key) => values[key];
+  @override
+  Future<void> commitValues(Map<String, dynamic> changes) async {
+    values.addAll(changes);
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

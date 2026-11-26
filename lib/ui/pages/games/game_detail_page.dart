@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter/rendering.dart';
@@ -16,6 +17,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../../core/models/models.dart';
 import '../../../core/models/rename_rule.dart';
+import '../../widgets/draft_exit_guard.dart';
 import '../../../core/providers/providers.dart';
 import '../../../core/providers/scrape_review_provider.dart';
 import '../scraper/scrape_review_dialog.dart';
@@ -108,6 +110,10 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
   List<Tag> _editedTags = [];
   bool _isSavingTags = false;
   late Game _currentGame;
+  late List<Tag> _draftTagsBaseline;
+  late Map<String, String> _draftTextBaseline;
+  final _draftGuard = GlobalKey<DraftExitGuardState>();
+  BuildContext? _pictureViewerContext;
 
   bool _isImageViewerOpen = false;
   final _pictureOrigins = PictureOrigins();
@@ -151,6 +157,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
 
   void _enterEditMode() {
     if (_isSavingTags || _isRescraping) return;
+    _draftTagsBaseline = List.of(_currentGame.tags);
     setState(() {
       _viewingOriginal = false;
       _editedTags = List.from(_currentGame.tags);
@@ -169,6 +176,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       _downloadUrlController.text = _currentGame.downloadUrl ?? '';
       _renameRules = FolderRenameService.loadRules();
     });
+    _draftTextBaseline = _currentDraftTexts();
   }
 
   void _updateDetailSelection(SelectedContent? content) {
@@ -646,10 +654,12 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       if (fresh != null && mounted) {
         setState(() {
           _currentGame = fresh;
-          _introController.text = fresh.intro ?? '';
-          _featuresController.text = fresh.features ?? '';
-          _changelogController.text = fresh.changelog ?? '';
-          _guideController.text = fresh.guide ?? '';
+          if (!_isEditing) {
+            _introController.text = fresh.intro ?? '';
+            _featuresController.text = fresh.features ?? '';
+            _changelogController.text = fresh.changelog ?? '';
+            _guideController.text = fresh.guide ?? '';
+          }
         });
         await _loadMetadataHtml();
         await _preloadMediaFiles();
@@ -671,8 +681,19 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           ? null
           : (details) => widget.onContextMenu!(
               context, details.globalPosition, _enterEditMode),
-      child: PopScope(
-        canPop: !_isImageViewerOpen,
+      child: DraftExitGuard(
+        key: _draftGuard,
+        subject: '游戏资料',
+        isDirty: () => _hasUnsavedChanges,
+        isBusy: () => _isSavingTags || _isRescraping,
+        onBackFirst: () {
+          final viewer = _pictureViewerContext;
+          if (!_isImageViewerOpen || viewer == null || !viewer.mounted) {
+            return false;
+          }
+          Navigator.of(viewer).maybePop();
+          return true;
+        },
         child: Dialog(
           backgroundColor: AppTheme.getSurfaceDeepColor(context),
           insetPadding: const EdgeInsets.all(GlassConstants.spacingLarge),
@@ -1002,7 +1023,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                   size: GlassConstants.iconSection,
                   color: AppTheme.getDetailTextPrimary(context)),
               tooltip: '关闭 (ESC)',
-              onPressed: () => Navigator.of(context).pop(),
+              onPressed: () => _draftGuard.currentState?.requestClose(),
             ),
           ],
         ],
@@ -1490,6 +1511,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 const SizedBox(width: GlassConstants.spacingTight),
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('detail-version-field'),
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _versionController,
                     onChanged: (_) => setState(() {}),
@@ -1528,6 +1550,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 const SizedBox(width: GlassConstants.spacingTight),
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('detail-maker-field'),
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _makerController,
                     style: TextStyle(
@@ -1593,6 +1616,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 const SizedBox(width: GlassConstants.spacingTight),
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('detail-source-field'),
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _sourceUrlController,
                     onChanged: (_) => setState(() {}),
@@ -1664,6 +1688,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               children: [
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('detail-launcher-field'),
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _gameLauncherController,
                     decoration: InputDecoration(
@@ -1807,6 +1832,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 const SizedBox(width: GlassConstants.spacingTight),
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('detail-download-field'),
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _downloadUrlController,
                     maxLines: 3,
@@ -1972,6 +1998,52 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     _scrollSaveDebounce?.cancel();
     _scrollSaveDebounce = Timer(const Duration(milliseconds: 500), () {
       _captureAndSaveScrollPositions();
+    });
+  }
+
+  bool get _hasUnsavedChanges {
+    if (!_isEditing) return false;
+    List<String> tagNames(Iterable<Tag> tags) => tags
+        .map((tag) => '${tag.type}:${tag.name.trim().toLowerCase()}')
+        .toList()
+      ..sort();
+    return !mapEquals(_currentDraftTexts(), _draftTextBaseline) ||
+        _restoreScrapedTitle ||
+        !listEquals(tagNames(_editedTags), tagNames(_draftTagsBaseline));
+  }
+
+  Map<String, String> _currentDraftTexts() => {
+        'title': _titleController.text.trim(),
+        'version': _versionController.text.trim(),
+        'maker': _makerController.text.trim(),
+        'source': _sourceUrlController.text.trim(),
+        'launcher': _gameLauncherController.text.trim(),
+        'intro': _introController.text.trim(),
+        'features': _featuresController.text.trim(),
+        'changelog': _changelogController.text.trim(),
+        'download': _downloadUrlController.text.trim(),
+        'guide': _guideController.text.trim(),
+      };
+
+  Future<void> _cancelEditing() async {
+    final guard = _draftGuard.currentState;
+    if (guard == null || !await guard.confirmDiscard() || !mounted) {
+      return;
+    }
+    setState(() {
+      _isEditing = false;
+      _titleController.text = _draftTextBaseline['title']!;
+      _versionController.text = _draftTextBaseline['version']!;
+      _introController.text = _draftTextBaseline['intro']!;
+      _featuresController.text = _draftTextBaseline['features']!;
+      _changelogController.text = _draftTextBaseline['changelog']!;
+      _downloadUrlController.text = _draftTextBaseline['download']!;
+      _sourceUrlController.text = _draftTextBaseline['source']!;
+      _gameLauncherController.text = _draftTextBaseline['launcher']!;
+      _makerController.text = _draftTextBaseline['maker']!;
+      _guideController.text = _draftTextBaseline['guide']!;
+      _editedTags = List.of(_draftTagsBaseline);
+      _restoreScrapedTitle = false;
     });
   }
 
@@ -2331,6 +2403,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               children: [
                 if (_isEditing)
                   TextField(
+                    key: const ValueKey('detail-title-field'),
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _titleController,
                     enabled: !_isSavingTags,
@@ -2681,6 +2754,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       return ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 200, maxHeight: 500),
         child: MarkdownEditor(
+          key: const ValueKey('detail-guide-editor'),
           controller: _guideController,
           imagePaths: _currentGame.images.map((img) => img.imagePath).toList(),
           fontSize: ref.watch(detailFontSizeProvider),
@@ -2740,6 +2814,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 });
                 final repo = ref.read(gameRepositoryProvider);
                 await repo.updateGuide(_currentGame.id!, null);
+                if (_isEditing) _draftTextBaseline['guide'] = '';
                 _syncGuideToMetadata(null);
               },
               icon: const Icon(Icons.delete_outline,
@@ -2778,6 +2853,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       setState(() {
         _guideController.text = content;
         _currentGame = _currentGame.copyWith(guide: content);
+        if (_isEditing) _draftTextBaseline['guide'] = content.trim();
       });
       _syncGuideToMetadata(content);
       await _deleteGuideImages(retainedContent: content);
@@ -2899,6 +2975,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               maxHeight: 500,
             ),
             child: MarkdownEditor(
+              key: const ValueKey('detail-intro-editor'),
               controller: _introController,
               imagePaths:
                   _currentGame.images.map((img) => img.imagePath).toList(),
@@ -3462,16 +3539,21 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     try {
       await showPictureDialog<void>(
         context,
-        (_) => _ImageViewerDialog(
-          images: images,
-          initialIndex: index,
-          anchorFor: (path) => _pictureOrigins.visible(path, preferred: origin),
-        ),
+        (routeContext) {
+          _pictureViewerContext = routeContext;
+          return _ImageViewerDialog(
+            images: images,
+            initialIndex: index,
+            anchorFor: (path) =>
+                _pictureOrigins.visible(path, preferred: origin),
+          );
+        },
         transitionDuration: transitionDuration,
         reverseTransitionDuration: reverseTransitionDuration,
       );
     } finally {
       if (mounted) setState(() => _isImageViewerOpen = false);
+      _pictureViewerContext = null;
     }
   }
 
@@ -4305,14 +4387,15 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
           TextButton.icon(
-            onPressed:
-                _isSavingTags ? null : () => setState(() => _isEditing = false),
+            key: const ValueKey('detail-cancel-button'),
+            onPressed: _isSavingTags ? null : _cancelEditing,
             icon: const Icon(Icons.close, size: GlassConstants.iconAction),
             label: const Text('取消'),
             style: AppButtonStyles.muted(context),
           ),
           const SizedBox(width: GlassConstants.spacingCompact),
           ElevatedButton.icon(
+            key: const ValueKey('detail-save-button'),
             onPressed: _isSavingTags || _titleController.text.trim().isEmpty
                 ? null
                 : _saveChanges,
@@ -4515,6 +4598,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       if (freshGame != null && mounted) {
         setState(() {
           _currentGame = freshGame;
+          _draftTagsBaseline = List.of(freshGame.tags);
           _isEditing = false;
           _titleController.text = freshGame.title ?? '';
           _versionController.text = freshGame.version ?? '';
@@ -4588,7 +4672,10 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 : AppTheme.warningColor,
             maxLines: null);
       } else if (mounted) {
-        setState(() => _isEditing = false);
+        setState(() {
+          _isEditing = false;
+          _draftTagsBaseline = List.of(saved.tags);
+        });
         AppTheme.showGlassToast(context, message: '保存成功');
       }
     } catch (e, stackTrace) {

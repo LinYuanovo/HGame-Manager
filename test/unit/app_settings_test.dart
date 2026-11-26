@@ -27,6 +27,48 @@ void main() {
     tempSettingsPath = '${tempDir.path}${Platform.pathSeparator}settings.json';
   });
 
+  test('表单写盘失败时保留原设置和即时偏好，排除故障后可整批重试', () async {
+    final prefs = await AppSettings.loadFromFileForTest(tempSettingsPath);
+    await prefs.commitValues({'form-name': '原值', 'form-enabled': false});
+    final file = File(tempSettingsPath);
+    final original = await file.readAsBytes();
+    final obstruction = await Directory('$tempSettingsPath.tmp').create();
+    final marker = await File('${obstruction.path}/keeper').writeAsString('保留');
+    await prefs.setBool('instant', true);
+    final draft = {'form-name': '新值', 'form-enabled': true};
+    await expectLater(
+        prefs.commitValues(draft), throwsA(isA<FileSystemException>()));
+    expect(await file.readAsBytes(), original);
+    expect(prefs.getString('form-name'), '原值');
+    expect(prefs.getBool('form-enabled'), false);
+    expect(prefs.getBool('instant'), true);
+    expect(await marker.readAsString(), '保留');
+    await marker.delete();
+    await obstruction.delete();
+    await prefs.commitValues(draft);
+    await prefs.flush();
+    final reloaded = await AppSettings.loadFromFileForTest(tempSettingsPath);
+    expect(reloaded.getString('form-name'), '新值');
+    expect(reloaded.getBool('form-enabled'), true);
+    expect(reloaded.getBool('instant'), true);
+  });
+
+  test('并发提交和刷新共用写入顺序，修改不同键时不会丢失', () async {
+    final prefs = await AppSettings.loadFromFileForTest(tempSettingsPath);
+    final first = prefs.commitValues({'first': 1, 'sequence': 1});
+    await prefs.setBool('instant', true);
+    await Future.wait([
+      first,
+      prefs.flush(),
+      prefs.commitValues({'second': 2, 'sequence': 2})
+    ]);
+    final reloaded = await AppSettings.loadFromFileForTest(tempSettingsPath);
+    expect(reloaded.getInt('first'), 1);
+    expect(reloaded.getInt('second'), 2);
+    expect(reloaded.getInt('sequence'), 2);
+    expect(reloaded.getBool('instant'), true);
+  });
+
   tearDown(() async {
     if (await Directory(tempDir.path).exists()) {
       await Directory(tempDir.path).delete(recursive: true);

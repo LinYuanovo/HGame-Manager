@@ -527,9 +527,13 @@ Map<String, String> scopeScrapeImageHeaders(
   return result;
 }
 
-Future<bool> testProxyConnection(String testUrl) async {
+Future<bool> testProxyConnection(String testUrl,
+    {String? proxyMode, String? proxyUrl, http.Client? clientOverride}) async {
   final uri = Uri.tryParse(testUrl);
-  final client = await createProxyClientFromPrefs(domain: uri?.host);
+  final client = clientOverride ??
+      (proxyMode == null
+          ? await createProxyClientFromPrefs(domain: uri?.host)
+          : await createProxyClient(proxyMode: proxyMode, proxyUrl: proxyUrl));
   try {
     AppLogger.instance.info('Proxy', 'Testing connection to: $testUrl');
     final response = await client.get(

@@ -43,6 +43,8 @@ import '../../../core/models/theme_mode.dart';
 import '../../widgets/cloudflare_browser_dialog.dart';
 import '../../widgets/app_update_dialog.dart';
 import '../../widgets/app_dropdown.dart';
+import '../../widgets/draft_exit_guard.dart';
+import '../../widgets/app_form_checkbox.dart';
 import 'metadata_translation_settings.dart';
 import 'settings_switch_tile.dart';
 import '../../widgets/result_location.dart';
@@ -115,6 +117,15 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   int _selectedSidebarIndex = 0;
   String? _markedItem;
   int _markRevision = 0;
+  final _exitGuardKey = GlobalKey<DraftExitGuardState>();
+  final _translationBaseUrlFocus = FocusNode();
+  final _translationModelFocus = FocusNode();
+  Map<String, dynamic> _savedDraft = {};
+  String? _translationBaseUrlError;
+  String? _translationModelError;
+  bool _isSavingSettings = false;
+  bool _isScanningLibrary = false;
+  String? _saveError;
   void _markItem(String item) {
     if (mounted)
       setState(() {
@@ -142,6 +153,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   static const List<_SidebarCategory> _categories = [
     _SidebarCategory(
       label: '通用',
+      saveHint: '外观和日常偏好立即生效。目录需保存，扫描前也会保存设置；字体选择需保存并重启。',
       icon: Icons.tune,
       items: [
         '外观设置',
@@ -159,6 +171,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     ),
     _SidebarCategory(
       label: '管理',
+      saveHint: '封面比例立即生效，其余规则在各自的管理窗口中设置。',
       icon: Icons.admin_panel_settings_outlined,
       items: [
         '黑名单管理',
@@ -172,21 +185,25 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     ),
     _SidebarCategory(
       label: '刮削',
+      saveHint: '确认方式、翻译、手填域名和 Cookie 需保存。自动检测的域名和自定义解析器单独保存。',
       icon: Icons.description_outlined,
       items: ['刮削后确认结果', '元信息自动翻译', '论坛自定义域名', 'Cookie设置', '自定义解析器'],
     ),
     _SidebarCategory(
       label: '网络',
+      saveHint: '测试连接使用当前输入；点击「保存」才会更改应用的代理设置。',
       icon: Icons.language,
       items: ['网络代理设置'],
     ),
     _SidebarCategory(
       label: '备份',
+      saveHint: '包含图片的选项立即生效。云端操作使用当前输入的账号，点击「保存」后下次才能沿用。',
       icon: Icons.backup_outlined,
       items: ['本地备份', 'WebDav云备份'],
     ),
     _SidebarCategory(
       label: '关于',
+      saveHint: '自动检查更新的开关和频率立即生效。手动检查与导出诊断包可直接执行。',
       icon: Icons.info_outline,
       items: ['关于', '诊断日志', '自动更新', '更新日志'],
     ),
@@ -202,7 +219,42 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         .indexWhere((section) => section.items.contains(_markedItem));
     if (targetSection >= 0) _selectedSidebarIndex = targetSection;
     _loadSettings();
+    _savedDraft = _currentDraft();
     _loadChangelog();
+  }
+
+  Map<String, dynamic> _currentDraft() => {
+        MetadataTranslationConfig.settingsKey:
+            jsonEncode(_translationConfig.toMap()),
+        'library_path': jsonEncode(_libraryPaths),
+        'sorted_paths': jsonEncode(_sortedPaths),
+        'cleared_paths': jsonEncode(_clearedPaths),
+        'proxy_mode': _proxyMode,
+        'proxy_url': _proxyUrlController.text.trim(),
+        'proxy_test_url': _proxyTestUrlController.text.trim(),
+        'cookie_acgying': _cookieAcgyingController.text.trim(),
+        'cookie_feixue': _cookieFeixueController.text.trim(),
+        'cookie_vikacg': _cookieVikacgController.text.trim(),
+        'cookie_pilipili': _cookiePilipiliController.text.trim(),
+        'cookie_2dfan': _cookie2dfanController.text.trim(),
+        'cookie_dlsite': _cookieDlsiteController.text.trim(),
+        'domain_acgying': _domainAcgyingController.text.trim(),
+        'domain_feixue': _domainFeixueController.text.trim(),
+        'domain_vikacg': _domainVikacgController.text.trim(),
+        'domain_2dfan': _domain2dfanController.text.trim(),
+        'webdav_url': _webdavUrlController.text.trim(),
+        'webdav_username': _webdavUsernameController.text.trim(),
+        'webdav_password': _webdavPasswordController.text,
+        'font_family': _selectedFont,
+        'font_size': _fontSize,
+        'detail_font_size': _detailFontSize,
+        AppSettings.scrapeReviewEnabledKey: _scrapeReviewEnabled,
+      };
+
+  bool get _isDraftDirty {
+    final current = _currentDraft();
+    return current.entries
+        .any((entry) => _savedDraft[entry.key] != entry.value);
   }
 
   Future<void> _loadChangelog() async {
@@ -385,6 +437,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     _webdavUrlController.dispose();
     _webdavUsernameController.dispose();
     _webdavPasswordController.dispose();
+    _translationBaseUrlFocus.dispose();
+    _translationModelFocus.dispose();
     super.dispose();
   }
 
@@ -394,24 +448,31 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     final dialogWidth = screenSize.width * 0.6;
     final dialogHeight = screenSize.height * 0.8;
 
-    return SizedBox(
-      width: dialogWidth,
-      height: dialogHeight,
-      child: Column(
-        children: [
-          _buildHeader(),
-          Expanded(
-            child: Row(
-              children: [
-                _buildSidebar(),
-                Expanded(
-                    child: SizedBox.expand(
-                        child: AppContentSwitcher(child: _buildContent()))),
-              ],
+    return DraftExitGuard(
+      key: _exitGuardKey,
+      subject: '设置',
+      isDirty: () => _isDraftDirty,
+      isBusy: () =>
+          _isSavingSettings || _isImportingBackup || _isScanningLibrary,
+      child: SizedBox(
+        width: dialogWidth,
+        height: dialogHeight,
+        child: Column(
+          children: [
+            _buildHeader(),
+            Expanded(
+              child: Row(
+                children: [
+                  _buildSidebar(),
+                  Expanded(
+                      child: SizedBox.expand(
+                          child: AppContentSwitcher(child: _buildContent()))),
+                ],
+              ),
             ),
-          ),
-          _buildFooter(),
-        ],
+            _buildFooter(),
+          ],
+        ),
       ),
     );
   }
@@ -534,7 +595,10 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
 
   Widget _buildContent() {
     final cat = _categories[_selectedSidebarIndex];
-    final widgets = <Widget>[];
+    final widgets = <Widget>[
+      Text(cat.saveHint, style: AppTypography.supporting(context)),
+      const SizedBox(height: GlassConstants.spacingMedium),
+    ];
     for (final item in cat.items) {
       final section = _buildSectionForItem(item);
       widgets.add(item == _markedItem
@@ -595,9 +659,9 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
           title: '刮削后确认结果',
           icon: Icons.fact_check_outlined,
           children: [
-            SettingsSwitchTile(
+            AppFormCheckbox(
               key: const ValueKey('scrape-review-enabled'),
-              title: '保存前核对刮削结果',
+              label: '保存前核对刮削结果',
               description: '开启后可核对资料并修改游戏名称；关闭后自动保存成功结果。保存设置后对下一次刮削生效。',
               value: _scrapeReviewEnabled,
               onChanged: (value) =>
@@ -618,6 +682,14 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
           children: [
             MetadataTranslationSettings(
               config: _translationConfig,
+              baseUrlError: _translationBaseUrlError,
+              modelError: _translationModelError,
+              baseUrlFocusNode: _translationBaseUrlFocus,
+              modelFocusNode: _translationModelFocus,
+              onBaseUrlErrorCleared: () =>
+                  setState(() => _translationBaseUrlError = null),
+              onModelErrorCleared: () =>
+                  setState(() => _translationModelError = null),
               onChanged: (config) =>
                   setState(() => _translationConfig = config),
             ),
@@ -647,6 +719,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   Widget _buildFooter() {
+    final busy = _isSavingSettings || _isImportingBackup || _isScanningLibrary;
     return Container(
       padding: const EdgeInsets.symmetric(
           horizontal: GlassConstants.spacingComfortable,
@@ -660,19 +733,30 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
+          if (_saveError != null)
+            Expanded(
+                child: Semantics(
+                    liveRegion: true,
+                    child: Text(_saveError!,
+                        style: const TextStyle(color: AppTheme.errorColor)))),
           OutlinedButton(
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed:
+                busy ? null : () => _exitGuardKey.currentState?.requestClose(),
             style: AppButtonStyles.outline(
                 color: AppTheme.getTextSecondary(context)),
             child: const Text('取消'),
           ),
           const SizedBox(width: GlassConstants.spacingCompact),
           ElevatedButton(
-            onPressed: () async {
-              final saved = await _saveSettings();
-              if (saved && mounted) Navigator.of(context).pop();
-            },
-            child: const Text('保存'),
+            key: const ValueKey('settings-save'),
+            onPressed: busy
+                ? null
+                : () async {
+                    final saved = await _saveSettings();
+                    if (saved && mounted && !_isDraftDirty)
+                      Navigator.of(context).pop();
+                  },
+            child: Text(_isSavingSettings ? '保存中…' : '保存'),
           ),
         ],
       ),
@@ -1012,7 +1096,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         SizedBox(
           width: double.infinity,
           child: ElevatedButton.icon(
-            onPressed: _scanNow,
+            onPressed:
+                _isScanningLibrary || _isSavingSettings ? null : _scanNow,
             icon: const Icon(Icons.refresh, size: GlassConstants.iconAction),
             label: const Text('扫描游戏库'),
             style: AppButtonStyles.solid(color: AppTheme.successColor),
@@ -1444,6 +1529,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
             const SizedBox(width: GlassConstants.spacingCompact),
             Expanded(
               child: TextField(
+                key: const ValueKey('proxy-test-address'),
                 controller: _proxyTestUrlController,
                 decoration: InputDecoration(
                   hintText: '默认: feixueacg.org',
@@ -1475,6 +1561,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
             ),
             const SizedBox(width: GlassConstants.spacingSmall),
             ElevatedButton.icon(
+              key: const ValueKey('proxy-test-button'),
               onPressed: _isTestingProxy ? null : _testProxy,
               icon: _isTestingProxy
                   ? SizedBox(
@@ -1512,6 +1599,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                       fontSize: GlassConstants.fontBody)),
               const SizedBox(height: GlassConstants.spacingSmall),
               TextField(
+                key: const ValueKey('proxy-address'),
                 controller: _proxyUrlController,
                 style: TextStyle(
                     color: AppTheme.getTextPrimary(context),
@@ -1596,6 +1684,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
           children: [
             Expanded(
               child: TextField(
+                key: const ValueKey('domain-2dfan-input'),
                 controller: _domain2dfanController,
                 style: TextStyle(
                     fontSize: GlassConstants.fontSmall,
@@ -1630,6 +1719,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
             SizedBox(
               height: 40,
               child: ElevatedButton.icon(
+                key: const ValueKey('domain-2dfan-detect'),
                 onPressed: _isDetecting2dfanDomain ? null : _detect2dfanDomain,
                 icon: _isDetecting2dfanDomain
                     ? SizedBox(
@@ -1651,12 +1741,16 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   Future<void> _detect2dfanDomain() async {
+    final input = _domain2dfanController.text;
     setState(() => _isDetecting2dfanDomain = true);
     try {
       final service = ref.read(fan2dServiceProvider);
       final domain = await service.detectAndSaveDomain();
       if (mounted) {
-        _domain2dfanController.text = domain;
+        _savedDraft['domain_2dfan'] = domain;
+        if (_domain2dfanController.text == input) {
+          _domain2dfanController.text = domain;
+        }
         AppTheme.showGlassToast(context,
             message: '检测成功: $domain',
             icon: Icons.check_circle,
@@ -3406,10 +3500,6 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   Future<void> _testProxy() async {
-    final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.setString('proxy_mode', _proxyMode);
-    await prefs.setString('proxy_url', _proxyUrlController.text);
-
     final customUrl = _proxyTestUrlController.text.trim();
     String testUrl;
     String displayLabel;
@@ -3432,7 +3522,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       _proxyTestResult = null;
     });
 
-    final ok = await testProxyConnection(testUrl);
+    final ok = await testProxyConnection(testUrl,
+        proxyMode: _proxyMode, proxyUrl: _proxyUrlController.text.trim());
 
     if (mounted) {
       setState(() {
@@ -3443,69 +3534,75 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   Future<bool> _saveSettings() async {
+    if (_isSavingSettings) return false;
+    setState(() => _saveError = null);
     if (_translationConfig.enabled && _translationConfig.provider == 'llm') {
-      try {
-        _translationConfig.completionsUri;
-      } on FormatException {
-        setState(() => _selectedSidebarIndex =
-            _categories.indexWhere((category) => category.label == '刮削'));
-        AppTheme.showGlassToast(context,
-            message: '请填写有效的 LLM 接口地址和模型名称',
-            icon: Icons.error_outline,
-            iconColor: AppTheme.errorColor);
+      final baseUrlError =
+          MetadataTranslationConfig.parseBaseUrl(_translationConfig.baseUrl) ==
+                  null
+              ? '请输入有效的接口地址'
+              : null;
+      final modelError =
+          _translationConfig.model.trim().isEmpty ? '请输入模型名称' : null;
+      setState(() {
+        _translationBaseUrlError = baseUrlError;
+        _translationModelError = modelError;
+      });
+      if (baseUrlError != null || modelError != null) {
+        setState(() {
+          _selectedSidebarIndex =
+              _categories.indexWhere((category) => category.label == '刮削');
+          _markedItem = '元信息自动翻译';
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          (_translationBaseUrlError != null
+                  ? _translationBaseUrlFocus
+                  : _translationModelFocus)
+              .requestFocus();
+        });
         return false;
       }
     }
+    setState(() => _isSavingSettings = true);
     final prefs = ref.read(sharedPreferencesProvider);
-
-    await prefs.setString(MetadataTranslationConfig.settingsKey,
-        jsonEncode(_translationConfig.toMap()));
-    await prefs.setString('library_path', jsonEncode(_libraryPaths));
-    await prefs.setString('sorted_paths', jsonEncode(_sortedPaths));
-    await prefs.setString('cleared_paths', jsonEncode(_clearedPaths));
-    await prefs.setString('proxy_mode', _proxyMode);
-    await prefs.setString('proxy_url', _proxyUrlController.text);
-    await prefs.setString(
-        'proxy_test_url', _proxyTestUrlController.text.trim());
-    await prefs.setString(
-        'cookie_acgying', _cookieAcgyingController.text.trim());
-    await prefs.setString('cookie_feixue', _cookieFeixueController.text.trim());
-    await prefs.setString('cookie_vikacg', _cookieVikacgController.text.trim());
-    await prefs.setString(
-        'cookie_pilipili', _cookiePilipiliController.text.trim());
-    await prefs.setString('cookie_2dfan', _cookie2dfanController.text.trim());
-    await prefs.setString('cookie_dlsite', _cookieDlsiteController.text.trim());
-    await prefs.setString(
-        'domain_acgying', _domainAcgyingController.text.trim());
-    await prefs.setString('domain_feixue', _domainFeixueController.text.trim());
-    await prefs.setString('domain_vikacg', _domainVikacgController.text.trim());
-    await prefs.setString('domain_2dfan', _domain2dfanController.text.trim());
-    await prefs.setString('webdav_url', _webdavUrlController.text.trim());
-    await prefs.setString(
-        'webdav_username', _webdavUsernameController.text.trim());
-    await prefs.setString('webdav_password', _webdavPasswordController.text);
-    await prefs.setString('font_family', _selectedFont);
-    await prefs.setDouble('font_size', _fontSize);
-    await prefs.setDouble('detail_font_size', _detailFontSize);
-    await prefs.setBool(AppSettings.noImageModeKey, _noImageMode);
-    await prefs.setBool(AppSettings.keepPlayedInGamesKey, _keepPlayedInGames);
-    await prefs.setBool(
-        AppSettings.scrapeReviewEnabledKey, _scrapeReviewEnabled);
-    await prefs.flush();
-    ref.invalidate(scrapeReviewEnabledProvider);
-
-    if (!mounted) return true;
-
-    ref.invalidate(fontSizeProvider);
-    ref.invalidate(detailFontSizeProvider);
-    ref.invalidate(pageSizeProvider);
-
-    await HtmlScraper.reloadCustomDomains();
-
-    if (mounted) {
-      AppTheme.showGlassToast(context, message: '设置已保存');
+    try {
+      final draft = _currentDraft();
+      final changes = {
+        for (final entry in draft.entries)
+          if (_savedDraft[entry.key] != entry.value) entry.key: entry.value,
+      };
+      await prefs.commitValues(changes);
+      if (!mounted) return true;
+      _savedDraft.addAll(changes);
+      ref.invalidate(scrapeReviewEnabledProvider);
+      ref.invalidate(fontSizeProvider);
+      ref.invalidate(detailFontSizeProvider);
+      ref.invalidate(pageSizeProvider);
+      try {
+        await HtmlScraper.reloadCustomDomains();
+      } catch (error, stackTrace) {
+        AppLogger.instance
+            .error('SettingsUI', '设置已保存，刷新域名配置失败', error, stackTrace);
+        if (mounted) {
+          AppTheme.showGlassToast(context,
+              message: '设置已保存；域名配置刷新失败，请重试。',
+              icon: Icons.warning_amber,
+              iconColor: AppTheme.warningColor);
+          return true;
+        }
+      }
+      if (mounted) AppTheme.showGlassToast(context, message: '设置已保存');
+      return true;
+    } catch (error, stackTrace) {
+      AppLogger.instance.error('SettingsUI', '保存设置失败', error, stackTrace);
+      if (mounted) {
+        setState(() => _saveError = '设置保存失败，请重试。');
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _isSavingSettings = false);
     }
-    return true;
   }
 
   void _showBlacklistDialog() {
@@ -3564,6 +3661,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   Future<void> _scanNow() async {
+    if (_isScanningLibrary || _isSavingSettings) return;
     if (_libraryPaths.isEmpty) {
       AppTheme.showGlassToast(context,
           message: '请先配置游戏库目录',
@@ -3572,8 +3670,9 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       return;
     }
 
-    if (!await _saveSettings()) return;
+    if (!await _saveSettings() || !mounted || _isDraftDirty) return;
 
+    setState(() => _isScanningLibrary = true);
     try {
       final scanner = ref.read(gameScannerServiceProvider);
       final ignoreFolders = _getIgnoreFolders('scan_ignore_folders');
@@ -3597,6 +3696,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
       }
+    } finally {
+      if (mounted) setState(() => _isScanningLibrary = false);
     }
   }
 
@@ -4630,11 +4731,13 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
 
 class _SidebarCategory {
   final String label;
+  final String saveHint;
   final IconData icon;
   final List<String> items;
 
   const _SidebarCategory({
     required this.label,
+    required this.saveHint,
     required this.icon,
     required this.items,
   });

@@ -73,8 +73,8 @@ void main() {
       expect(tester.getBottomRight(toggle).dy, lessThan(1000));
       expect(
           tester
-              .widget<Switch>(
-                  find.descendant(of: toggle, matching: find.byType(Switch)))
+              .widget<Checkbox>(
+                  find.descendant(of: toggle, matching: find.byType(Checkbox)))
               .value,
           isTrue);
       final label = tester.widget<Text>(find.text('保存前核对刮削结果'));
@@ -95,6 +95,10 @@ void main() {
       expect(item.applied, isFalse);
       await tester.tap(find.widgetWithText(OutlinedButton, '取消'));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('draft-discard')));
+      await tester.pumpAndSettle();
+      expect(
+          settings.getBool(AppSettings.scrapeReviewEnabledKey), isNot(false));
       expect(
           tester
               .widget<TextField>(
