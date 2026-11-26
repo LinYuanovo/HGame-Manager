@@ -1821,6 +1821,7 @@ class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
 // ===== 搜索栏 =====
 class GlassSearchBar extends StatefulWidget {
   final TextEditingController? controller;
+  final FocusNode? focusNode;
   final String? hintText;
   final ValueChanged<String>? onChanged;
   final EdgeInsetsGeometry? margin;
@@ -1828,6 +1829,7 @@ class GlassSearchBar extends StatefulWidget {
   const GlassSearchBar({
     super.key,
     this.controller,
+    this.focusNode,
     this.hintText,
     this.onChanged,
     this.margin,
@@ -1876,6 +1878,7 @@ class _GlassSearchBarState extends State<GlassSearchBar> {
         height: 40,
         child: TextField(
           controller: widget.controller,
+          focusNode: widget.focusNode,
           onChanged: widget.onChanged,
           style: TextStyle(
               color: AppTheme.getTextPrimary(context),
@@ -1884,7 +1887,7 @@ class _GlassSearchBarState extends State<GlassSearchBar> {
             hintText: widget.hintText ?? '搜索...',
             filled: false,
             hintStyle: TextStyle(
-              color: AppTheme.getTextSecondary(context).withValues(alpha: 0.6),
+              color: AppTheme.getTextPrimary(context),
               fontSize: GlassConstants.fontControl,
             ),
             prefixIcon: Icon(
@@ -2453,6 +2456,7 @@ class EmptyStateWidget extends StatelessWidget {
   final IconData icon;
   final String message;
   final String? subMessage;
+  final int? subMessageMaxLines;
   final Widget? action;
 
   const EmptyStateWidget({
@@ -2460,45 +2464,53 @@ class EmptyStateWidget extends StatelessWidget {
     required this.icon,
     required this.message,
     this.subMessage,
+    this.subMessageMaxLines,
     this.action,
   });
 
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          AppEntrance(
-              child: Icon(icon,
-                  size: GlassConstants.iconEmptyState,
-                  color: AppTheme.getTextSecondary(context)
-                      .withValues(alpha: 0.4))),
-          const SizedBox(height: GlassConstants.spacingMedium),
-          Text(
-            message,
-            style: TextStyle(
-              color: AppTheme.getTextSecondary(context).withValues(alpha: 0.6),
-              fontSize: GlassConstants.fontTitle,
-              fontWeight: AppTypography.medium,
-            ),
-          ),
-          if (subMessage != null) ...[
-            const SizedBox(height: GlassConstants.spacingSmall),
+      child: SingleChildScrollView(
+        primary: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AppEntrance(
+                child: Icon(icon,
+                    size: GlassConstants.iconEmptyState,
+                    color: AppTheme.getTextSecondary(context)
+                        .withValues(alpha: 0.4))),
+            const SizedBox(height: GlassConstants.spacingMedium),
             Text(
-              subMessage!,
+              message,
               style: TextStyle(
                 color:
-                    AppTheme.getTextSecondary(context).withValues(alpha: 0.4),
-                fontSize: GlassConstants.fontBody,
+                    AppTheme.getTextSecondary(context).withValues(alpha: 0.6),
+                fontSize: GlassConstants.fontTitle,
+                fontWeight: AppTypography.medium,
               ),
             ),
+            if (subMessage != null) ...[
+              const SizedBox(height: GlassConstants.spacingSmall),
+              Text(
+                subMessage!,
+                maxLines: subMessageMaxLines,
+                overflow:
+                    subMessageMaxLines == null ? null : TextOverflow.ellipsis,
+                style: TextStyle(
+                  color:
+                      AppTheme.getTextSecondary(context).withValues(alpha: 0.4),
+                  fontSize: GlassConstants.fontBody,
+                ),
+              ),
+            ],
+            if (action != null) ...[
+              const SizedBox(height: GlassConstants.spacingComfortable),
+              action!,
+            ],
           ],
-          if (action != null) ...[
-            const SizedBox(height: GlassConstants.spacingComfortable),
-            action!,
-          ],
-        ],
+        ),
       ),
     );
   }

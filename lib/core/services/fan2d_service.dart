@@ -74,6 +74,10 @@ class _ResolveResult {
 class Fan2dService {
   static const _defaultDomain = 'fan2d.top';
   static const _fallbackDomain = '2dfan.com';
+  final Uri Function(String domain, String keyword)? _guideSearchUri;
+
+  Fan2dService({Uri Function(String domain, String keyword)? guideSearchUri})
+      : _guideSearchUri = guideSearchUri;
 
   Future<String> _getDomain() async {
     final prefs = await AppSettings.load();
@@ -332,8 +336,9 @@ class Fan2dService {
 
   Future<List<Fan2dGuideResult>> _doGuideSearch(
       String domain, String keyword) async {
-    final url =
-        'https://$domain/subjects/search?keyword=${Uri.encodeComponent(keyword)}';
+    final url = (_guideSearchUri?.call(domain, keyword) ??
+            Uri.https(domain, '/subjects/search', {'keyword': keyword}))
+        .toString();
     if (kDebugMode) debugPrint('[Fan2d] 攻略搜索: $url');
 
     final client = await createProxyClientFromPrefs(domain: domain);
@@ -348,10 +353,21 @@ class Fan2dService {
 
       if (response.statusCode != 200) {
         if (kDebugMode) debugPrint('[Fan2d] 攻略搜索 HTTP ${response.statusCode}');
-        return [];
+        throw HttpException('攻略搜索请求失败（HTTP ${response.statusCode}）');
+      }
+      if (response.request?.url.path.toLowerCase().contains('login') == true) {
+        throw const HttpException('攻略搜索需要登录或页面已失效');
       }
 
       final document = html_parser.parse(response.body);
+      final hasLoginForm = document.querySelectorAll('form').any((form) {
+        final action = form.attributes['action']?.toLowerCase() ?? '';
+        return action.contains('login') ||
+            form.querySelector('input[type="password"]') != null;
+      });
+      if (hasLoginForm && document.querySelectorAll('li.media').isEmpty) {
+        throw const HttpException('攻略搜索需要登录或页面已失效');
+      }
       final items = document.querySelectorAll('li.media');
       if (kDebugMode) debugPrint('[Fan2d] 攻略搜索找到 ${items.length} 个结果');
 

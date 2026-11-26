@@ -11,3 +11,5 @@
 **视觉依据与默认。** 游戏工具栏样例浅色/深色占位文字对比约 2.25:1 / 3.11:1；[共享搜索框](../lib/ui/theme/app_theme.dart#L1948)在次要文字上再叠 60% 透明度。使用可读的主题角色和已有 `EmptyStateWidget`，不硬编码页面颜色。默认先修已有证据的可编辑搜索框；不将结果外推到所有控件。
 
 **验收。** 两主题、长词、输入焦点、无匹配后清词、离线后重试；用线上组件的渲染表面测普通提示文字 ≥4.5:1，并记录前景/背景与采样区域。复查[攻略搜索](../test/ui/pages/games/guide_search_loading_test.dart)、[主题](../test/ui/theme/theme_test.dart)和[Windows 工具栏](../integration_test/dropdown_control_exe_test.dart)。
+
+**实施结果（2026-11-26）。** 四个入口的专项与 Windows 验收已通过；共用搜索框在实测浅/深色玻璃表面的提示字对比度为 9.05:1 / 11.93:1。[复验方式与边界](../docs/reviews/kubai-ui-implementation-handoff-2026-11-26.md#实施状态与交付凭据)。

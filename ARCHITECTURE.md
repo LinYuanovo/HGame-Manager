@@ -497,6 +497,7 @@ enum NavRoute {
 ### 多选控制器
 - `MultiSelectController<T>` - 通用多选状态管理（支持全选、范围选择）
 - 游戏列表/海报的范围选择按过滤、排序后的同一集合计算；页内全选/反选与主动跨页选择分别保留。删除前快照目标，`GameBatchDeleteService` 区分文件、记录与黑名单的结果，页面逐项呈现；本地存档用 `BackupService.deleteBackup` 的返回值，分类按 SQLite 实际删除行数汇总。
+- 游戏与分类列表用原集合判断「库为空」，用过滤后的集合判断「无匹配」。清除过滤后把焦点还给对应的 `GlassSearchBar`。攻略搜索以已提交的「来源＋关键词」标识结果，草稿独立；旧请求不能覆盖较新的提交。刮削中心逐库汇总 `ScraperLibraryScanResult` 的条目、跳过数和读取失败，不从空列表反推扫描结果。
 
 ### 动画组件
 - `StaggeredItem` - 交错动画列表项

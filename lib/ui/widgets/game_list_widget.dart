@@ -82,6 +82,7 @@ class GameListWidget extends ConsumerStatefulWidget {
 
 class _GameListWidgetState extends ConsumerState<GameListWidget> {
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
   final MultiSelectController<Game> _multiSelectController =
       MultiSelectController<Game>();
   ViewMode _viewMode = ViewMode.poster;
@@ -356,6 +357,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     }
     _coverOrigins.cancelFlight(restore: false);
     _locationScroll.dispose();
+    _searchFocus.dispose();
     _searchController.dispose();
     _pageJumpController.dispose();
     _columnCountController.dispose();
@@ -552,6 +554,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           alignment: Alignment.centerRight,
                           children: [
                             GlassSearchBar(
+                              focusNode: _searchFocus,
                               controller: _searchController,
                               hintText: '搜索游戏（标题/路径/简介）...',
                               onChanged: (value) {
@@ -564,26 +567,29 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                             ),
                             if (_searchController.text.isNotEmpty)
                               GestureDetector(
-                                onTap: () {
-                                  _searchController.clear();
-                                  setState(() {});
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.all(
-                                      GlassConstants.spacingTiny),
-                                  margin: const EdgeInsets.only(
-                                      right: GlassConstants.spacingLoose),
-                                  decoration: BoxDecoration(
-                                    color: AppTheme.getTextSecondary(context)
-                                        .withValues(alpha: 0.2),
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Icon(
-                                    Icons.close,
-                                    size: GlassConstants.iconCompact,
-                                    color: AppTheme.getTextSecondary(context),
+                                key: const ValueKey('game-search-clear'),
+                                child: Tooltip(
+                                  message: '清除搜索',
+                                  child: Container(
+                                    padding: const EdgeInsets.all(
+                                        GlassConstants.spacingTiny),
+                                    margin: const EdgeInsets.only(
+                                        right: GlassConstants.spacingLoose),
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.getTextSecondary(context)
+                                          .withValues(alpha: 0.2),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Icon(
+                                      Icons.close,
+                                      size: GlassConstants.iconCompact,
+                                      color: AppTheme.getTextSecondary(context),
+                                    ),
                                   ),
                                 ),
+                                onTap: () {
+                                  _clearSearch();
+                                },
                               ),
                           ],
                         ),
@@ -1345,32 +1351,32 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
   }
 
   Widget _buildGameList(List<Game> displayedGames, int totalCount) {
+    if (totalCount == 0 && widget.games.isNotEmpty) {
+      return Semantics(
+        liveRegion: true,
+        label: '没有找到匹配的游戏，可清除搜索后查看全部',
+        child: EmptyStateWidget(
+          icon: Icons.search_off_outlined,
+          message: '没有找到匹配的游戏',
+          subMessage: '当前搜索：${_searchController.text.trim()}',
+          subMessageMaxLines: 2,
+          action: TextButton.icon(
+            onPressed: _clearSearch,
+            icon: const Icon(Icons.clear),
+            label: const Text('清除搜索'),
+          ),
+        ),
+      );
+    }
     if (totalCount == 0) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.videogame_asset_off_outlined,
-                size: GlassConstants.iconEmptyState,
-                color:
-                    AppTheme.getTextSecondary(context).withValues(alpha: 0.3)),
-            const SizedBox(height: GlassConstants.spacingMedium),
-            Text('暂无游戏',
-                style: TextStyle(
-                    color: AppTheme.getTextSecondary(context)
-                        .withValues(alpha: 0.6),
-                    fontSize: GlassConstants.fontTitle)),
-            const SizedBox(height: GlassConstants.spacingSmall),
-            Text('请先在设置中配置并扫描游戏库',
-                style: TextStyle(
-                    color: AppTheme.getTextSecondary(context)
-                        .withValues(alpha: 0.4),
-                    fontSize: GlassConstants.fontBody)),
-            TextButton(
-                onPressed: () =>
-                    showSettingsDialog(context, ref, targetItem: '游戏库设置'),
-                child: const Text('打开游戏库设置')),
-          ],
+      return EmptyStateWidget(
+        icon: Icons.videogame_asset_off_outlined,
+        message: '暂无游戏',
+        subMessage: '请先在设置中配置并扫描游戏库',
+        action: TextButton(
+          onPressed: () =>
+              showSettingsDialog(context, ref, targetItem: '游戏库设置'),
+          child: const Text('打开游戏库设置'),
         ),
       );
     }
@@ -1389,6 +1395,12 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
             : _buildPosterView(displayedGames),
       ),
     );
+  }
+
+  void _clearSearch() {
+    _searchController.clear();
+    setState(() {});
+    _searchFocus.requestFocus();
   }
 
   void _locateGame(int id) {

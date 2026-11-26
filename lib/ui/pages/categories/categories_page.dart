@@ -22,6 +22,9 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
     with SingleTickerProviderStateMixin {
   late AppTabController _tabController;
   final _searchController = TextEditingController();
+  final _searchFocus = <String, FocusNode>{
+    for (final type in [Tag.typeCustom, Tag.typeSeries]) type: FocusNode(),
+  };
   bool _isMultiSelectMode = false;
   final Set<int> _selectedTagIds = {};
   final Map<int, String> _deleteErrors = {};
@@ -258,6 +261,9 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
       focus.dispose();
     }
     _tabController.dispose();
+    for (final focus in _searchFocus.values) {
+      focus.dispose();
+    }
     _searchController.dispose();
     super.dispose();
   }
@@ -297,15 +303,6 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
     final tagsAsync = ref.watch(provider);
     return tagsAsync.when(
       data: (tags) {
-        if (tags.isEmpty) {
-          return EmptyStateWidget(
-            icon: type == Tag.typeCustom ? Icons.label : Icons.category,
-            message: type == Tag.typeCustom ? '暂无标签' : '暂无系列',
-            subMessage: type == Tag.typeCustom
-                ? '刮削游戏后自动生成标签'
-                : '系统预定义了 RPG、ADV 等系列，右键可管理自定义系列',
-          );
-        }
         final orderedTags = _sortTags(tags, type);
         final searchQuery = _searchController.text.trim().toLowerCase();
         final filteredTags = orderedTags
@@ -332,6 +329,8 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
                 children: [
                   Expanded(
                     child: GlassSearchBar(
+                      key: ValueKey('category-search-$type'),
+                      focusNode: _searchFocus[type],
                       controller: _searchController,
                       hintText: type == Tag.typeCustom ? '搜索标签...' : '搜索系列...',
                       onChanged: (_) => setState(() {}),
@@ -460,55 +459,91 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
                 ),
               ),
             Expanded(
-              child: Listener(
-                onPointerMove: (event) =>
-                    _onGridPointerMove(type, event.position),
-                child: GridView.builder(
-                  key: _gridKeys.putIfAbsent(type, () => GlobalKey()),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: GlassConstants.spacingMedium),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 6,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 2.5,
-                  ),
-                  itemCount: totalCount,
-                  itemBuilder: (context, index) {
-                    final tag = displayedTags[index];
-                    if (_isMultiSelectMode || tag.id == null) {
-                      return _buildTagChip(tag);
-                    }
-                    return LayoutBuilder(
-                      builder: (context, constraints) => Draggable<Tag>(
-                        key: _cardKeys.putIfAbsent(tag.id!, () => GlobalKey()),
-                        data: tag,
-                        maxSimultaneousDrags: 1,
-                        onDragStarted: () =>
-                            _onDragStart(type, displayedTags, tag),
-                        onDragEnd: (_) =>
-                            _endDrag(type, orderedTags, displayedTags),
-                        feedback: Material(
-                          color: Colors.transparent,
-                          child: SizedBox(
-                            width: constraints.maxWidth,
-                            height: constraints.maxHeight,
-                            child: _buildTagChip(tag),
-                          ),
-                        ),
-                        childWhenDragging: Opacity(
-                          opacity: 0.35,
-                          child: _buildShiftedChip(tag),
-                        ),
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.grab,
-                          child: _buildShiftedChip(tag),
-                        ),
+              child: displayedTags.isEmpty
+                  ? Semantics(
+                      liveRegion: true,
+                      label: tags.isEmpty
+                          ? (type == Tag.typeCustom ? '暂无标签' : '暂无系列')
+                          : '没有找到匹配的分类，可清除搜索后查看全部',
+                      child: EmptyStateWidget(
+                        icon: tags.isEmpty
+                            ? (type == Tag.typeCustom
+                                ? Icons.label
+                                : Icons.category)
+                            : Icons.search_off_outlined,
+                        message: tags.isEmpty
+                            ? (type == Tag.typeCustom ? '暂无标签' : '暂无系列')
+                            : '没有找到匹配的分类',
+                        subMessage: tags.isEmpty
+                            ? (type == Tag.typeCustom
+                                ? '可手动添加，也可在刮削游戏后生成标签'
+                                : '可直接添加自定义系列')
+                            : '当前搜索：${_searchController.text.trim()}',
+                        subMessageMaxLines: 2,
+                        action: tags.isEmpty
+                            ? null
+                            : TextButton.icon(
+                                onPressed: () {
+                                  _searchController.clear();
+                                  setState(() {});
+                                  _searchFocus[type]?.requestFocus();
+                                },
+                                icon: const Icon(Icons.clear),
+                                label: const Text('清除搜索'),
+                              ),
                       ),
-                    );
-                  },
-                ),
-              ),
+                    )
+                  : Listener(
+                      onPointerMove: (event) =>
+                          _onGridPointerMove(type, event.position),
+                      child: GridView.builder(
+                        key: _gridKeys.putIfAbsent(type, () => GlobalKey()),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: GlassConstants.spacingMedium),
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 6,
+                          mainAxisSpacing: 8,
+                          crossAxisSpacing: 8,
+                          childAspectRatio: 2.5,
+                        ),
+                        itemCount: totalCount,
+                        itemBuilder: (context, index) {
+                          final tag = displayedTags[index];
+                          if (_isMultiSelectMode || tag.id == null) {
+                            return _buildTagChip(tag);
+                          }
+                          return LayoutBuilder(
+                            builder: (context, constraints) => Draggable<Tag>(
+                              key: _cardKeys.putIfAbsent(
+                                  tag.id!, () => GlobalKey()),
+                              data: tag,
+                              maxSimultaneousDrags: 1,
+                              onDragStarted: () =>
+                                  _onDragStart(type, displayedTags, tag),
+                              onDragEnd: (_) =>
+                                  _endDrag(type, orderedTags, displayedTags),
+                              feedback: Material(
+                                color: Colors.transparent,
+                                child: SizedBox(
+                                  width: constraints.maxWidth,
+                                  height: constraints.maxHeight,
+                                  child: _buildTagChip(tag),
+                                ),
+                              ),
+                              childWhenDragging: Opacity(
+                                opacity: 0.35,
+                                child: _buildShiftedChip(tag),
+                              ),
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.grab,
+                                child: _buildShiftedChip(tag),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
             ),
           ],
         );
