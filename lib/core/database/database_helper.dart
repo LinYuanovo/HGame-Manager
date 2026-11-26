@@ -236,14 +236,7 @@ class DatabaseHelper {
     final games = await db.query('games', columns: ['id', 'path']);
     for (final game in games) {
       final gamePath = game['path'] as String? ?? '';
-      final normalized = gamePath.replaceAll('\\', '/').toLowerCase();
-      final segments = normalized.split('/').where((part) => part.isNotEmpty);
-      final isLegacyCleared =
-          segments.contains('cleared') || segments.contains('backup');
-      final isConfiguredCleared = clearedRoots.any(
-        (root) => ClearedGamePathUtils.isSameOrChildPath(gamePath, root),
-      );
-      if (isLegacyCleared || isConfiguredCleared) {
+      if (ClearedGamePathUtils.isClearedMigrationPath(gamePath, clearedRoots)) {
         await db.update('games', {'is_cleared': 1},
             where: 'id = ?', whereArgs: [game['id']]);
       }

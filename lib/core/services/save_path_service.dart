@@ -3,6 +3,11 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as path;
 
 class SavePathService {
+  final String _userProfile;
+
+  SavePathService({String? userProfile})
+      : _userProfile = userProfile ?? Platform.environment['USERPROFILE'] ?? '';
+
   String? _lastMatchedKeyword;
   static const List<String> _commonEngineExes = [
     'UnityCrashHandler64.exe',
@@ -160,10 +165,9 @@ class SavePathService {
   }
 
   Future<String?> _searchInAppData(String keyword) async {
-    final userProfile = Platform.environment['USERPROFILE'] ?? '';
-    final localLowPath = path.join(userProfile, 'AppData', 'LocalLow');
-    final localPath = path.join(userProfile, 'AppData', 'Local');
-    final roamingPath = path.join(userProfile, 'AppData', 'Roaming');
+    final localLowPath = path.join(_userProfile, 'AppData', 'LocalLow');
+    final localPath = path.join(_userProfile, 'AppData', 'Local');
+    final roamingPath = path.join(_userProfile, 'AppData', 'Roaming');
 
     final candidates = <String>[];
     final keywordLower = keyword.toLowerCase();

@@ -124,9 +124,9 @@ class TagRepository {
     );
   }
 
-  Future<void> deleteTag(int id) async {
+  Future<int> deleteTag(int id) async {
     final db = await _db;
-    await db.delete('tags', where: 'id = ?', whereArgs: [id]);
+    return db.delete('tags', where: 'id = ?', whereArgs: [id]);
   }
 
   Future<void> toggleFavorite(int id, bool isFavorite) async {

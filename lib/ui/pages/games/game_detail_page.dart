@@ -968,6 +968,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                     ? '该游戏没有来源URL，无法重新刮削'
                     : '重新刮削',
                 child: IconButton(
+                  key: const ValueKey('detail-rescrape-button'),
                   icon: _isRescraping
                       ? const SizedBox(
                           width: 20,
@@ -4569,8 +4570,13 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           );
 
           if (shouldRescrape == true && mounted) {
-            Navigator.of(context).pop();
-            AppTheme.showGlassToast(context, message: '请在刮削页面点击"扫描游戏库"后刮削该游戏');
+            AppTheme.showGlassToast(context,
+                message: backupWarning ?? '保存成功',
+                iconColor: backupWarning == null
+                    ? AppTheme.successColor
+                    : AppTheme.warningColor,
+                maxLines: null);
+            await _rescrapeGame();
             return;
           }
         }

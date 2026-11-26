@@ -351,6 +351,8 @@ enum NavRoute {
 
 ### SavePathService
 - 自动扫描游戏存档位置
+- 已玩、通关页分别快照自己的 Provider 候选；`scanGameSavePaths` 将显式选择限制为候选交集，区分本体、仅备份、已有位置和新发现，按游戏 ID 写回。扫描过程中目录或已保存位置改变时，不用先前的探测结果覆盖它。
+- 首次升级和读取通关页共用 `ClearedGamePathUtils.isClearedMigrationPath` 推断旧记录：旧 `Cleared` 路径段或已配置的通关根目录才是依据；普通库的 `Backup` 路径段不等于通关。迁移不反向清除已标记的状态。
 - 基于 AppData\LocalLow 和 AppData\Local 目录
 - 智能识别游戏名（排除引擎 EXE）
 - 置信度评分排序
@@ -433,9 +435,11 @@ enum NavRoute {
 - 论坛自定义域名对旧 source_url 的自动重写（`resolveWithCustomDomain`）
 - 宽松但有限制的同站匹配：仅比较主域名（host 最后两段）首标签是否含站点品牌词
 - 访问来源/快速刮削/重新刮削/刮削中心入口统一调用
+- 详情成功保存新的非空来源并重读记录后，「立即刮削」复用 `_rescrapeGame`，不会关闭详情或另起批量扫描；确认/自动保存仍取该次任务的偏好。保存资料与后续抓取分别反馈。
 
 ### WebdavService
 - 游戏级 WebDAV 备份文件夹管理
+- `listBackups`、`listGameFolders`、`listGameBackups` 共享 PROPFIND 状态判断；正常空目录返回空集合，失败以分类错误传给设置页、单游戏云备份页或上传预检。单游戏子目录不存在和备份根目录首次创建分别处理。
 - 模糊匹配云端游戏文件夹（双向近似匹配+置信度）
 - 单独游戏存档的上传/下载/删除
 - 游戏库数据库、设置和可选图片备份，支持增量图片上传
@@ -492,6 +496,7 @@ enum NavRoute {
 
 ### 多选控制器
 - `MultiSelectController<T>` - 通用多选状态管理（支持全选、范围选择）
+- 游戏列表/海报的范围选择按过滤、排序后的同一集合计算；页内全选/反选与主动跨页选择分别保留。删除前快照目标，`GameBatchDeleteService` 区分文件、记录与黑名单的结果，页面逐项呈现；本地存档用 `BackupService.deleteBackup` 的返回值，分类按 SQLite 实际删除行数汇总。
 
 ### 动画组件
 - `StaggeredItem` - 交错动画列表项

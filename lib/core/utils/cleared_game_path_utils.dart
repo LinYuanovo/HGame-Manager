@@ -5,6 +5,10 @@ class ClearedGamePathUtils {
     return _segments(gamePath).any((segment) => segment == 'backup');
   }
 
+  static bool isClearedMigrationPath(String gamePath, Iterable<String> roots) =>
+      _segments(gamePath).contains('cleared') ||
+      roots.any((root) => isSameOrChildPath(gamePath, root));
+
   static bool isSameOrChildPath(String candidatePath, String rootPath) {
     final candidate = _normalizedPath(candidatePath);
     final root = _normalizedPath(rootPath);

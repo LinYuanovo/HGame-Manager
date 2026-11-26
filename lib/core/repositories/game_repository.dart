@@ -772,21 +772,11 @@ class GameRepository implements PlayTimeRepository {
       columns: ['id', 'path', 'is_cleared'],
       where: 'is_cleared = 0',
     );
-    final normalizedRoots =
-        clearedRoots.where((root) => root.isNotEmpty).toList();
     final batch = db.batch();
     var hasUpdates = false;
     for (final row in rows) {
       final gamePath = row['path'] as String? ?? '';
-      final normalized =
-          path.normalize(gamePath).replaceAll('\\', '/').toLowerCase();
-      final segments = normalized.split('/').where((part) => part.isNotEmpty);
-      final legacyPath =
-          segments.contains('cleared') || segments.contains('backup');
-      final configuredPath = normalizedRoots.any(
-        (root) => ClearedGamePathUtils.isSameOrChildPath(gamePath, root),
-      );
-      if (legacyPath || configuredPath) {
+      if (ClearedGamePathUtils.isClearedMigrationPath(gamePath, clearedRoots)) {
         batch.update('games', {'is_cleared': 1},
             where: 'id = ?', whereArgs: [row['id']]);
         hasUpdates = true;

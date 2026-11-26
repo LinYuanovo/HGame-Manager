@@ -38,6 +38,9 @@ class _CloudBackupDialogState extends ConsumerState<CloudBackupDialog> {
   final _fileStatus = <String, String>{};
   String? _loadError;
   String? _matchedFolder;
+  late String _listIdentity;
+  String? _successfulIdentity;
+  int _loadRevision = 0;
 
   Future<void> _runOperation(
       WebDavFile file, Future<void> Function() operation) async {
@@ -68,11 +71,32 @@ class _CloudBackupDialogState extends ConsumerState<CloudBackupDialog> {
   @override
   void initState() {
     super.initState();
+    _listIdentity = _identity;
+    _loadCloudBackups();
+  }
+
+  String get _identity =>
+      '${widget.webdavUrl}\n${widget.webdavUsername}\n${widget.webdavPassword}\n${widget.game.id}\n${widget.game.path}';
+
+  @override
+  void didUpdateWidget(covariant CloudBackupDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_identity == _listIdentity) return;
+    _listIdentity = _identity;
+    _loadRevision++;
+    _files = [];
+    _matchedFolder = null;
+    _loadError = null;
     _loadCloudBackups();
   }
 
   /// 加载云端备份列表（含模糊匹配）
   Future<void> _loadCloudBackups() async {
+    final revision = ++_loadRevision;
+    final identity = _identity;
+    final serverUrl = widget.webdavUrl;
+    final username = widget.webdavUsername;
+    final password = widget.webdavPassword;
     setState(() {
       _isLoading = true;
       _loadError = null;
@@ -84,38 +108,43 @@ class _CloudBackupDialogState extends ConsumerState<CloudBackupDialog> {
 
       // 列出所有游戏文件夹并进行模糊匹配
       final folders = await service.listGameFolders(
-        serverUrl: widget.webdavUrl,
-        username: widget.webdavUsername,
-        password: widget.webdavPassword,
+        serverUrl: serverUrl,
+        username: username,
+        password: password,
       );
-
-      // 双向近似匹配：先尝试模糊匹配，回退到精确清理后的名称
-      String? matchedFolder =
-          WebdavService.fuzzyMatchGameFolder(gameTitle, folders);
-      matchedFolder ??= WebdavService.sanitizeGameTitle(gameTitle);
-
-      List<WebDavFile> files = [];
-      if (matchedFolder != null) {
-        files = await service.listGameBackups(
-          serverUrl: widget.webdavUrl,
-          username: widget.webdavUsername,
-          password: widget.webdavPassword,
-          gameFolder: matchedFolder,
-        );
+      if (!mounted || revision != _loadRevision || identity != _identity) {
+        return;
       }
 
-      if (mounted) {
+      // 双向近似匹配：先尝试模糊匹配，回退到精确清理后的名称
+      final matchedFolder =
+          WebdavService.fuzzyMatchGameFolder(gameTitle, folders) ??
+              WebdavService.sanitizeGameTitle(gameTitle);
+      final files = await service.listGameBackups(
+        serverUrl: serverUrl,
+        username: username,
+        password: password,
+        gameFolder: matchedFolder,
+      );
+
+      if (mounted && revision == _loadRevision && identity == _identity) {
         setState(() {
           _files = files;
           _matchedFolder = matchedFolder;
           _isLoading = false;
+          _successfulIdentity = identity;
         });
       }
     } catch (error) {
-      if (mounted)
+      if (mounted && revision == _loadRevision && identity == _identity)
         setState(() {
           _isLoading = false;
-          _loadError = '读取云端备份失败：$error';
+          if (_successfulIdentity != identity) {
+            _files = [];
+            _matchedFolder = null;
+          }
+          _loadError =
+              error is WebDavListException ? error.message : '读取云端备份失败，请重试';
         });
     }
   }
@@ -159,10 +188,9 @@ class _CloudBackupDialogState extends ConsumerState<CloudBackupDialog> {
                 const SizedBox(width: GlassConstants.spacingSmall),
                 Expanded(
                   child: Text(
-                    _loadError ??
-                        (_isOperating
-                            ? '正在处理云端备份…'
-                            : '云端备份 - ${widget.game.title ?? "未知游戏"}'),
+                    _isOperating
+                        ? '正在处理云端备份…'
+                        : '云端备份 - ${widget.game.title ?? "未知游戏"}',
                     style: TextStyle(
                         color: AppTheme.getDetailTextPrimary(context),
                         fontSize: GlassConstants.fontTitle),
@@ -194,97 +222,125 @@ class _CloudBackupDialogState extends ConsumerState<CloudBackupDialog> {
                           vertical: GlassConstants.spacingXLarge),
                       child: AppSkeleton(label: '正在加载云端备份', height: 220),
                     )
-                  : _files.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.symmetric(
-                              vertical: GlassConstants.spacingXLarge),
-                          child: Center(
-                            child: Text(
-                              _matchedFolder == null
-                                  ? '未找到匹配的云端备份文件夹'
-                                  : '暂无云端备份',
-                              style: TextStyle(
-                                  color: AppTheme.getTextSecondary(context)),
-                            ),
-                          ),
-                        )
-                      : SingleChildScrollView(
-                          child: DataTable(
-                            columnSpacing: 32,
-                            horizontalMargin: 12,
-                            headingTextStyle: TextStyle(
-                              color: AppTheme.getDetailTextPrimary(context),
-                              fontWeight: AppTypography.semibold,
-                              fontSize: GlassConstants.fontBody,
-                            ),
-                            dataTextStyle: TextStyle(
-                                color: AppTheme.getDetailTextPrimary(context),
-                                fontSize: GlassConstants.fontBody),
-                            columns: const [
-                              DataColumn(label: Text('名称')),
-                              DataColumn(label: Text('大小'), numeric: true),
-                              DataColumn(label: Text('操作'), numeric: true),
-                            ],
-                            rows: _files.where((f) => f.sizeBytes > 0).map((f) {
-                              return DataRow(key: ValueKey(f.name), cells: [
-                                DataCell(
-                                  ConstrainedBox(
-                                    constraints:
-                                        const BoxConstraints(maxWidth: 350),
-                                    child: Text(
-                                      _fileStatus[f.name] == null
-                                          ? f.name
-                                          : '${f.name} · ${_fileStatus[f.name]}',
-                                      softWrap: true,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
+                  : _loadError != null && _files.isEmpty
+                      ? AppLoadError(
+                          message: _loadError!, onRetry: _loadCloudBackups)
+                      : _files.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  vertical: GlassConstants.spacingXLarge),
+                              child: Center(
+                                child: Text(
+                                  _matchedFolder == null
+                                      ? '未找到匹配的云端备份文件夹'
+                                      : '暂无云端备份',
+                                  style: TextStyle(
+                                      color:
+                                          AppTheme.getTextSecondary(context)),
+                                ),
+                              ),
+                            )
+                          : Column(children: [
+                              if (_loadError != null)
+                                Row(children: [
+                                  Expanded(
+                                      child: Text(
+                                          '$_loadError，以下为上次成功列表，请重试后再操作。',
+                                          key: const ValueKey(
+                                              'cloud-backup-stale'))),
+                                  TextButton(
+                                      onPressed:
+                                          _isLoading ? null : _loadCloudBackups,
+                                      child: const Text('重试'))
+                                ]),
+                              Expanded(
+                                  child: SingleChildScrollView(
+                                      child: DataTable(
+                                columnSpacing: 32,
+                                horizontalMargin: 12,
+                                headingTextStyle: TextStyle(
+                                  color: AppTheme.getDetailTextPrimary(context),
+                                  fontWeight: AppTypography.semibold,
+                                  fontSize: GlassConstants.fontBody,
+                                ),
+                                dataTextStyle: TextStyle(
+                                    color:
+                                        AppTheme.getDetailTextPrimary(context),
+                                    fontSize: GlassConstants.fontBody),
+                                columns: const [
+                                  DataColumn(label: Text('名称')),
+                                  DataColumn(label: Text('大小'), numeric: true),
+                                  DataColumn(label: Text('操作'), numeric: true),
+                                ],
+                                rows: _files
+                                    .where((f) => f.sizeBytes > 0)
+                                    .map((f) {
+                                  return DataRow(key: ValueKey(f.name), cells: [
+                                    DataCell(
+                                      ConstrainedBox(
+                                        constraints:
+                                            const BoxConstraints(maxWidth: 350),
+                                        child: Text(
+                                          _fileStatus[f.name] == null
+                                              ? f.name
+                                              : '${f.name} · ${_fileStatus[f.name]}',
+                                          softWrap: true,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ),
-                                DataCell(Text(f.sizeFormatted)),
-                                DataCell(
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      AppMiniIconButton(
-                                        icon: Icons.download,
-                                        tooltip: '下载此备份',
-                                        color:
-                                            AppTheme.getPrimaryColor(context),
-                                        onTap: _isOperating
-                                            ? null
-                                            : () => _runOperation(
-                                                f, () => _downloadBackup(f)),
+                                    DataCell(Text(f.sizeFormatted)),
+                                    DataCell(
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          AppMiniIconButton(
+                                            icon: Icons.download,
+                                            tooltip: '下载此备份',
+                                            color: AppTheme.getPrimaryColor(
+                                                context),
+                                            onTap: _isOperating ||
+                                                    _loadError != null
+                                                ? null
+                                                : () => _runOperation(f,
+                                                    () => _downloadBackup(f)),
+                                          ),
+                                          const SizedBox(
+                                              width:
+                                                  GlassConstants.spacingTiny),
+                                          AppMiniIconButton(
+                                            icon: Icons.restore,
+                                            tooltip: '恢复到此备份',
+                                            color: AppTheme.successColor,
+                                            onTap: _isOperating ||
+                                                    _loadError != null
+                                                ? null
+                                                : () => _runOperation(f,
+                                                    () => _restoreFromCloud(f)),
+                                          ),
+                                          const SizedBox(
+                                              width:
+                                                  GlassConstants.spacingTiny),
+                                          AppMiniIconButton(
+                                            icon: Icons.delete_outline,
+                                            tooltip: '删除',
+                                            color: AppTheme.errorColor,
+                                            onTap: _isOperating ||
+                                                    _loadError != null
+                                                ? null
+                                                : () => _runOperation(
+                                                    f,
+                                                    () =>
+                                                        _deleteCloudBackup(f)),
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(
-                                          width: GlassConstants.spacingTiny),
-                                      AppMiniIconButton(
-                                        icon: Icons.restore,
-                                        tooltip: '恢复到此备份',
-                                        color: AppTheme.successColor,
-                                        onTap: _isOperating
-                                            ? null
-                                            : () => _runOperation(
-                                                f, () => _restoreFromCloud(f)),
-                                      ),
-                                      const SizedBox(
-                                          width: GlassConstants.spacingTiny),
-                                      AppMiniIconButton(
-                                        icon: Icons.delete_outline,
-                                        tooltip: '删除',
-                                        color: AppTheme.errorColor,
-                                        onTap: _isOperating
-                                            ? null
-                                            : () => _runOperation(
-                                                f, () => _deleteCloudBackup(f)),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ]);
-                            }).toList(),
-                          ),
-                        ),
+                                    ),
+                                  ]);
+                                }).toList(),
+                              ))),
+                            ]),
             ),
           ),
         ),

@@ -1,0 +1,78 @@
+# HGame-Manager 界面与操作链交接
+
+**接手位置：首轮实施 K01–K05。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
+
+## 工作区与最短接手路径
+
+- 仓库为 `E:\Programs\Trae Projects\HGame-Manager`，基线是本地 `codex/kubai-design-review` 的 `c2b8a32` **加未提交修改**。已有设置、控件对齐、命名、刮削、文档等改动；仅检出该提交不一定能复现。三份总文档与 `kubai-tasks/` 是本地文件，跨机器/新工作树交接前要显式保留它们和所需源码基线。
+- 进仓先执行 `git status --short --branch`、`git rev-parse --short HEAD`，阅读[项目约束](../../AGENTS.md)和[架构](../../ARCHITECTURE.md)。若有 `.codegraph/`，先定位符号；索引提示已变更时以当前文件为准。不要用清理、切分支或全量暂存来制造“干净基线”。
+- 本轮沿用两条既有行为（不是新的产品审批）：D1 保留主动跨页选择，危险操作显示筛选外数量并可取消调整；D2 以右键已有的「预设系列不可修改」对齐批量入口，同名普通标签仍可删。K06、K07 分别依赖 D3、D4；其他独立项可按计划先做。
+- 每完成一项，在下方对应行补「日期、采用的决定、实际改动、专项命令/结果、未跑项及原因」，保留审查报告原意。真实行为落地后按项目约定更新 README/指南/FAQ、架构和必要的开发约束；用户没有要求提交、推送、改版本或发布。
+
+## 已有证据如何使用
+
+| 审查记录 | 它证明什么 | 它不证明什么 |
+|---|---|---|
+| 27 个既有专项：列表 8、移动进度 4、批量导入 5、攻略搜索 4、确认/名称/重新定位 6 | 这些既有场景在当时工作区通过，是改动后需维持的基线 | 未覆盖所有主题、入口、站点或文件异常 |
+| 10 个临时观察：选择 4、更新浮层 1、存档删除 2、WebDAV 3 | 选择回调会含隐藏项；Esc 可关闭进度窗；存档服务拒绝也能显示成功；`207` 空、`401`、`503` 三组真实回环共 9 次 `PROPFIND` 被处理为空 | 观察断言有意匹配当时的错误表现，不是修复后的通过标准；未删除真实文件、未下载真实更新 |
+| 2 个 Windows 专项：已有布局验收 + 临时跨页/扫描样例 | 选定控件在浅深色/文字倍率下的可见边界；真实路由切回后队列/日志清空而预置候选尚在；通关页同一游戏未选时 `0/0`、显式选中才收到扫描调用 | 预置候选不证明完整站点抓取；通关样例使用临时目录和可记录调用的扫描器，不证明真实存档发现率 |
+| 网页与对比取样 | 文档站已构建；桌面指南侧栏、移动视口菜单到存档章节锚点走通；Windows 样例搜索占位字约 2.25:1/3.11:1 | 构建不等于全部正文与真机 Safari 验收；一次取样不外推整套主题 |
+
+合计 **39 个历史 Flutter 检查 = 27 + 10 + 2**，不计入本轮通过数。实施使用保留在仓库内的正式回归；诊断只记录虚构 ID、计数、状态码和占位路径，不将实际游戏内容、令牌或个人存档随交接转发。
+
+## 三轮发现对账
+
+| 审查来源 | 逐项去向 | 复核结论 |
+|---|---|---|
+| 第一轮 1–3 | ① 搜索空态 → K08；② 评论悬停 → K12；③ Toast → K11，表单错误 → K10 | 游戏搜索用过滤后的数量判断首次空库；评论浮层确实即时开关且固定在窗口顶部；Toast 有独立计时器，但**支持覆盖默认 2 秒**。需要暂停的是可操作提示，需要持久显示的是仍待处理的错误。 |
+| 第一轮 4–6 | ④ 设置开关 → K10/K09；⑤ 拖排 → K13；⑥ 嵌套圆角 → V05/K13 | 翻译与刮削确认等待提交，其他代表开关即时落盘；图库预览顺序先改草稿，分类有让位动画。封面 2px 选中边框和内裁切可做几何对照；仅凭 token 多，没有证据支持全局收敛。 |
+| 第二轮 1–3 | ① 刮削生命周期 → K06；② 搜索恢复 → K08；③ 批删反馈 → K02/K01 | 页面销毁停止领新项，已发请求不等同撤销，同次运行已取得的候选独立保留；两种空态、吞掉单项异常及只报成功数均能追到调用方。 |
+| 第二轮 4–6 | ④ 详情/设置草稿 → K09；⑤ 分类搜索/删后计数 → K08/K02；⑥ 设置提交语义 → K10 | 只拦确实改过的待保存项；详情编辑头部部分按钮本就隐藏，重点验实际取消、Esc、遮罩等可达出口。分类删后 0 与预设系列批删保护是两个问题，后者需 D2。 |
+| 第二轮 7 | 错误信息分层 → K11；工具启动 → K14；攻略浮窗坏图 → K15 | 确有页面直接插值异常；工具已有双击、右键启动和行内错误，缺的是发现与运行反馈；浮窗确实隐藏本地缺失、解码失败和远程错误。 |
+| 覆盖审查八项 | ① K01；② K02；③ K03；④ K04；⑤ K05；⑥ K06；⑦ K07；⑧ K08 | 八项逐一保留；另追到 WebDAV 上传前查重、图库取消产生的文件、设置页翻译草稿。九条操作链及尚未实跑的组合在计划中另有登记。 |
+
+## 实施状态与交付凭据
+
+| 项 | 当前状态 | 已取得的证据／待签收条件 |
+|---|---|---|
+| K01 | 已实施并通过专项 | 列表/海报 × Shift 点击/Shift+Enter 采用筛选后的顺序；刷新按 ID 保留，页内全选/反选不抹掉其他页的主动选择。[列表回归](../../test/ui/widgets/library_motion_test.dart)与[Windows 实际批删](../../integration_test/bulk_selection_files_windows_test.dart)：取消后 A/B/C 的文件和记录均在；确认后只删除 A/C，B 的内容与 ID 不变。 |
+| K02 | 已实施并通过专项 | [游戏批删](../../test/ui/widgets/game_batch_delete_test.dart)分开处理删记录、删目录和部分失败；原路径失效保留记录，备份嵌套阻止递归删除。另验[存档单/批删](../../test/ui/pages/games/save_management_delete_test.dart)返回 `false`、异常、连续触发与仅重试失败项；[分类](../../test/ui/pages/categories/categories_delete_test.dart)核对实际删除数、预设系列和普通同名标签。黑名单验证至设置读写契约，未模拟整机断电。 |
+| K03 | 已实施并通过专项 | [真实 HTTP 列表](../../test/services/webdav_listing_test.dart)验证三种 PROPFIND、207/401/403/503、超时及并发建目录；[界面](../../test/ui/pages/games/webdav_listing_ui_test.dart)核对失败、重试、同配置旧列表以及账号/游戏切换时的迟到响应。[Windows 上传](../../integration_test/webdav_upload_preflight_windows_test.dart)：不可用和同名均为零 PUT，真实空目录才上传，服务端收到的字节相同；原生下载四项回归通过。 |
+| K04 | 已实施并通过页面与 Windows 专项 | [真实目录与 SQLite](../../integration_test/cleared_scan_windows_test.dart)：普通与自定义通关位置各写一项，仅备份不写，普通库 `Backup` 子目录只在已玩页扫描，已有路径不再探测。定位并修正升级与页面读取两处把普通 `Backup` 错标通关的规则；不擅自撤销历史已标记记录。另测[页面选择、刷新、迟到写入和卸载](../../test/ui/pages/played/save_path_scan_test.dart)。 |
+| K05 | 已实施并通过 Windows 8 项 | [详情页实际保存、回环 HTTP 与 SQLite](../../integration_test/detail_rescrape_after_save_windows_test.dart)：立即使用新 URL 抓当前 ID 一次，确认/自动保存均生效；忙时不重入。稍后、未改、清空和保存失败均零请求；抓取失败保留资料，手动再试成功，手动名称未被覆盖。 |
+| K06 | 等 D3 决策再改行为 | 真实路由往返、在途请求、队列及候选对账，前台停止或后台继续均按所选契约 |
+| K07 | 等 D4 决策再改行为 | 自动/手动两入口，进度路由退出方式、底层任务与恢复入口相符 |
+| K08 | 待实施 | 游戏/分类/攻略/刮削空态，清条件或重试回正确页面，浅深色合成背景复测 |
+| K09 | 待实施 | 退出动作与草稿矩阵、隔离图片目录前后清单、保存失败后继续编辑 |
+| K10 | 待实施 | 即时、保存、取消、重启四种预期；校验指向字段；设置不反向影响已在确认中的任务 |
+| K11 | 待实施 | 操作型提示悬停/焦点暂停和关闭，失败可就地处理，技术详情脱敏 |
+| K12 | 待实施 | 悬停、离开宽限、键盘与 Esc 回焦、单击完整评论/双击复制、减弱动效 |
+| K13 | 待实施 | 图库草稿与分类落盘各验拖出/Esc、键盘、首尾；封面身份、隐藏项、嵌套裁切 |
+| K14 | 待实施；多实例策略 D5 待确认 | 无害工具实际启动次数、可达动作、已运行与失败可区分 |
+| K15 | 待实施 | 本地/远程图失效、修复/重试后正文和位置保持，子窗关闭不影响主窗 |
+
+### 2026-11-26 首轮独立验收
+
+- **单元、组件与服务：17 个文件、153 项通过。** 用 `flutter test --no-pub --concurrency=1` 串行执行。列表 15、游戏删除 19、分类 7、本地存档删除 4、WebDAV 服务 43、WebDAV 界面 9、两页扫描 10，共 107 项；另 46 项为主题 token、备份、异步动作、升级迁移、路径规则、刮削确认与导入等相关回归。含可选属性失败、多个成功属性分组、无尾斜杠的集合和读取不确定时零上传。
+- **Windows 原生：6 个文件、17 项通过。** 每个文件分别执行 `flutter test --no-pub -d windows integration_test/<文件名>`：批删 1、上传预检 1、通关/已玩扫描 1、详情重刮 8、[确认窗浅深色与宽窄布局](../../integration_test/scrape_review_windows_test.dart) 2、[WebDAV 下载](../../integration_test/webdav_download_windows_test.dart) 4。批删比对 SQLite 与磁盘标记；上传比对请求方法和字节；扫描使用临时用户目录；重刮比对请求路径、次数、游戏 ID 和元数据。这 17 项不计入前述 153 项。
+- **文档与静态检查：** 使用指南与架构已同步，`npm run docs:build` 通过；交接表中的 K01–K15 各出现一次，两份总文档的相对文件链接有效。30 个改动 Dart 文件通过 3.11.5 格式检查。定向 `dart analyze` 为 0 错误、4 警告、129 条提示，退出码 2；4 条警告都在本轮前的代码中（详情与列表各一处图片非空断言、详情未使用的 `isLink` 参数、列表未引用的 `_formatPath`），未作为本轮清理范围。
+- **适用边界：** 未操作真实游戏库、外部 WebDAV 账号或真实刮削站点。这轮没有验证跨卷搬运、系统断电、整库灾难恢复、读屏或其他十张任务卡；原有 V01–V06 及五入口矩阵仍是后续验收范围。旧版本若已把某条记录标成通关，不能仅凭路径判断是否误标，本轮不自动清除它。
+- **接手建议：** 先确定 D3（刮削切页是否继续）与 D4（更新进度能否隐藏）；未决定时可独立实施 K08 搜索状态。K09 与 K10 共用草稿/即时生效边界，需协调；工具多实例 D5 仍未决定。此批未提交、未推送、未改版本。
+
+## 验证指引
+
+仓库根用 PowerShell；Flutter/Dart 依照项目要求使用可写 Flutter 缓存的环境，固定格式基线 Flutter 3.41.9 / Dart 3.11.5。**下列是未来按卡选取的命令，不是本次实施结果。一次只启动一个 Flutter/Dart 进程**，组件测试显式 `--concurrency=1`。原生用例一次一个文件；先读其数据目录、环境变量、样例服务及清理约束。
+
+| 任务 | 可复用的相关基线（首轮正式回归链接见实施状态表） |
+|---|---|
+| K01/K02/K04 | `flutter test --concurrency=1 test/ui/widgets/library_motion_test.dart test/ui/widgets/motion_async_actions_test.dart test/services/backup_service_test.dart`；另补菜单接收到的 ID、删除 `false` 与通关页面扫描路径断言。 |
+| K03 | `flutter test --concurrency=1 test/services/webdav_incremental_image_test.dart`；另补列举回环测试，确认服务器收到了真实 `PROPFIND`；下载基线 `flutter test -d windows integration_test/webdav_download_windows_test.dart` 单独运行。 |
+| K05/K06/K09/K10 | `flutter test --concurrency=1 test/core/services/scrape_review_merge_test.dart test/ui/pages/scraper/scrape_review_naming_test.dart test/ui/pages/settings/metadata_translation_settings_test.dart test/ui/pages/games/batch_import_duplicate_path_test.dart`；按卡单跑 `integration_test/scrape_review_windows_test.dart` 或 `integration_test/game_naming_windows_test.dart`。 |
+| K07/K08/K11–K15 | `flutter test --concurrency=1 test/services/app_update_service_test.dart test/ui/pages/games/guide_search_loading_test.dart test/ui/theme/theme_test.dart test/ui/widgets/app_dropdown_test.dart`；原生布局用 `flutter test -d windows integration_test/dropdown_control_exe_test.dart`。这些基线不替代 Toast、真实焦点、坏图、拖排、工具和进度关闭的新用例。 |
+| 目录、还原与使用说明 | `flutter test --concurrency=1 test/services/folder_transfer_service_test.dart test/services/game_move_service_test.dart test/ui/widgets/folder_move_progress_dialog_test.dart`。单游戏与整库的保护/失败注入按 V03 单独验。使用指南更新后执行 `npm run docs:build`；网页交互用 `playwright-cli`。 |
+
+组件测试使用替身与虚构数据；真实文件读写/系统窗口用 `integration_test` 和独立临时目录/数据库。网络验证在回环地址运行，实际收到的请求数也是断言；不要把 Widget 默认 HTTP 返回值当服务端证据。执行跨卷、权限失败、恢复或安装之前先核对目标是隔离目录/一次性环境，禁止对使用中的库、存档或当前安装做破坏性试验。不要为此任务运行整套测试。
+
+## 资料索引
+
+实施计划、本交接和 15 张任务卡共同追踪 K01–K15、D1–D5、V01–V06 及三轮发现；原有视觉重构方案单独保留。讨论中的方案只有在选定并验证后才更新为当前行为。

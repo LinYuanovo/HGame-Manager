@@ -104,6 +104,9 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   bool _isImportingBackup = false;
   bool _backupImages = false;
   List<WebDavFile>? _backupFiles;
+  String? _backupListIdentity;
+  String? _backupListError;
+  int _backupListRevision = 0;
   List<Map<String, String>> _xpathConfigs = [];
   bool _noImageMode = false;
   bool _scrapeReviewEnabled = true;
@@ -298,6 +301,21 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         TextEditingController(text: prefs.getString('webdav_username') ?? '');
     _webdavPasswordController =
         TextEditingController(text: prefs.getString('webdav_password') ?? '');
+    var listenedIdentity =
+        '${_webdavUrlController.text.trim()}\n${_webdavUsernameController.text.trim()}\n${_webdavPasswordController.text}';
+    void invalidatePendingBackupList() {
+      final identity =
+          '${_webdavUrlController.text.trim()}\n${_webdavUsernameController.text.trim()}\n${_webdavPasswordController.text}';
+      if (identity == listenedIdentity) return;
+      listenedIdentity = identity;
+      if (!_isLoadingBackups) return;
+      _backupListRevision++;
+      setState(() => _isLoadingBackups = false);
+    }
+
+    _webdavUrlController.addListener(invalidatePendingBackupList);
+    _webdavUsernameController.addListener(invalidatePendingBackupList);
+    _webdavPasswordController.addListener(invalidatePendingBackupList);
     _proxyMode = proxyMode;
     _selectedFont = font;
     _fontSize = fontSize;
@@ -3654,6 +3672,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
           children: [
             Expanded(
               child: ElevatedButton.icon(
+                key: const ValueKey('webdav-list-backups'),
                 onPressed: _isLoadingBackups ? null : _showBackupList,
                 icon: _isLoadingBackups
                     ? const SizedBox(
@@ -3687,6 +3706,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         const SizedBox(height: GlassConstants.spacingMedium),
         _buildWebdavTextField(
           controller: _webdavUrlController,
+          fieldKey: 'url',
           label: '服务地址',
           hint: 'https://your-webdav-server.com/remote.php/dav/files/username/',
           icon: Icons.link,
@@ -3694,6 +3714,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         const SizedBox(height: GlassConstants.spacingCompact),
         _buildWebdavTextField(
           controller: _webdavUsernameController,
+          fieldKey: 'username',
           label: '用户名',
           hint: 'WebDAV 账号',
           icon: Icons.person_outline,
@@ -3709,6 +3730,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     required String label,
     required String hint,
     required IconData icon,
+    String? fieldKey,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3719,6 +3741,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                 fontSize: GlassConstants.fontBody)),
         const SizedBox(height: GlassConstants.spacingSmall),
         TextField(
+          key: fieldKey == null ? null : ValueKey('webdav-$fieldKey-input'),
           controller: controller,
           style: TextStyle(
               color: AppTheme.getTextPrimary(context),
@@ -3956,16 +3979,34 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     setState(() => _isLoadingBackups = true);
 
     final service = ref.read(webdavServiceProvider);
-    final files = await service.listBackups(
-      serverUrl: url,
-      username: username,
-      password: password,
-    );
-
-    if (mounted) {
+    final identity = '$url\n$username\n$password';
+    final revision = ++_backupListRevision;
+    bool isCurrent() =>
+        mounted &&
+        revision == _backupListRevision &&
+        identity ==
+            '${_webdavUrlController.text.trim()}\n${_webdavUsernameController.text.trim()}\n${_webdavPasswordController.text}';
+    try {
+      final files = await service.listBackups(
+        serverUrl: url,
+        username: username,
+        password: password,
+      );
+      if (!isCurrent()) return;
       setState(() {
         _isLoadingBackups = false;
         _backupFiles = files;
+        _backupListIdentity = identity;
+        _backupListError = null;
+      });
+      _showBackupDialog();
+    } catch (error) {
+      if (!isCurrent()) return;
+      setState(() {
+        _isLoadingBackups = false;
+        if (_backupListIdentity != identity) _backupFiles = null;
+        _backupListError =
+            error is WebDavListException ? error.message : '读取云端备份失败，请重试';
       });
       _showBackupDialog();
     }
@@ -3973,6 +4014,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
 
   void _showBackupDialog() {
     final files = _backupFiles ?? [];
+    final listError = _backupListError;
 
     showAppDialog(
       context: context,
@@ -4003,87 +4045,119 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
             IconButton(
               icon: const Icon(Icons.close, size: GlassConstants.iconControl),
               color: AppTheme.getTextSecondary(context),
+              tooltip: '关闭',
               onPressed: () => Navigator.of(ctx).pop(),
             ),
           ],
         ),
         content: SizedBox(
           width: 780,
-          child: files.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.symmetric(
-                      vertical: GlassConstants.spacingXLarge),
-                  child: Center(
-                    child: Text('暂无备份文件',
-                        style: TextStyle(
-                            color: AppTheme.getTextSecondary(context))),
-                  ),
-                )
-              : SingleChildScrollView(
-                  child: DataTable(
-                    columnSpacing: 16,
-                    headingTextStyle: TextStyle(
-                      color: AppTheme.getTextPrimary(context),
-                      fontWeight: AppTypography.semibold,
-                      fontSize: GlassConstants.fontBody,
-                    ),
-                    dataTextStyle: TextStyle(
-                        color: AppTheme.getTextPrimary(context),
-                        fontSize: GlassConstants.fontBody),
-                    columns: const [
-                      DataColumn(label: Text('文件名')),
-                      DataColumn(label: Text('大小')),
-                      DataColumn(label: Text('备份日期')),
-                      DataColumn(label: Text('操作'), numeric: false),
-                    ],
-                    rows: files.where((f) => f.sizeBytes > 0).map((f) {
-                      return DataRow(cells: [
-                        DataCell(
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 280),
-                            child: Text(
-                              f.name,
-                              softWrap: true,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+          child: listError != null && files.isEmpty
+              ? AppLoadError(
+                  message: listError,
+                  onRetry: () {
+                    Navigator.of(ctx).pop();
+                    _showBackupList();
+                  })
+              : files.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(
+                          vertical: GlassConstants.spacingXLarge),
+                      child: Center(
+                        child: Text('暂无备份文件',
+                            style: TextStyle(
+                                color: AppTheme.getTextSecondary(context))),
+                      ),
+                    )
+                  : Column(mainAxisSize: MainAxisSize.min, children: [
+                      if (listError != null)
+                        Row(children: [
+                          Expanded(
+                              child: Text('$listError，以下为上次成功列表，请重试后再操作。',
+                                  key: const ValueKey('backup-list-stale'))),
+                          TextButton(
+                              onPressed: () {
+                                Navigator.of(ctx).pop();
+                                _showBackupList();
+                              },
+                              child: const Text('重试'))
+                        ]),
+                      Flexible(
+                          child: SingleChildScrollView(
+                              child: DataTable(
+                        columnSpacing: 16,
+                        headingTextStyle: TextStyle(
+                          color: AppTheme.getTextPrimary(context),
+                          fontWeight: AppTypography.semibold,
+                          fontSize: GlassConstants.fontBody,
+                        ),
+                        dataTextStyle: TextStyle(
+                            color: AppTheme.getTextPrimary(context),
+                            fontSize: GlassConstants.fontBody),
+                        columns: const [
+                          DataColumn(label: Text('文件名')),
+                          DataColumn(label: Text('大小')),
+                          DataColumn(label: Text('备份日期')),
+                          DataColumn(label: Text('操作'), numeric: false),
+                        ],
+                        rows: files.where((f) => f.sizeBytes > 0).map((f) {
+                          return DataRow(cells: [
+                            DataCell(
+                              ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 280),
+                                child: Text(
+                                  f.name,
+                                  softWrap: true,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                        DataCell(Text(f.sizeFormatted)),
-                        DataCell(Text(f.modifiedDate != null
-                            ? '${f.modifiedDate!.year}-${f.modifiedDate!.month.toString().padLeft(2, '0')}-${f.modifiedDate!.day.toString().padLeft(2, '0')} ${f.modifiedDate!.hour.toString().padLeft(2, '0')}:${f.modifiedDate!.minute.toString().padLeft(2, '0')}'
-                            : '-')),
-                        DataCell(
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              AppMiniIconButton(
-                                icon: Icons.download,
-                                tooltip: '下载',
-                                color: AppTheme.getPrimaryColor(context),
-                                onTap: () => _downloadBackupFile(f.name),
+                            DataCell(Text(f.sizeFormatted)),
+                            DataCell(Text(f.modifiedDate != null
+                                ? '${f.modifiedDate!.year}-${f.modifiedDate!.month.toString().padLeft(2, '0')}-${f.modifiedDate!.day.toString().padLeft(2, '0')} ${f.modifiedDate!.hour.toString().padLeft(2, '0')}:${f.modifiedDate!.minute.toString().padLeft(2, '0')}'
+                                : '-')),
+                            DataCell(
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  AppMiniIconButton(
+                                    icon: Icons.download,
+                                    tooltip: '下载',
+                                    color: AppTheme.getPrimaryColor(context),
+                                    onTap: listError != null
+                                        ? null
+                                        : () => _downloadBackupFile(f.name),
+                                  ),
+                                  const SizedBox(
+                                      width: GlassConstants.spacingTiny),
+                                  AppMiniIconButton(
+                                    icon: Icons.file_download_outlined,
+                                    tooltip: '导入',
+                                    color: AppTheme.successColor,
+                                    onTap: listError != null
+                                        ? null
+                                        : () => _importBackupFile(f.name),
+                                  ),
+                                  const SizedBox(
+                                      width: GlassConstants.spacingTiny),
+                                  AppMiniIconButton(
+                                    icon: Icons.delete_outline,
+                                    tooltip: '删除',
+                                    color: AppTheme.errorColor,
+                                    onTap: listError != null
+                                        ? null
+                                        : () =>
+                                            _deleteBackupWithConfirm(f.name),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(width: GlassConstants.spacingTiny),
-                              AppMiniIconButton(
-                                icon: Icons.file_download_outlined,
-                                tooltip: '导入',
-                                color: AppTheme.successColor,
-                                onTap: () => _importBackupFile(f.name),
-                              ),
-                              const SizedBox(width: GlassConstants.spacingTiny),
-                              AppMiniIconButton(
-                                icon: Icons.delete_outline,
-                                tooltip: '删除',
-                                color: AppTheme.errorColor,
-                                onTap: () => _deleteBackupWithConfirm(f.name),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ]);
-                    }).toList(),
-                  ),
-                ),
+                            ),
+                          ]);
+                        }).toList(),
+                      ))),
+                    ]),
         ),
       ),
     );

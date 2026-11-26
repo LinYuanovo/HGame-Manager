@@ -69,6 +69,16 @@ void main() {
       'path': r'C:\Games\ClearedOther\Example',
       'title': 'Not cleared',
     });
+    await db.insert('games', {
+      'id': 3,
+      'path': r'C:\Games\Backup\RealGame',
+      'title': '普通库目录',
+    });
+    await db.insert('games', {
+      'id': 4,
+      'path': r'C:\Games\Cleared\Backup\ArchivedGame',
+      'title': '旧版归档备份',
+    });
 
     await DatabaseHelper.upgradeForTesting(db, 11);
 
@@ -83,6 +93,8 @@ void main() {
     );
     expect(games[0]['is_cleared'], 1);
     expect(games[1]['is_cleared'], 0);
+    expect(games[2]['is_cleared'], 0);
+    expect(games[3]['is_cleared'], 1);
     expect(games[0]['cleared_backup_path'], isNull);
   });
 }

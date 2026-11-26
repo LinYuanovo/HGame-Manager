@@ -9,11 +9,13 @@ import 'package:file_picker/file_picker.dart';
 import '../../../core/models/models.dart';
 import '../../../core/models/context_menu_config.dart';
 import '../../../core/providers/providers.dart';
+import 'package:hgame_manager/core/repositories/game_repository.dart';
 import '../../../core/services/app_logger.dart';
 import '../../../core/services/image_service.dart';
 import '../../../core/services/folder_rename_service.dart';
 import '../../../core/services/game_launch_service.dart';
 import '../../../core/services/folder_move_progress.dart';
+import '../../../core/services/game_batch_delete_service.dart';
 import '../theme/app_theme.dart';
 import '../pages/games/game_detail_page.dart';
 import '../../../core/services/play_time_tracker.dart';
@@ -23,6 +25,7 @@ import '../../../core/utils/app_settings.dart';
 import '../../../core/utils/cleared_game_path_utils.dart';
 import '../../../core/utils/game_data_paths.dart';
 import 'multi_select_controller.dart';
+import 'game_batch_delete_dialog.dart';
 import 'folder_move_progress_dialog.dart';
 import 'game_path_dialog.dart';
 import 'picture_motion.dart';
@@ -108,6 +111,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
   int _dataRevision = 0;
   int? _posterAnchorIndex;
   bool _detailOpen = false;
+  bool _deleteInProgress = false;
 
   int get _itemsPerPage {
     if (_viewMode == ViewMode.list) return _listItemsPerPage;
@@ -1564,7 +1568,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
               final isShiftPressed = HardwareKeyboard.instance.isShiftPressed;
               if (isShiftPressed) {
                 setState(() => _multiSelectController.selectRange(
-                    game, _sortGames(widget.games)));
+                    game, _getFilteredAndSortedGames()));
               } else {
                 setState(() => _multiSelectController.toggleSelection(game));
               }
@@ -1889,7 +1893,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
               final isShiftPressed = HardwareKeyboard.instance.isShiftPressed;
               if (isShiftPressed) {
                 setState(() => _multiSelectController.selectRange(
-                    game, _sortGames(widget.games)));
+                    game, _getFilteredAndSortedGames()));
               } else {
                 setState(() => _multiSelectController.toggleSelection(game));
               }
@@ -2463,13 +2467,14 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
 
   void _showContextMenu(BuildContext context, Offset position, Game game,
       {VoidCallback? onEdit}) async {
-    final isBackupOnly = await _isBackupOnly(game);
     if (!context.mounted) return;
     final storedPath = game.isCleared && game.id != null
         ? await ref.read(gameRepositoryProvider).getStoredGamePath(game.id!) ??
             game.path
         : game.path;
-    final relocate = !await Directory(storedPath).exists();
+    final relocate = game.isCleared
+        ? !await Directory(storedPath).exists()
+        : game.pathMissing;
     if (!context.mounted) return;
     final isMultiSelect = _multiSelectController.isMultiSelectMode;
 
@@ -2679,7 +2684,9 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           }
           break;
         case 'move_folder':
-          if (relocate) {
+          final exists = await Directory(storedPath).exists();
+          if (!mounted) return;
+          if (!exists) {
             await _relocateGame(game, storedPath);
           } else {
             await _moveGameFolder(game, storedPath);
@@ -2740,151 +2747,82 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           }
           break;
         case 'blacklist':
-          final confirm = await showGlassDialog<bool>(
-            context: context,
-            child: SizedBox(
-              width: GlassConstants.dialogWidth,
-              child: Padding(
-                padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('删除记录', style: AppTypography.dialogTitle(context)),
-                    const SizedBox(height: GlassConstants.spacingCompact),
-                    Text(
-                        targets.length > 1
-                            ? '确定要删除选中的 ${targets.length} 个游戏的记录吗？\n路径将加入黑名单，后续扫描不再入库。\n不会删除实际文件。'
-                            : '确定要删除"${game.title}"的记录吗？\n路径将加入黑名单，后续扫描不再入库。\n不会删除实际文件。',
-                        style: TextStyle(
-                            color: AppTheme.getTextSecondary(context))),
-                    const SizedBox(height: GlassConstants.spacingComfortable),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        TextButton(
-                            onPressed: () => Navigator.pop(context, false),
-                            child: const Text('取消')),
-                        const SizedBox(width: GlassConstants.spacingSmall),
-                        ElevatedButton(
-                          onPressed: () => Navigator.pop(context, true),
-                          style: AppButtonStyles.solid(
-                              color: AppTheme.warningOrange),
-                          child: const Text('确认'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-          if (confirm == true) {
-            for (final g in targets) {
-              _addToBlacklist(g.path);
-              if (g.id != null) {
-                await repo.deleteGame(g.id!);
-              }
-            }
-            _multiSelectController.exitMultiSelectMode();
-            _refreshAllProviders();
-          }
+          await _deleteGames(targets, folders: false);
           break;
         case 'delete_folder':
-          final deleteDescription = targets.length > 1
-              ? '确定要删除选中的 ${targets.length} 个游戏的本地文件夹吗？\n此操作不可恢复！'
-              : isBackupOnly
-                  ? '确定要删除"${game.title}"的通关备份文件夹吗？\n此操作不可恢复！\n\n删除后仍保留游戏记录、评论、评分和标签。'
-                  : '确定要删除"${game.title}"的本地文件夹吗？\n此操作不可恢复！\n\n${game.path}';
-          final confirm = await showGlassDialog<bool>(
-            context: context,
-            child: SizedBox(
-              width: GlassConstants.dialogWidth,
-              child: Padding(
-                padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('删除本地文件夹', style: AppTypography.dialogTitle(context)),
-                    const SizedBox(height: GlassConstants.spacingCompact),
-                    Text(deleteDescription,
-                        style: TextStyle(
-                            color: AppTheme.getTextSecondary(context))),
-                    const SizedBox(height: GlassConstants.spacingComfortable),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        TextButton(
-                            onPressed: () => Navigator.pop(context, false),
-                            child: const Text('取消')),
-                        const SizedBox(width: GlassConstants.spacingSmall),
-                        ElevatedButton(
-                          onPressed: () => Navigator.pop(context, true),
-                          style:
-                              AppButtonStyles.solid(color: AppTheme.errorColor),
-                          child: const Text('删除文件夹'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-          if (confirm == true) {
-            int successCount = 0;
-            for (final g in targets) {
-              try {
-                if (g.id == null) continue;
-                if (g.isCleared) {
-                  var current = await repo.getGameById(g.id!) ?? g;
-                  await _preserveClearedImages(current);
-                  current = await repo.getGameById(g.id!) ?? current;
-                  final metadataBackupService =
-                      ref.read(clearedMetadataBackupServiceProvider);
-                  await metadataBackupService.refresh(current);
-                  final backupPath = await repo.findBackupPathForGame(current);
-                  final dir = Directory(current.path);
-                  if (await dir.exists()) {
-                    await dir.delete(recursive: true);
-                  }
-                  if (backupPath != null &&
-                      backupPath.replaceAll('\\', '/').toLowerCase() !=
-                          current.path.replaceAll('\\', '/').toLowerCase()) {
-                    await repo.updateGamePath(g.id!, backupPath);
-                  }
-                  await repo.updateClearedStatus(
-                    g.id!,
-                    true,
-                    clearedBackupPath: backupPath,
-                  );
-                  final refreshed = await repo.getGameById(g.id!);
-                  if (refreshed != null) {
-                    await metadataBackupService.refresh(refreshed);
-                  }
-                } else {
-                  final dir = Directory(g.path);
-                  if (await dir.exists()) {
-                    await dir.delete(recursive: true);
-                  }
-                  await repo.deleteGame(g.id!);
-                }
-                successCount++;
-              } catch (e) {
-                // continue with other games
-              }
-            }
-            _multiSelectController.exitMultiSelectMode();
-            _refreshAllProviders();
-            if (mounted) {
-              AppTheme.showGlassToast(context,
-                  message: '已删除 $successCount 个文件夹');
-            }
-          }
+          await _deleteGames(targets, folders: true);
           break;
       }
     });
+  }
+
+  Future<void> _deleteGames(List<Game> targets, {required bool folders}) async {
+    if (_deleteInProgress) return;
+    _deleteInProgress = true;
+    late final List<GameDeleteResult> results;
+    try {
+      final repository = ref.read(gameRepositoryProvider);
+      final metadataBackups = ref.read(clearedMetadataBackupServiceProvider);
+      final preferences = ref.read(sharedPreferencesProvider);
+      final snapshot = List<Game>.unmodifiable(targets);
+      final visibleIds = _getFilteredAndSortedGames()
+          .map((game) => game.id ?? game.path)
+          .toSet();
+      final hiddenCount = snapshot
+          .where((game) => !visibleIds.contains(game.id ?? game.path))
+          .length;
+      final confirmed = await showGameDeleteConfirmation(context,
+          targets: snapshot, hiddenCount: hiddenCount, folders: folders);
+      if (!confirmed || !mounted) return;
+      final service = GameBatchDeleteService(
+          repository: repository,
+          metadataBackups: metadataBackups,
+          addToBlacklist: (gamePath) => _addToBlacklist(gamePath, preferences));
+      results = folders
+          ? await service.deleteFolders(snapshot,
+              preserveClearedImages: (game) =>
+                  _preserveClearedImages(game, repository))
+          : await service.deleteRecords(snapshot);
+      if (!mounted) return;
+      final completedIds = results
+          .where((result) => result.succeeded)
+          .map((result) => result.game.id)
+          .whereType<int>()
+          .toSet();
+      setState(() {
+        _multiSelectController.deselectWhere(
+            (game) => game.id != null && completedIds.contains(game.id));
+        _rowErrors.removeWhere((id, _) => completedIds.contains(id));
+        for (final result in results) {
+          final id = result.game.id;
+          if (id == null || result.succeeded) continue;
+          if (result.failedStage == GameDeleteStage.missingFolder ||
+              result.failedStage == GameDeleteStage.nestedBackup) {
+            _rowErrors[id] = result.failedStage == GameDeleteStage.missingFolder
+                ? '目录不可用，记录已保留，请重新定位'
+                : '备份位于待删目录内，请先将备份移出';
+            continue;
+          }
+          _rowErrors[id] = result.needsRecovery
+              ? '目录已删除但记录未完整更新，请手工恢复，不要重试删除'
+              : result.folderMayBePartiallyDeleted
+                  ? '目录可能仅部分清理，请人工核对'
+                  : result.recordMayBeDeleted
+                      ? '记录删除状态不明，请核对数据库'
+                      : result.recordDeleted
+                          ? '记录已删除但黑名单未写入，请复核设置'
+                          : result.failedStage == GameDeleteStage.targetChanged
+                              ? '记录已变化，未执行删除，请重新定位'
+                              : '删除未完成，请复核结果后重试';
+        }
+      });
+      _refreshAllProviders();
+    } finally {
+      _deleteInProgress = false;
+    }
+    if (mounted) {
+      await showGameDeleteResults(context, results: results, folders: folders);
+    }
   }
 
   void _showReviewDialog(Game game) {
@@ -2993,7 +2931,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
       if (clearedPath.isEmpty) {
         await repo.updateClearedStatus(gameId, true);
         await _preserveClearedImages(
-            game.copyWith(id: gameId, isCleared: true));
+            game.copyWith(id: gameId, isCleared: true), repo);
         final refreshed = await repo.getGameById(gameId);
         if (refreshed != null) {
           await ref
@@ -3137,9 +3075,10 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     }
   }
 
-  Future<void> _preserveClearedImages(Game game) async {
+  Future<void> _preserveClearedImages(
+      Game game, GameRepository repository) async {
     if (game.id == null) return;
-    final repo = ref.read(gameRepositoryProvider);
+    final repo = repository;
     final images = await repo.getGameImages(game.id!);
     if (images.isEmpty) return;
 
@@ -3570,15 +3509,16 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     }
   }
 
-  void _addToBlacklist(String gamePath) {
-    final prefs = ref.read(sharedPreferencesProvider);
+  Future<bool> _addToBlacklist(String gamePath, AppSettings preferences) {
+    final prefs = preferences;
     final existing = prefs.getString('game_blacklist') ?? '';
     final paths =
         existing.split('\n').where((s) => s.trim().isNotEmpty).toList();
     if (!paths.contains(gamePath)) {
       paths.add(gamePath);
-      prefs.setString('game_blacklist', paths.join('\n'));
+      return prefs.setString('game_blacklist', paths.join('\n'));
     }
+    return Future.value(true);
   }
 
   void _onSelectionChanged() {

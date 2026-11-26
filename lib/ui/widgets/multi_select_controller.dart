@@ -59,10 +59,11 @@ class MultiSelectController<T> extends ChangeNotifier {
     }
     final fromIndex = allItems.indexOf(fromItem);
     final lastSelected = _lastSelectedItem;
-    final toIndex =
-        lastSelected != null ? allItems.indexOf(lastSelected) : fromIndex;
+    final lastIndex =
+        lastSelected != null ? allItems.indexOf(lastSelected) : -1;
+    final toIndex = lastIndex < 0 ? fromIndex : lastIndex;
 
-    if (fromIndex < 0 || toIndex < 0) return;
+    if (fromIndex < 0) return;
 
     final start = fromIndex < toIndex ? fromIndex : toIndex;
     final end = fromIndex < toIndex ? toIndex : fromIndex;
@@ -94,5 +95,18 @@ class MultiSelectController<T> extends ChangeNotifier {
       }
     }
     notifyListeners();
+  }
+
+  void deselectWhere(bool Function(T) predicate) {
+    final before = _selectedItems.length;
+    _selectedItems.removeWhere(predicate);
+    if (_selectedItems.isEmpty) {
+      _isMultiSelectMode = false;
+      _lastSelectedItem = null;
+    } else if (_lastSelectedItem != null &&
+        !_selectedItems.contains(_lastSelectedItem)) {
+      _lastSelectedItem = null;
+    }
+    if (before != _selectedItems.length) notifyListeners();
   }
 }

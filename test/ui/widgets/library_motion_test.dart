@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,6 +44,43 @@ class _Favorites extends Fake implements GameRepository {
     if (fail) throw StateError('写入失败');
     games = games.where((game) => game.id != gameId).toList();
   }
+}
+
+List<Game> _selectionFixtures() => [
+      Game(id: 1, path: 'path-a', title: 'A', intro: '共同匹配词'),
+      Game(id: 2, path: 'path-b', title: 'B', intro: '普通简介'),
+      Game(id: 3, path: 'path-c', title: 'C', intro: '共同匹配词'),
+    ];
+
+Future<void> _pumpFilteredSelection(
+  WidgetTester tester,
+  void Function(List<Game>) onChanged, {
+  required bool poster,
+}) async {
+  final settings = _LibrarySettings();
+  if (poster) settings.strings['game_list_view_mode'] = 'poster';
+  await tester.pumpWidget(ProviderScope(
+      overrides: [sharedPreferencesProvider.overrideWithValue(settings)],
+      child: MaterialApp(
+          home: Scaffold(
+              body: GameListWidget(
+        games: _selectionFixtures(),
+        onSelectionChanged: onChanged,
+      )))));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byTooltip('多选模式'));
+  await tester.enterText(find.byType(TextField).first, '共同匹配词');
+  await tester.pump(const Duration(milliseconds: 350));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _focusGame(WidgetTester tester, int id) async {
+  final focus = tester
+      .widgetList<Focus>(find.descendant(
+          of: find.byKey(ValueKey<Object>(id)), matching: find.byType(Focus)))
+      .firstWhere((focus) => focus.onKeyEvent != null);
+  focus.focusNode!.requestFocus();
+  await tester.pump();
 }
 
 void main() {
@@ -128,6 +166,73 @@ void main() {
     expect(selection.selectedItems, isEmpty);
     selection.dispose();
   });
+
+  test('历史显式跨页选择保留，新范围不累加隐藏游戏', () {
+    final selection = MultiSelectController<Game>();
+    final games = _selectionFixtures();
+    selection.toggleSelection(games[1]);
+    selection.selectRange(games[2], [games[0], games[2]]);
+    expect(selection.selectedItems.map((game) => game.id), [2, 3]);
+    selection.dispose();
+  });
+
+  test('全选与反选仅改变传入本页，保留此前跨页选择', () {
+    final selection = MultiSelectController<Game>();
+    final games = _selectionFixtures();
+    selection.selectAll([games.first]);
+    selection.selectAll([games[2]]);
+    expect(selection.selectedItems.map((game) => game.id), [1, 3]);
+    selection.invertSelection([games[2]]);
+    expect(selection.selectedItems.single.id, 1);
+    selection.dispose();
+  });
+
+  testWidgets('筛选后的全选和反选仅操作当前页', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1150, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var selected = <Game>[];
+    await _pumpFilteredSelection(tester, (games) => selected = games,
+        poster: false);
+    await tester.tap(find.text('全选'));
+    await tester.pumpAndSettle();
+    expect(selected.map((game) => game.id), unorderedEquals([1, 3]));
+    await tester.tap(find.text('反选'));
+    await tester.pumpAndSettle();
+    expect(selected, isEmpty);
+    expect(find.text('B'), findsNothing);
+  });
+
+  for (final poster in [false, true]) {
+    testWidgets('${poster ? '海报' : '列表'}鼠标范围选择只包含当前筛选结果', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1150, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var selected = <Game>[];
+      await _pumpFilteredSelection(tester, (games) => selected = games,
+          poster: poster);
+      await tester.tap(find.text('A'), kind: PointerDeviceKind.mouse);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.tap(find.text('C'), kind: PointerDeviceKind.mouse);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(selected.map((game) => game.id), unorderedEquals([1, 3]));
+    });
+
+    testWidgets('${poster ? '海报' : '列表'}键盘范围选择只包含当前筛选结果', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1150, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var selected = <Game>[];
+      await _pumpFilteredSelection(tester, (games) => selected = games,
+          poster: poster);
+      await _focusGame(tester, 1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await _focusGame(tester, 3);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(selected.map((game) => game.id), unorderedEquals([1, 3]));
+    });
+  }
 
   testWidgets('导入定位等待新数据到达，跳转到新游戏所在页', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1150, 700));
