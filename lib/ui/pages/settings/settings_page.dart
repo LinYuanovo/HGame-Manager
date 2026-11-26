@@ -3287,30 +3287,14 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   Future<void> _installAppUpdate(String version) async {
     if (!mounted) return;
     setState(() => _isInstallingAppUpdate = true);
-    final progressNotifier = ValueNotifier<AppUpdateDownloadProgress>(
-      const AppUpdateDownloadProgress(receivedBytes: 0),
-    );
-    var progressDialogOpen = true;
-    unawaited(
-      showAppUpdateDownloadProgress(
-        context,
-        version: version,
-        progressListenable: progressNotifier,
-      ).whenComplete(() => progressDialogOpen = false),
-    );
-    void closeProgressDialog() {
-      if (progressDialogOpen && context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-      }
-    }
-
     try {
-      await AppUpdateService().downloadAndInstall(
-        version: version,
-        executablePath: Platform.resolvedExecutable,
-        onProgress: (progress) => progressNotifier.value = progress,
-      );
-      closeProgressDialog();
+      await runAppUpdateWithProgress(context,
+          version: version,
+          install: (onProgress) => AppUpdateService().downloadAndInstall(
+                version: version,
+                executablePath: Platform.resolvedExecutable,
+                onProgress: onProgress,
+              ));
       if (!mounted) return;
       AppTheme.showGlassToast(
         context,
@@ -3322,7 +3306,6 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       await Future<void>.delayed(const Duration(milliseconds: 300));
       await windowManager.close();
     } catch (e) {
-      closeProgressDialog();
       if (!mounted) return;
       final openPan = await showAppUpdateFallbackDialog(
         context: context,
@@ -3333,7 +3316,6 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         await openAppUpdateQuarkPan(context);
       }
     } finally {
-      progressNotifier.dispose();
       if (mounted) {
         setState(() => _isInstallingAppUpdate = false);
       }

@@ -212,10 +212,12 @@ Future<void> showAppUpdateDownloadProgress(
   BuildContext context, {
   required String version,
   required ValueListenable<AppUpdateDownloadProgress> progressListenable,
+  ValueChanged<Route<void>>? onRoute,
 }) {
   final textTheme = Theme.of(context).textTheme;
   return showGlassDialog<void>(
     context: context,
+    onRoute: onRoute,
     barrierDismissible: false,
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 420),
@@ -269,6 +271,28 @@ Future<void> showAppUpdateDownloadProgress(
       ),
     ),
   );
+}
+
+Future<void> runAppUpdateWithProgress(
+  BuildContext context, {
+  required String version,
+  required Future<void> Function(ValueChanged<AppUpdateDownloadProgress>)
+      install,
+}) async {
+  final progress =
+      ValueNotifier(const AppUpdateDownloadProgress(receivedBytes: 0));
+  late final Route<void> route;
+  final closed = showAppUpdateDownloadProgress(context,
+      version: version,
+      progressListenable: progress,
+      onRoute: (shown) => route = shown);
+  try {
+    await install((value) => progress.value = value);
+  } finally {
+    if (route.isActive) route.navigator!.removeRoute(route);
+    await closed;
+    progress.dispose();
+  }
 }
 
 /// 上次安装未完成的提示：返回 true 继续安装，false 删除缓存，null 稍后处理。

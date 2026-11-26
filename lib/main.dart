@@ -233,30 +233,14 @@ class _HGameManagerAppState extends ConsumerState<HGameManagerApp> {
     if (!mounted) return;
     final dialogContext = _navigatorKey.currentContext;
     if (dialogContext == null) return;
-    final progressNotifier = ValueNotifier<AppUpdateDownloadProgress>(
-      const AppUpdateDownloadProgress(receivedBytes: 0),
-    );
-    var progressDialogOpen = true;
-    unawaited(
-      showAppUpdateDownloadProgress(
-        dialogContext,
-        version: version,
-        progressListenable: progressNotifier,
-      ).whenComplete(() => progressDialogOpen = false),
-    );
-    void closeProgressDialog() {
-      if (progressDialogOpen && dialogContext.mounted) {
-        Navigator.of(dialogContext, rootNavigator: true).pop();
-      }
-    }
-
     try {
-      await AppUpdateService().downloadAndInstall(
-        version: version,
-        executablePath: Platform.resolvedExecutable,
-        onProgress: (progress) => progressNotifier.value = progress,
-      );
-      closeProgressDialog();
+      await runAppUpdateWithProgress(dialogContext,
+          version: version,
+          install: (onProgress) => AppUpdateService().downloadAndInstall(
+                version: version,
+                executablePath: Platform.resolvedExecutable,
+                onProgress: onProgress,
+              ));
       if (!mounted) return;
       AppTheme.showGlassToast(
         dialogContext,
@@ -268,7 +252,6 @@ class _HGameManagerAppState extends ConsumerState<HGameManagerApp> {
       await Future<void>.delayed(const Duration(milliseconds: 300));
       await windowManager.close();
     } catch (e) {
-      closeProgressDialog();
       if (!mounted) return;
       final openPan = await showAppUpdateFallbackDialog(
         context: dialogContext,
@@ -278,8 +261,6 @@ class _HGameManagerAppState extends ConsumerState<HGameManagerApp> {
       if (openPan == true) {
         await openAppUpdateQuarkPan(dialogContext);
       }
-    } finally {
-      progressNotifier.dispose();
     }
   }
 

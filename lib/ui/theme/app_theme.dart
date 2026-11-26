@@ -2185,25 +2185,31 @@ Future<T?> showAppDialog<T>({
   required WidgetBuilder builder,
   bool barrierDismissible = true,
   Color? barrierColor,
+  ValueChanged<Route<T>>? onRoute,
 }) {
   final navigator = Navigator.of(context, rootNavigator: true);
   final animationStyle = AppMotion.overlayStyle(context);
-  return navigator.push<T>(_SpringDialogRoute<T>(
+  final route = _SpringDialogRoute<T>(
     context: context,
     builder: builder,
     barrierDismissible: barrierDismissible,
     barrierColor: barrierColor,
     animationStyle: animationStyle,
-  ));
+  );
+  final result = navigator.push<T>(route);
+  onRoute?.call(route);
+  return result;
 }
 
 Future<T?> showGlassDialog<T>({
   required BuildContext context,
   required Widget child,
   bool barrierDismissible = true,
+  ValueChanged<Route<T>>? onRoute,
 }) {
   return showAppDialog<T>(
     context: context,
+    onRoute: onRoute,
     barrierDismissible: barrierDismissible,
     barrierColor: AppTheme.getDialogBarrierColor(context),
     builder: (context) => Dialog(
