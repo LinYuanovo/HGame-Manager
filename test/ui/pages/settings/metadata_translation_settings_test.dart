@@ -8,6 +8,8 @@ import 'package:hgame_manager/core/models/metadata_translation_config.dart';
 import 'package:hgame_manager/core/providers/providers.dart';
 import 'package:hgame_manager/core/services/metadata_translation_service.dart';
 import 'package:hgame_manager/core/utils/app_settings.dart';
+import 'package:hgame_manager/core/utils/proxy_client.dart';
+import 'package:http/testing.dart';
 import 'package:hgame_manager/ui/pages/settings/metadata_translation_settings.dart';
 import 'package:hgame_manager/ui/pages/settings/settings_page.dart';
 import 'package:hgame_manager/ui/theme/app_theme.dart';
@@ -135,6 +137,73 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 20));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('LLM 测试成功不回显远端响应，失败后仍可重试', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const config = MetadataTranslationConfig(
+        enabled: true,
+        provider: 'llm',
+        baseUrl: 'https://example.test/v1',
+        model: 'fixture-model');
+    var calls = 0;
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.lightTheme(),
+      home: Scaffold(
+          body: MetadataTranslationSettings(
+              config: config,
+              onChanged: (_) {},
+              service: MetadataTranslationService(
+                  clientFactory: () async => MockClient((request) async {
+                        calls++;
+                        if (calls == 1) {
+                          return http.Response('', 503);
+                        }
+                        return http.Response.bytes(
+                            utf8.encode(jsonEncode({
+                              'choices': [
+                                {
+                                  'finish_reason': 'stop',
+                                  'message': {
+                                    'content': jsonEncode({
+                                      'texts': ['探索']
+                                    })
+                                  }
+                                }
+                              ]
+                            })),
+                            200);
+                      })))),
+    ));
+    await tester.tap(testButton);
+    await tester.pumpAndSettle();
+    expect(find.text('测试失败，请检查接口配置和网络'), findsOneWidget);
+    await tester.tap(testButton);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('连接成功'), findsOneWidget);
+    expect(find.textContaining('Explore a peaceful village'), findsNothing);
+    expect(find.textContaining('探索'), findsNothing);
+  });
+
+  test('代理校验失败不发请求，客户端创建失败后可重试', () async {
+    var attempts = 0;
+    Future<http.Client> factory() async {
+      if (++attempts == 1) throw StateError('创建失败');
+      return MockClient((_) async => http.Response('', 200));
+    }
+
+    expect(await testProxyConnection('无效地址', clientFactory: factory), isFalse);
+    expect(attempts, 0);
+    expect(
+        await testProxyConnection('https://example.test/probe',
+            clientFactory: factory),
+        isFalse);
+    expect(
+        await testProxyConnection('https://example.test/probe',
+            clientFactory: factory),
+        isTrue);
+    expect(attempts, 2);
   });
 
   testWidgets('设置页直接显示开关，切换分类保留草稿且不提前保存', (tester) async {

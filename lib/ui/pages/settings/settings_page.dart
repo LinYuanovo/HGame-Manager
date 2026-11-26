@@ -1512,25 +1512,26 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
             GlassChip(
               label: '不使用代理',
               isSelected: _proxyMode == 'none',
-              onTap: () => setState(() => _proxyMode = 'none'),
+              onTap: () => _selectProxyMode('none'),
             ),
             const SizedBox(width: GlassConstants.spacingSmall),
             GlassChip(
               label: '使用系统代理',
               isSelected: _proxyMode == 'system',
-              onTap: () => setState(() => _proxyMode = 'system'),
+              onTap: () => _selectProxyMode('system'),
             ),
             const SizedBox(width: GlassConstants.spacingSmall),
             GlassChip(
               label: '自定义代理',
               isSelected: _proxyMode == 'custom',
-              onTap: () => setState(() => _proxyMode = 'custom'),
+              onTap: () => _selectProxyMode('custom'),
             ),
             const SizedBox(width: GlassConstants.spacingCompact),
             Expanded(
               child: TextField(
                 key: const ValueKey('proxy-test-address'),
                 controller: _proxyTestUrlController,
+                onChanged: _clearProxyResult,
                 decoration: InputDecoration(
                   hintText: '默认: feixueacg.org',
                   hintStyle: TextStyle(
@@ -1601,6 +1602,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
               TextField(
                 key: const ValueKey('proxy-address'),
                 controller: _proxyUrlController,
+                onChanged: _clearProxyResult,
                 style: TextStyle(
                     color: AppTheme.getTextPrimary(context),
                     fontSize: GlassConstants.fontControl),
@@ -3499,37 +3501,45 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     );
   }
 
-  Future<void> _testProxy() async {
-    final customUrl = _proxyTestUrlController.text.trim();
-    String testUrl;
-    String displayLabel;
+  void _selectProxyMode(String mode) {
+    if (mode == _proxyMode) return;
+    setState(() {
+      _proxyMode = mode;
+      _proxyTestResult = null;
+    });
+  }
 
-    if (customUrl.isNotEmpty) {
-      if (!customUrl.startsWith('http://') &&
-          !customUrl.startsWith('https://')) {
-        testUrl = 'https://$customUrl';
-      } else {
-        testUrl = customUrl;
-      }
-      displayLabel = testUrl;
-    } else {
-      testUrl = 'https://feixueacg.org/';
-      displayLabel = 'feixueacg.org';
-    }
+  void _clearProxyResult(String _) {
+    if (_proxyTestResult != null) setState(() => _proxyTestResult = null);
+  }
+
+  Future<void> _testProxy() async {
+    if (_isTestingProxy) return;
+    final customUrl = _proxyTestUrlController.text.trim();
+    final mode = _proxyMode;
+    final address = _proxyUrlController.text.trim();
+    final testUrl = customUrl.isEmpty
+        ? 'https://feixueacg.org/'
+        : customUrl.startsWith('http://') || customUrl.startsWith('https://')
+            ? customUrl
+            : 'https://$customUrl';
 
     setState(() {
       _isTestingProxy = true;
       _proxyTestResult = null;
     });
 
-    final ok = await testProxyConnection(testUrl,
-        proxyMode: _proxyMode, proxyUrl: _proxyUrlController.text.trim());
-
-    if (mounted) {
-      setState(() {
-        _isTestingProxy = false;
-        _proxyTestResult = ok ? '连接成功 ($displayLabel)' : '连接失败，请检查代理设置';
-      });
+    try {
+      final ok = await testProxyConnection(testUrl,
+          proxyMode: mode, proxyUrl: address);
+      if (mounted &&
+          mode == _proxyMode &&
+          address == _proxyUrlController.text.trim() &&
+          customUrl == _proxyTestUrlController.text.trim()) {
+        setState(() => _proxyTestResult = ok ? '连接成功' : '连接失败，请检查代理设置');
+      }
+    } finally {
+      if (mounted) setState(() => _isTestingProxy = false);
     }
   }
 

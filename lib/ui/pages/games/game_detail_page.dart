@@ -51,6 +51,8 @@ import '../../widgets/rating_input.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/tag_input_dialog.dart';
 import '../../widgets/cloudflare_browser_dialog.dart';
+import '../../../core/services/folder_move_progress.dart'
+    show FolderMoveException;
 import '../../widgets/markdown_editor.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:path/path.dart' as path;
@@ -109,6 +111,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
   late Future<List<RenameRule>> _renameRules;
   List<Tag> _editedTags = [];
   bool _isSavingTags = false;
+  String? _saveError;
   late Game _currentGame;
   late List<Tag> _draftTagsBaseline;
   late Map<String, String> _draftTextBaseline;
@@ -159,6 +162,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     if (_isSavingTags || _isRescraping) return;
     _draftTagsBaseline = List.of(_currentGame.tags);
     setState(() {
+      _saveError = null;
       _viewingOriginal = false;
       _editedTags = List.from(_currentGame.tags);
       _isEditing = true;
@@ -778,6 +782,14 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 if (_isEditing)
                   Container(height: 1, color: AppTheme.getBorderColor(context)),
                 if (_isEditing) _buildEditBar(),
+                if (!_isEditing && _saveError != null)
+                  Padding(
+                    padding: const EdgeInsets.all(GlassConstants.spacingSmall),
+                    child: Semantics(
+                        liveRegion: true,
+                        child: Text(_saveError!,
+                            style: AppTypography.supporting(context))),
+                  ),
               ],
             ),
           ),
@@ -1956,7 +1968,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       AppLogger.instance.error('GameTags', '编辑标签失败', error, stackTrace);
       if (mounted) {
         AppTheme.showGlassToast(context,
-            message: '标签保存失败: $error',
+            message: '标签未保存，请检查游戏目录后重试',
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
       }
@@ -4384,8 +4396,17 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         color: AppTheme.getBackgroundColor(context).withValues(alpha: 0.05),
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
         children: [
+          if (_saveError != null)
+            Expanded(
+                child: Semantics(
+                    liveRegion: true,
+                    child: Text(_saveError!,
+                        key: const ValueKey('detail-save-error'),
+                        style: AppTypography.supporting(context)
+                            .copyWith(color: AppTheme.errorColor))))
+          else
+            const Spacer(),
           TextButton.icon(
             key: const ValueKey('detail-cancel-button'),
             onPressed: _isSavingTags ? null : _cancelEditing,
@@ -4478,7 +4499,11 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
 
   Future<void> _saveChanges() async {
     if (_isSavingTags || _titleController.text.trim().isEmpty) return;
-    setState(() => _isSavingTags = true);
+    setState(() {
+      _isSavingTags = true;
+      _saveError = null;
+    });
+    var saveCommitted = false;
     try {
       final previousGame = _currentGame;
       final repo = ref.read(gameRepositoryProvider);
@@ -4565,6 +4590,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
             ref.read(clearedMetadataBackupServiceProvider),
       ).saveTags(updatedGame, _editedTags,
           metadataChanges: metadataChanges, destinationPath: destinationPath);
+      saveCommitted = true;
       _currentGame = saved;
       String? backupWarning;
       if (destinationPath != null) {
@@ -4572,7 +4598,8 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           await FolderRenameService(gameRepository: repo)
               .syncRelatedBackupName(previousGame, saved);
         } catch (error) {
-          backupWarning = '游戏资料已保存，关联备份未能同步：$error';
+          AppLogger.instance.error('GameDetail', '关联备份同步失败', error);
+          backupWarning = '游戏资料已保存，关联备份未能同步，请手动核对';
         }
       }
       if (updatedIntroHtml != null) _introHtml = updatedIntroHtml;
@@ -4583,9 +4610,12 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           final sourceUrlFile = GameDataPaths.sourceUrlFile(_recordPath);
           await GameDataPaths.ensureDataDir(_recordPath);
           await sourceUrlFile.writeAsString(newSourceUrl, flush: true);
-          debugPrint('[Edit] source_url.txt updated: $newSourceUrl');
-        } catch (e) {
-          debugPrint('[Edit] Failed to update source_url.txt: $e');
+        } catch (error, stackTrace) {
+          AppLogger.instance.error(
+              'GameDetail', '游戏资料已保存，来源文件未同步', error.runtimeType, stackTrace);
+          backupWarning = backupWarning == null
+              ? '游戏资料已保存，来源文件未同步，请检查游戏目录'
+              : '游戏资料已保存，请核对来源文件和关联备份';
         }
       }
 
@@ -4681,10 +4711,17 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     } catch (e, stackTrace) {
       AppLogger.instance.error('GameDetail', '操作失败', e, stackTrace);
       if (mounted) {
-        AppTheme.showGlassToast(context,
-            message: '保存失败: $e',
-            iconColor: AppTheme.errorColor,
-            maxLines: null);
+        setState(() {
+          if (saveCommitted) {
+            _isEditing = false;
+            _saveError = '游戏资料已保存，后续处理未完成，请重新打开详情核对';
+          } else if (e is FolderMoveException &&
+              (e.filesMoved || e.cleanupWarning != null)) {
+            _saveError = '目录变更未完整恢复，请先核对原目录、目标目录和诊断日志';
+          } else {
+            _saveError = '保存未完成，草稿已保留，可重试';
+          }
+        });
       }
     } finally {
       if (mounted) setState(() => _isSavingTags = false);
@@ -5419,11 +5456,12 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               AppTheme.showGlassToast(context, message: '评论已保存');
             }
           } catch (e, stackTrace) {
-            debugPrint('[Review] Error saving review: $e\n$stackTrace');
+            AppLogger.instance
+                .error('GameDetail', '评论保存失败', e.runtimeType, stackTrace);
             if (mounted) {
               AppTheme.showGlassToast(
                 context,
-                message: '保存失败: $e',
+                message: '评论未保存，请稍后重试',
                 icon: Icons.error_outline,
                 iconColor: AppTheme.errorColor,
               );
@@ -5447,11 +5485,12 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               AppTheme.showGlassToast(context, message: '评论已删除');
             }
           } catch (e, stackTrace) {
-            debugPrint('[Review] Error deleting review: $e\n$stackTrace');
+            AppLogger.instance
+                .error('GameDetail', '评论删除失败', e.runtimeType, stackTrace);
             if (mounted) {
               AppTheme.showGlassToast(
                 context,
-                message: '删除失败: $e',
+                message: '评论未删除，请稍后重试',
                 icon: Icons.error_outline,
                 iconColor: AppTheme.errorColor,
               );

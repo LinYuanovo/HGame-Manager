@@ -8,6 +8,8 @@ import 'app_motion.dart';
 export 'app_motion.dart';
 export '../widgets/app_loading.dart';
 
+part 'glass_toast.dart';
+
 // ===== 统一常量 =====
 class LayoutConstants {
   // Card dimensions
@@ -126,6 +128,9 @@ class GlassConstants {
   static const Duration animFast = AppMotion.fast;
   static const Duration animMedium = AppMotion.medium;
   static const Duration animSlow = AppMotion.slow;
+  static const Duration toastStatusDuration = Duration(seconds: 2);
+  static const Duration toastActionDuration = Duration(seconds: 8);
+  static const Duration toastDetailDuration = Duration(seconds: 8);
 
   // 动画曲线
   static const Curve animCurve = AppMotion.curve;
@@ -929,114 +934,47 @@ class AppTheme {
     );
   }
 
+  static VoidCallback showGlassToast(
+    BuildContext context, {
+    required String message,
+    IconData? icon,
+    Color iconColor = successColor,
+    Duration? duration,
+    int? maxLines = 2,
+    String? actionLabel,
+    VoidCallback? onAction,
+  }) {
+    final action = actionLabel != null && onAction != null;
+    return _GlassToastQueue.of(Overlay.of(context)).add(
+      _GlassNotice(
+          message,
+          icon ??
+              (iconColor == errorColor
+                  ? Icons.error_outline
+                  : iconColor == warningColor || iconColor == warningOrange
+                      ? Icons.warning_amber
+                      : Icons.check_circle),
+          iconColor,
+          maxLines,
+          duration ??
+              (action
+                  ? GlassConstants.toastActionDuration
+                  : GlassConstants.toastStatusDuration),
+          action ? actionLabel : null,
+          action ? onAction : null,
+          action ? ModalRoute.of(context) : null),
+    );
+  }
+
   static Widget _buildToastBlur(
       {required BuildContext context, required Widget child}) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     if (isDark) return child;
     return BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+      filter: ImageFilter.blur(
+          sigmaX: GlassConstants.blurMedium, sigmaY: GlassConstants.blurMedium),
       child: child,
     );
-  }
-
-  static VoidCallback showGlassToast(
-    BuildContext context, {
-    required String message,
-    IconData icon = Icons.check_circle,
-    Color iconColor = successColor,
-    Duration duration = const Duration(seconds: 2),
-    int? maxLines = 2,
-    String? actionLabel,
-    VoidCallback? onAction,
-  }) {
-    final overlay = Overlay.of(context);
-    late OverlayEntry overlayEntry;
-    Timer? timer;
-    var removed = false;
-    void remove() {
-      if (removed) return;
-      removed = true;
-      timer?.cancel();
-      if (overlay.mounted) overlayEntry.remove();
-    }
-
-    overlayEntry = OverlayEntry(
-      builder: (context) => Positioned(
-        top: LayoutConstants.titleBarHeight,
-        left: 0,
-        right: 0,
-        child: IgnorePointer(
-          ignoring: onAction == null,
-          child: AppEntrance(
-              child: Center(
-            child: Material(
-              color: Colors.transparent,
-              child: ClipRRect(
-                borderRadius:
-                    BorderRadius.circular(GlassConstants.radiusMedium),
-                child: _buildToastBlur(
-                  context: context,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: GlassConstants.spacingComfortable,
-                        vertical: GlassConstants.spacingCompact),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).brightness == Brightness.dark
-                          ? AppTheme.darkSurfaceColor.withValues(alpha: 0.85)
-                          : Colors.white.withValues(alpha: 0.85),
-                      borderRadius:
-                          BorderRadius.circular(GlassConstants.radiusMedium),
-                      border: Border.all(
-                        color: Theme.of(context).brightness == Brightness.dark
-                            ? AppTheme.darkGlassBorderWhite
-                                .withValues(alpha: 0.5)
-                            : Colors.white.withValues(alpha: 0.5),
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.12),
-                            blurRadius: 24,
-                            offset: const Offset(0, 4)),
-                      ],
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(icon,
-                            size: GlassConstants.iconAction, color: iconColor),
-                        const SizedBox(width: GlassConstants.spacingSmall),
-                        Flexible(
-                          child: Text(message,
-                              style: TextStyle(
-                                  fontSize: GlassConstants.fontTitle,
-                                  color: AppTheme.getTextPrimary(context)),
-                              overflow: TextOverflow.ellipsis,
-                              maxLines: maxLines),
-                        ),
-                        if (onAction != null && actionLabel != null) ...[
-                          const SizedBox(width: GlassConstants.spacingSmall),
-                          TextButton(
-                            onPressed: () {
-                              remove();
-                              onAction();
-                            },
-                            child: Text(actionLabel),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          )),
-        ),
-      ),
-    );
-
-    overlay.insert(overlayEntry);
-    timer = Timer(duration, remove);
-    return remove;
   }
 
   /// 根据当前主题获取颜色

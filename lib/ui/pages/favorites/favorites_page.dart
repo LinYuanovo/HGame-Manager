@@ -99,7 +99,7 @@ class _FavoritesPageState extends ConsumerState<FavoritesPage>
       },
       loading: () => const GameListSkeleton(),
       error: (error, _) => AppLoadError(
-          message: '加载失败：$error',
+          message: '收藏游戏加载失败，请重试。',
           onRetry: () => ref.invalidate(favoriteGamesProvider)),
     );
   }
@@ -254,7 +254,7 @@ class _FavoritesPageState extends ConsumerState<FavoritesPage>
       loading: () =>
           const AppSkeleton(layout: SkeletonLayout.tags, label: '正在加载收藏分类'),
       error: (error, _) => AppLoadError(
-          message: '加载失败：$error',
+          message: '收藏分类加载失败，请重试。',
           onRetry: () => ref.invalidate(favoriteTagsProvider)),
     );
   }

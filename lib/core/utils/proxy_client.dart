@@ -135,7 +135,7 @@ Future<http.Client> createProxyClient(
     final systemProxy = await readWindowsSystemProxy();
     if (systemProxy != null) {
       httpClient.findProxy = (uri) => 'PROXY $systemProxy';
-      AppLogger.instance.info('Proxy', 'Using system proxy: $systemProxy');
+      AppLogger.instance.info('Proxy', '使用系统代理');
     } else {
       httpClient.findProxy = HttpClient.findProxyFromEnvironment;
       AppLogger.instance.warning('Proxy',
@@ -143,7 +143,7 @@ Future<http.Client> createProxyClient(
     }
   } else if (mode == 'custom' && proxyUrl != null && proxyUrl.isNotEmpty) {
     httpClient.findProxy = (uri) => 'PROXY $proxyUrl';
-    AppLogger.instance.info('Proxy', 'Using custom proxy: $proxyUrl');
+    AppLogger.instance.info('Proxy', '使用自定义代理');
   }
 
   if (allowInvalidCertificates) {
@@ -528,33 +528,39 @@ Map<String, String> scopeScrapeImageHeaders(
 }
 
 Future<bool> testProxyConnection(String testUrl,
-    {String? proxyMode, String? proxyUrl, http.Client? clientOverride}) async {
-  final uri = Uri.tryParse(testUrl);
-  final client = clientOverride ??
-      (proxyMode == null
-          ? await createProxyClientFromPrefs(domain: uri?.host)
-          : await createProxyClient(proxyMode: proxyMode, proxyUrl: proxyUrl));
+    {String? proxyMode,
+    String? proxyUrl,
+    http.Client? clientOverride,
+    Future<http.Client> Function()? clientFactory}) async {
+  http.Client? client = clientOverride;
   try {
-    AppLogger.instance.info('Proxy', 'Testing connection to: $testUrl');
+    final uri = Uri.tryParse(testUrl);
+    if (uri == null ||
+        !(uri.isScheme('http') || uri.isScheme('https')) ||
+        uri.host.isEmpty) {
+      return false;
+    }
+    client ??= clientFactory != null
+        ? await clientFactory()
+        : proxyMode == null
+            ? await createProxyClientFromPrefs(domain: uri.host)
+            : await createProxyClient(proxyMode: proxyMode, proxyUrl: proxyUrl);
     final response = await client.get(
-      Uri.parse(testUrl),
+      uri,
       headers: {'User-Agent': 'HGame-Manager/1.0'},
     ).timeout(const Duration(seconds: 10));
 
     if (response.statusCode == 200) {
-      AppLogger.instance.info('Proxy',
-          'Connection test SUCCESS (${response.statusCode}) for: $testUrl');
+      AppLogger.instance.info('Proxy', '连接测试成功（${response.statusCode}）');
     } else {
-      AppLogger.instance.warning('Proxy',
-          'Connection test returned ${response.statusCode} for: $testUrl');
+      AppLogger.instance.warning('Proxy', '连接测试失败（${response.statusCode}）');
     }
     return response.statusCode == 200;
   } catch (e) {
-    AppLogger.instance
-        .error('Proxy', 'Connection test FAILED for: $testUrl', e);
+    AppLogger.instance.warning('Proxy', '连接测试失败：${e.runtimeType}');
     return false;
   } finally {
-    client.close();
+    client?.close();
   }
 }
 

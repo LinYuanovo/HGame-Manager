@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import '../../../core/models/models.dart';
 import '../../../core/providers/providers.dart';
+import '../../../core/services/app_logger.dart';
 import '../../../core/services/webdav_service.dart';
 import '../../theme/app_theme.dart';
 
@@ -51,11 +52,12 @@ class _CloudBackupDialogState extends ConsumerState<CloudBackupDialog> {
     });
     try {
       await operation();
-    } catch (error) {
+    } catch (error, stackTrace) {
+      AppLogger.instance.error('CloudBackup', '云端备份操作失败', error, stackTrace);
       if (mounted) {
-        setState(() => _fileStatus[file.name] = '操作失败：$error');
+        setState(() => _fileStatus[file.name] = '操作未完成，可重试');
         AppTheme.showGlassToast(context,
-            message: '备份操作失败: $error',
+            message: '云端备份操作未完成，请重试',
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
       }
@@ -488,7 +490,7 @@ class _CloudBackupDialogState extends ConsumerState<CloudBackupDialog> {
             message: '恢复失败',
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
-        setState(() => _fileStatus[file.name] = '还原失败，可重试');
+        setState(() => _fileStatus[file.name] = '还原未完成，请先核对存档目录和还原前备份');
       }
     }
   }

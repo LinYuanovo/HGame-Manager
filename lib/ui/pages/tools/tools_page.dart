@@ -59,7 +59,7 @@ class _ToolsPageState extends ConsumerState<ToolsPage> {
               loading: () => const AppSkeleton(
                   layout: SkeletonLayout.tools, label: '正在加载工具'),
               error: (error, _) => AppLoadError(
-                  message: '加载失败：$error',
+                  message: '工具列表加载失败，请重试。',
                   onRetry: () => ref.invalidate(allToolsProvider)),
             ),
           ),

@@ -551,7 +551,7 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
       loading: () => const AppSkeleton(
           layout: SkeletonLayout.tags, showToolbar: true, label: '正在加载分类'),
       error: (error, _) => AppLoadError(
-          message: '加载失败：$error', onRetry: () => ref.invalidate(provider)),
+          message: '分类列表加载失败，请重试。', onRetry: () => ref.invalidate(provider)),
     );
   }
 

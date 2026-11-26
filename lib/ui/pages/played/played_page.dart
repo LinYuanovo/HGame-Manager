@@ -100,7 +100,7 @@ class _PlayedPageState extends ConsumerState<PlayedPage>
             },
             loading: () => const GameListSkeleton(),
             error: (error, _) => AppLoadError(
-                message: '加载失败：$error',
+                message: '已玩游戏加载失败，请重试。',
                 onRetry: () => ref.invalidate(playedGamesProvider)),
           ),
         ),

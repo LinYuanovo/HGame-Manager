@@ -108,11 +108,11 @@ class _MetadataTranslationSettingsState
       _result = '正在测试连接，最多等待 $seconds 秒…';
     });
     try {
-      final translated = await (widget.service ?? MetadataTranslationService())
+      await (widget.service ?? MetadataTranslationService())
           .testConnection(config, cancelled: cancellation.future);
       if (!mounted || testId != _testId) return;
-      setState(() => _result =
-          '连接成功（${config.provider == 'llm' ? 'LLM' : 'Google'}）：$translated');
+      setState(() =>
+          _result = '连接成功（${config.provider == 'llm' ? 'LLM' : 'Google'}）');
     } on TimeoutException {
       if (!mounted || testId != _testId) return;
       setState(() => _result = '连接测试超时（$seconds 秒），请检查网络或稍后重试');

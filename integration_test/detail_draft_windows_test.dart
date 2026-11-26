@@ -50,11 +50,18 @@ class _FailingSaveRepository extends GameRepository {
   _FailingSaveRepository({required Database database})
       : super(database: database);
   bool fail = false;
+  bool failPageRefreshAfterCommit = false;
+  int? _readsAfterCommit;
   Completer<void>? nextRead;
 
   @override
   Future<Game?> getGameById(int id) async {
     final game = await super.getGameById(id);
+    if (_readsAfterCommit == 1) {
+      _readsAfterCommit = null;
+      throw StateError('回读失败');
+    }
+    if (_readsAfterCommit == 0) _readsAfterCommit = 1;
     final read = nextRead;
     nextRead = null;
     read?.complete();
@@ -64,9 +71,12 @@ class _FailingSaveRepository extends GameRepository {
   @override
   Future<void> updateGameWithTags(Game game,
       {String? oldPath, Future<void> Function()? beforeCommit}) async {
-    if (fail) throw StateError('虚构保存失败');
-    return super
+    if (fail) {
+      throw StateError('虚构保存失败 https://user:secret@example.test/private');
+    }
+    await super
         .updateGameWithTags(game, oldPath: oldPath, beforeCommit: beforeCommit);
+    if (failPageRefreshAfterCommit) _readsAfterCommit = 0;
   }
 }
 
@@ -226,10 +236,18 @@ void main() {
     repository.fail = true;
     await tester.tap(_saveButton());
     await _waitFor(
-        tester, () => find.textContaining('保存失败').evaluate().isNotEmpty);
+        tester,
+        () => find
+            .byKey(const ValueKey('detail-save-error'))
+            .evaluate()
+            .isNotEmpty);
+    expect(find.textContaining('secret'), findsNothing);
+    expect(find.textContaining('example.test/private'), findsNothing);
     expect(_editorText(tester, _titleField()), '失败草稿');
     expect(find.text('保存修改'), findsOneWidget);
     expect((await repository.getGameById(fixture.id))?.title, '合成标题');
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.byKey(const ValueKey('detail-save-error')), findsOneWidget);
     repository.fail = false;
     await tester.tap(_saveButton());
     await _waitFor(tester,
@@ -340,6 +358,24 @@ void main() {
       expect(section == 'intro' ? saved?.intro : saved?.guide, '已保存内容');
     });
   }
+
+  testWidgets('已写库后页面回读失败，显示核对提示而不要求再次保存', (tester) async {
+    final fixture = await pumpDetail(tester);
+    final repository = fixture.repository as _FailingSaveRepository;
+    await tester.tap(find.byTooltip('编辑'));
+    await tester.pumpAndSettle();
+    await _typeIn(
+        tester, find.byKey(const ValueKey('detail-version-field')), '已写入版本');
+    repository.failPageRefreshAfterCommit = true;
+    await tester.tap(_saveButton());
+    final warning = find.text('游戏资料已保存，后续处理未完成，请重新打开详情核对');
+    await _waitFor(tester, () => warning.evaluate().isNotEmpty);
+    expect(_saveButton(), findsNothing);
+    expect((await repository.getGameById(fixture.id))!.version, '已写入版本');
+    await tester.tap(find.byTooltip('关闭 (ESC)'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('draft-continue')), findsNothing);
+  });
 
   testWidgets('旧目录迁移迟到不覆盖正在编辑的正文', (tester) async {
     final migration = _DelayedMigration();

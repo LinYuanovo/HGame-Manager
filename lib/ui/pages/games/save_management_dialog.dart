@@ -45,7 +45,8 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
     try {
       await action();
     } catch (error) {
-      if (mounted) setState(() => _operationError = '操作失败：$error');
+      AppLogger.instance.error('SaveUI', '存档操作失败', error);
+      if (mounted) setState(() => _operationError = '操作未完成，请重试');
     } finally {
       if (mounted) setState(() => _operating = false);
     }
@@ -94,7 +95,6 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
     final revision = ++_loadRevision;
     setState(() {
       _isLoading = true;
-      _loadError = null;
     });
     final service = ref.read(backupServiceProvider);
     try {
@@ -109,6 +109,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
               ?.filePath;
       setState(() {
         _backups = backups;
+        _loadError = null;
         _locatedBackup = locate;
         _deleteErrors.removeWhere((filePath, _) =>
             !backups.any((entry) => entry.filePath == filePath));
@@ -123,7 +124,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
     } catch (error, stackTrace) {
       AppLogger.instance.error('SaveUI', '加载存档失败', error, stackTrace);
       if (mounted && revision == _loadRevision)
-        setState(() => _loadError = error.toString());
+        setState(() => _loadError = '存档加载失败，请重试');
     } finally {
       if (mounted && revision == _loadRevision)
         setState(() => _isLoading = false);
@@ -352,8 +353,11 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
                 () => _runOperation('备份存档', _backupCurrentSave)),
             _buildActionButton(Icons.cloud_outlined, '云端备份',
                 AppTheme.getPrimaryColor(context), _showCloudBackups),
-            _buildActionButton(Icons.delete_sweep_outlined, '批量删除',
-                AppTheme.errorColor, _toggleBatchDeleteMode),
+            _buildActionButton(
+                Icons.delete_sweep_outlined,
+                '批量删除',
+                AppTheme.errorColor,
+                _loadError == null ? _toggleBatchDeleteMode : null),
           ],
           if (_isBatchDeleteMode) ...[
             _buildActionButton(Icons.cancel_outlined, '取消',
@@ -364,7 +368,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
                     ? '正在删除 ${_selectedForDelete.length} 项'
                     : '删除 ${_selectedForDelete.length} 项',
                 AppTheme.errorColor,
-                _confirmBatchDelete),
+                _loadError == null ? _confirmBatchDelete : null),
           ],
         ],
       ),
@@ -373,7 +377,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
 
   /// 构建单个操作按钮
   Widget _buildActionButton(
-      IconData icon, String label, Color color, VoidCallback onPressed,
+      IconData icon, String label, Color color, VoidCallback? onPressed,
       {bool loading = false}) {
     return ElevatedButton.icon(
       onPressed: loading || _operating || _isBatchDeleting ? null : onPressed,
@@ -393,20 +397,10 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
       return const AppSkeleton(label: '正在加载存档');
     }
 
-    if (_loadError != null) {
-      return Center(
-          child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('存档加载失败: $_loadError',
-              style: TextStyle(color: AppTheme.getTextSecondary(context))),
-          const SizedBox(height: GlassConstants.spacingSmall),
-          TextButton(onPressed: _loadBackups, child: const Text('重试')),
-        ],
-      ));
-    }
-
     if (_backups.isEmpty) {
+      if (_loadError != null) {
+        return AppLoadError(message: _loadError!, onRetry: _loadBackups);
+      }
       return Center(
         child: Text('暂无备份',
             style: TextStyle(
@@ -416,12 +410,27 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
     }
 
     return ListView.builder(
+      padding: EdgeInsets.zero,
       controller: _backupScroll,
-      padding: const EdgeInsets.symmetric(
-          horizontal: GlassConstants.spacingLarge,
-          vertical: GlassConstants.spacingSmall),
-      itemCount: _backups.length,
+      itemCount: _backups.length + (_loadError == null ? 0 : 1),
       itemBuilder: (context, index) {
+        if (_loadError != null && index == 0) {
+          return Padding(
+            padding: const EdgeInsets.all(GlassConstants.spacingMedium),
+            child: Row(children: [
+              Expanded(
+                  child: Semantics(
+                      liveRegion: true,
+                      child: Text(_loadError!,
+                          style: AppTypography.supporting(context)))),
+              TextButton(
+                  style: AppButtonStyles.muted(context),
+                  onPressed: _isLoading ? null : _loadBackups,
+                  child: const Text('重试')),
+            ]),
+          );
+        }
+        if (_loadError != null) index--;
         final backup = _backups[index];
         final row = _buildBackupItem(backup);
         final deleteError = _deleteErrors[backup.filePath];
@@ -469,7 +478,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
           children: [
             Checkbox(
               value: isSelected,
-              onChanged: _isBatchDeleting
+              onChanged: _isBatchDeleting || _loadError != null
                   ? null
                   : (v) {
                       setState(() {
@@ -564,7 +573,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
               icon: Icons.edit,
               tooltip: '编辑名称',
               color: AppTheme.getPrimaryColor(context),
-              onTap: _operating
+              onTap: _operating || _loadError != null
                   ? null
                   : () => _runOperation(
                       backup.filePath, () => _renameBackup(backup))),
@@ -573,7 +582,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
               icon: Icons.cloud_upload_outlined,
               tooltip: '备份至云端',
               color: AppTheme.getSecondaryColor(context),
-              onTap: _operating
+              onTap: _operating || _loadError != null
                   ? null
                   : () => _runOperation(
                       backup.filePath, () => _uploadToCloud(backup))),
@@ -582,7 +591,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
               icon: Icons.restore,
               tooltip: '还原到此备份',
               color: AppTheme.successColor,
-              onTap: _operating
+              onTap: _operating || _loadError != null
                   ? null
                   : () => _runOperation(
                       backup.filePath, () => _restoreBackup(backup))),
@@ -591,7 +600,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
               icon: Icons.delete_outline,
               tooltip: '删除',
               color: AppTheme.errorColor,
-              onTap: _operating
+              onTap: _operating || _loadError != null
                   ? null
                   : () => _runOperation(
                       backup.filePath, () => _deleteBackup(backup))),
@@ -617,7 +626,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
       AppLogger.instance.error('SaveUI', '操作失败', e, stackTrace);
       if (mounted) {
         AppTheme.showGlassToast(context,
-            message: '无法打开路径: $e',
+            message: '无法打开存档目录，请检查目录是否存在',
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
       }
@@ -637,7 +646,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
       AppLogger.instance.error('SaveUI', '操作失败', e, stackTrace);
       if (mounted) {
         AppTheme.showGlassToast(context,
-            message: '无法打开路径: $e',
+            message: '无法打开备份目录，请检查目录是否存在',
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
       }
@@ -918,7 +927,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
       AppLogger.instance.error('SaveUI', '操作失败', e, stackTrace);
       if (mounted)
         AppTheme.showGlassToast(context,
-            message: '下载异常: $e',
+            message: '下载未完成，请检查网络后重试',
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
     } finally {
@@ -1143,7 +1152,8 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
 
   /// 确认批量删除
   Future<void> _confirmBatchDelete() async {
-    if (_operating || _isDownloading || _isBatchDeleting) return;
+    if (_operating || _isDownloading || _isBatchDeleting || _loadError != null)
+      return;
     setState(() => _isBatchDeleting = true);
     final targets = _selectedForDelete.toSet();
     if (targets.isEmpty) {
@@ -1208,7 +1218,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
         ),
       ),
     );
-    if (confirmed != true || !mounted) {
+    if (confirmed != true || !mounted || _loadError != null) {
       if (mounted) setState(() => _isBatchDeleting = false);
       return;
     }
@@ -1237,6 +1247,9 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
     }
     if (mounted) {
       setState(() {
+        _backups.removeWhere((entry) =>
+            targets.contains(entry.filePath) &&
+            !_deleteErrors.containsKey(entry.filePath));
         _selectedForDelete
           ..removeWhere((path) => !_deleteErrors.containsKey(path))
           ..retainAll(targets);
@@ -1519,7 +1532,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
             message: '还原失败',
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
-        _operationError = '还原失败，可重试';
+        _operationError = '还原未完成，请先核对存档目录和还原前备份';
       }
     }
   }
@@ -1573,6 +1586,8 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
         if (!mounted) return;
         setState(() {
           if (success) {
+            _backups.removeWhere((entry) => entry.filePath == backup.filePath);
+            _locatedBackup = next;
             _deleteErrors.remove(backup.filePath);
           } else {
             _deleteErrors[backup.filePath] = '删除失败，请重试；备份文件可能仍存在。';

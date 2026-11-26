@@ -1,6 +1,6 @@
 # HGame-Manager 界面与操作链交接
 
-**接手位置：K01–K05、K08 已本地提交；第三批为 K09/K10。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
+**接手位置：K01–K05、K08、K09/K10 已本地提交；第四批为 K11。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
 
 ## 工作区与最短接手路径
 
@@ -43,9 +43,9 @@
 | K06 | 等 D3 决策再改行为 | 真实路由往返、在途请求、队列及候选对账，前台停止或后台继续均按所选契约 |
 | K07 | 等 D4 决策再改行为 | 自动/手动两入口，进度路由退出方式、底层任务与恢复入口相符 |
 | K08 | 已本地提交 `3d4cfa2` | [游戏及复用列表](../../test/ui/widgets/library_search_states_test.dart)、[分类](../../test/ui/pages/categories/categories_search_states_test.dart)、[攻略](../../test/ui/pages/games/guide_search_loading_test.dart)、[刮削清单](../../test/ui/pages/scraper/scraper_scan_states_test.dart)均有经实际控件触发的回归；详情见第二轮验收。 |
-| K09 | 第三批工作区已实施 | [退出守卫](../../test/ui/widgets/draft_exit_guard_test.dart)验证遮罩、Esc、返回及嵌套关窗；[详情](../../integration_test/detail_draft_windows_test.dart)与[图库](../../integration_test/gallery_draft_windows_test.dart)比对真实 SQLite、临时游戏目录和元数据。 |
-| K10 | 第三批工作区已实施 | [设置表单](../../test/ui/pages/settings/settings_commit_draft_test.dart)区分即时与待保存项、校验首错、失败重试；[Windows 设置](../../integration_test/settings_draft_windows_test.dart)验证关窗保稿、重开配置与回环代理测试。见六组[设置说明](../guide/settings.md)。 |
-| K11 | 待实施 | 操作型提示悬停/焦点暂停和关闭，失败可就地处理，技术详情脱敏 |
+| K09 | 已本地提交 `93f9d8c` | [退出守卫](../../test/ui/widgets/draft_exit_guard_test.dart)验证遮罩、Esc、返回及嵌套关窗；[详情](../../integration_test/detail_draft_windows_test.dart)与[图库](../../integration_test/gallery_draft_windows_test.dart)比对真实 SQLite、临时游戏目录和元数据。 |
+| K10 | 已本地提交 `93f9d8c` | [设置表单](../../test/ui/pages/settings/settings_commit_draft_test.dart)区分即时与待保存项、校验首错、失败重试；[Windows 设置](../../integration_test/settings_draft_windows_test.dart)验证关窗保稿、重开配置与回环代理测试。见六组[设置说明](../guide/settings.md)。 |
+| K11 | 第四批工作区已实施 | [操作提示专项](../../test/ui/widgets/glass_toast_test.dart)与[Windows 主题和键盘验收](../../integration_test/feedback_style_windows_test.dart)；列表和详情保留就地结果，存档快照过期时先重新读取。 |
 | K12 | 待实施 | 悬停、离开宽限、键盘与 Esc 回焦、单击完整评论/双击复制、减弱动效 |
 | K13 | 待实施 | 图库草稿与分类落盘各验拖出/Esc、键盘、首尾；封面身份、隐藏项、嵌套裁切 |
 | K14 | 待实施；多实例策略 D5 待确认 | 无害工具实际启动次数、可达动作、已运行与失败可区分 |
@@ -73,7 +73,14 @@
 - **设置 → 测试／保存 → 重开。** [Windows 设置专项](../../integration_test/settings_draft_windows_test.dart) 1 项跨流程：弃稿后原设置未改，保存后从 JSON 重读；系统发送真实关闭请求，选择继续后窗口和草稿仍在；回环服务实际收到请求，测试本身不写入代理偏好。原生关窗测试有独立保护，未执行系统进程终止。[设置说明](../guide/settings.md)已对照注册表六组 30 项，代表路径做了交互验证，并非 30 项逐项原生实测。
 - **专项与回归。** `flutter test --no-pub --concurrency=1` 串行验证 12 个文件、120 项：含共享退出、设置写盘故障与并发、翻译校验、浅深色确认、控件对齐、WebDAV 列表和代理。另有 [命名与重新定位](../../integration_test/game_naming_windows_test.dart) 2 项、[图片刷新](../../integration_test/image_refresh_windows_test.dart) 4 项和[保存新来源后重刮](../../integration_test/detail_rescrape_after_save_windows_test.dart) 8 项 Windows 回归。不同轮次的重跑不重复计数。
 - **静态与文档。** Dart 3.11.5 对本批 21 个文件的格式复检通过；定向 `dart analyze` 为 0 错误、2 条基线警告（详情图片多余非空断言、未传值的 `isLink` 参数）和 88 条提示。`npm run docs:build` 通过，计划、交接和两张任务卡的 89 个相对文件链接有效。
-- **交付边界。** K09/K10 在工作区，尚未提交。第三批开始前的工作区基线树为 `0809f90729c05ce593f6913ab7266b4740395693`，包含同目录其他工作；下次提交须区分该树、本批新增文件与当前分支 HEAD。D3、D4、D5 未变。未验真实账号与个人游戏库、断电、多屏 DPI、读屏器、真实字体重启；图片清理不扫描其他游戏目录中未登记的元数据。后续可独立接 [K11 消息与错误恢复](../../kubai-tasks/016-feedback-and-errors.md)。
+- **独立提交验收。** `93f9d8c` 的父提交为 `3d4cfa2`，共 32 个文件。草稿确认和图库地址输入使用玻璃表面；设置中两个待保存布尔项复用带主题字色、圆角和焦点反馈的表单复选框。候选树通过 30 项组件／服务和 Windows 详情 14、图库 10、设置 1 项；候选文档站构建通过。以上是提交复核，不与上段开发回归累加。仍未验断电、跨屏 DPI、读屏器或实际字体重启。
+
+### 2026-11-26 第四轮：K11 消息与错误恢复
+
+- **提示与输入焦点。** [共享队列](../../lib/ui/theme/glass_toast.dart)在同一浮层只显示一条：短状态取最新值，操作提示按顺序展示。鼠标停留或按钮有焦点时暂停；键盘可执行、关闭并回到触发控件。父路由退出会清理未执行的操作，弹窗关闭后产生的普通成功提示仍可见。玻璃表面、按钮、图标、字号和动效复用项目主题；显式错误色不会再默认为成功对勾。
+- **恢复路径。** 列表保留所属页面的重试入口；单游戏存档刷新失败时保留旧列表，限制单项和批量写操作，重试成功才恢复。详情保存失败保稿；真实 SQLite 已提交、随后回读失败时切回浏览态并提示核对，不引导重复提交。目录搬移或还原可能部分写入时提示先核对。LLM 测试不回显远端正文；代理改动模式、地址或测试目标后，旧结果不当成新配置的结果。
+- **专项验收。** `flutter test --no-pub --concurrency=1` 串行 12 个文件、**85 项通过**，含[提示队列](../../test/ui/widgets/glass_toast_test.dart)、[列表错误](../../test/ui/widgets/load_error_context_test.dart)、[存档及失败重试](../../test/ui/widgets/app_loading_test.dart)、翻译、代理、WebDAV、刮削确认及草稿相关回归。Windows 分文件运行 `flutter test --no-pub -d windows`，**22 项通过**：浅／深色、放大文字、键盘与真实弹窗操作 [4 项](../../integration_test/feedback_style_windows_test.dart)，详情／落盘／读回故障 [15 项](../../integration_test/detail_draft_windows_test.dart)，设置／真实主窗关闭／延迟回环代理 [1 项](../../integration_test/settings_draft_windows_test.dart)，[刮削确认浅深色回归](../../integration_test/scrape_review_windows_test.dart) 2 项。未把开发过程中的重跑计入总数。
+- **边界与接手。** K11 仅在工作区。差分基线树 `8deee48583d4b46d69b2f3273d3e8184df8b4357` 保留本批之前的其他改动；下一次提交按本批增量审查，不全量暂存。25 个本批 Dart 文件通过 3.11.5 格式复检，定向分析无错误、3 条既有警告。本轮没有做全仓提示逐一改写、真人读屏、多屏 DPI、真实账号和整库灾难恢复。下一项是 [K12 评论悬停预览](../../kubai-tasks/025-review-hover.md)；D3、D4、D5 继续保留原决策边界。
 
 ## 验证指引
 

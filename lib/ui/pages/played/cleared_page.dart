@@ -76,7 +76,7 @@ class _ClearedPageState extends ConsumerState<ClearedPage>
             },
             loading: () => const GameListSkeleton(),
             error: (error, _) => AppLoadError(
-                message: '加载失败：$error',
+                message: '通关游戏加载失败，请重试。',
                 onRetry: () => ref.invalidate(clearedGamesProvider)),
           ),
         ),

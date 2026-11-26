@@ -234,7 +234,7 @@ class _GamesPageState extends ConsumerState<GamesPage>
             ),
             loading: () => const GameListSkeleton(),
             error: (error, _) => AppLoadError(
-                message: '加载失败：$error',
+                message: '游戏库加载失败，请重试。',
                 onRetry: () => ref.invalidate(allGamesProvider)),
           ),
         ),

@@ -332,6 +332,8 @@ enum NavRoute {
 
 详情、图库和设置通过 `DraftExitGuard` 处理关闭、返回和遮罩：以各自的待提交值判断是否询问。`WindowController.runCloseIfAllowed` 先从内到外收集所有草稿的决定，再清理并关闭主窗；任一层选择继续编辑时保留所有草稿。整库导入和正在提交的表单会阻止关闭。
 
+`AppTheme.showGlassToast` 按 Flutter `Overlay` 维护一条当前提示。短状态保留最新一条，操作提示按到达顺序展示；排队时不计时。鼠标悬停或按钮聚焦会暂停计时，离开后重新计时。操作所属路由退出时移除提示，保存后产生的普通状态不会被弹窗关闭吞掉。列表加载失败用 `AppLoadError` 在原位置提供重试，不能用会消失的提示代替仍待处理的错误。
+
 ## 核心服务
 
 ### GameScannerService

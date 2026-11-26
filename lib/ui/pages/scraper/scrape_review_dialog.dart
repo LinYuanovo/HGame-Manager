@@ -70,7 +70,7 @@ Future<void> showScrapeReviewDialog({
                   failed.length > 1)
                 '请在刮削结果中查看各项详情。',
             ].join('\n'),
-            duration: const Duration(seconds: 8),
+            duration: GlassConstants.toastDetailDuration,
             iconColor: failed.isEmpty &&
                     !automatic.any((item) => item.notices.isNotEmpty)
                 ? AppTheme.successColor
@@ -233,7 +233,6 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
             message: '可在设置中关闭刮削结果确认，后续刮削将自动保存。',
             icon: Icons.info_outline,
             iconColor: AppTheme.getPrimaryColor(context),
-            duration: const Duration(seconds: 8),
             maxLines: null,
             actionLabel: '前往设置', onAction: () {
           if (mounted && !_locked && ModalRoute.of(context)?.isCurrent == true)

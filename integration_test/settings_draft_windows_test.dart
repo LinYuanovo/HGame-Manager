@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -16,6 +17,8 @@ import 'package:window_manager/window_manager.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => TestWidgetsFlutterBinding.instance.testTextInput.register());
+  tearDown(() => TestWidgetsFlutterBinding.instance.testTextInput.unregister());
 
   testWidgets('设置弹窗取消保留原配置，保存后重开可读取', (tester) async {
     final temporary =
@@ -32,13 +35,16 @@ void main() {
     await settings.commitValues({});
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final requests = <Uri>[];
+    final slowResponse = Completer<void>();
     server.listen((request) async {
       requests.add(request.uri);
+      if (request.uri.path == '/slow') await slowResponse.future;
       request.response.statusCode = 200;
       await request.response.close();
     });
     addTearDown(() async {
       await tester.pumpWidget(const SizedBox.shrink());
+      if (!slowResponse.isCompleted) slowResponse.complete();
       await server.close(force: true);
       await settings.flush();
       AppSettings.invalidateCache();
@@ -113,7 +119,30 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('proxy-test-button')));
     await tester.pumpAndSettle();
     expect(requests.map((uri) => uri.path), ['/probe']);
-    expect(find.textContaining('连接成功'), findsOneWidget);
+    expect(find.text('连接成功'), findsOneWidget);
+    final target = find.byKey(const ValueKey('proxy-test-address'));
+    final probe = find.byKey(const ValueKey('proxy-test-button'));
+    await tester.enterText(target, 'http://127.0.0.1:${server.port}/slow');
+    await tester.pump();
+    expect(find.text('连接成功'), findsNothing);
+    await tester.tap(probe);
+    for (var frame = 0; frame < 60 && requests.length < 2; frame++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(requests.last.path, '/slow');
+    await tester.tap(target.hitTestable());
+    await tester.pump();
+    final replacement = 'http://127.0.0.1:${server.port}/new';
+    await tester.enterText(target, replacement);
+    await tester.pump();
+    expect(tester.widget<TextField>(target).controller!.text, replacement);
+    slowResponse.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('连接成功'), findsNothing);
+    await tester.tap(probe);
+    await tester.pumpAndSettle();
+    expect(requests.last.path, '/new');
+    expect(find.text('连接成功'), findsOneWidget);
     expect(reloaded.getString('proxy_test_url'), isNull);
     expect(reloaded.getString('proxy_mode'), 'none');
     expect(reloaded.getString('proxy_url'), '');
