@@ -40,12 +40,21 @@ void main() {
     SchedulerBinding.instance.addTimingsCallback(collectTimings);
     addTearDown(
         () => SchedulerBinding.instance.removeTimingsCallback(collectTimings));
-    final root = await AppPaths.rootDir;
-    expect(root.replaceAll('\\', '/'), contains('/build/windows/'));
+    final temporary = await Directory.systemTemp.createTemp('hgm-motion-flow-');
+    final root = temporary.path;
+    AppPaths.overrideRootDirForTesting(root);
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     final settings = await AppSettings.loadFromFileForTest(
         path.join(root, 'motion-settings.json'));
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settings.flush();
+      await DatabaseHelper.close();
+      AppSettings.invalidateCache();
+      AppPaths.overrideRootDirForTesting(null);
+      await temporary.delete(recursive: true);
+    });
     await settings.setBool('guide_window_hotkeys_enabled', false);
     await settings.setString('game_list_view_mode', 'list');
     await settings.setString('game_list_pagination_mode', 'paginated');
@@ -195,7 +204,7 @@ void main() {
     await imageDrag.moveTo(dragEnd);
     await tester.pump(const Duration(milliseconds: 60));
     expect(tester.widget<DraggableImageGrid>(grid).images.first.imagePath,
-        images[1]);
+        images[0]);
     await imageDrag.up();
     await settle();
     final reordered = tester.widget<DraggableImageGrid>(grid);
@@ -376,7 +385,7 @@ void main() {
     await settle();
     await tester.tap(find.text('不刮削').last);
     await settle();
-    await tester.tap(find.widgetWithText(ElevatedButton, '导入 (1)'));
+    await tester.tap(find.byKey(const ValueKey('batch-import-start')));
     for (var step = 0;
         step < 100 && find.byTooltip('在游戏库中查看').evaluate().isEmpty;
         step++) {
@@ -399,8 +408,6 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     container.dispose();
-    await DatabaseHelper.close();
-    await settings.flush();
   });
 
   testWidgets('改选攻略后旧图片请求不会覆盖当前和已保存配图', (tester) async {

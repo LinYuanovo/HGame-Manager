@@ -12,6 +12,11 @@ part 'glass_toast.dart';
 
 // ===== 统一常量 =====
 class LayoutConstants {
+  static const int galleryGridColumns = 4;
+  static const double galleryTileAspect = 16 / 9;
+  static const double galleryEmptyHeight = 150;
+  static const int categoryGridColumns = 6;
+  static const double categoryTileAspect = 2.5;
   // Card dimensions
   static const double posterWidth = 180;
   static const double listThumbnailWidth = 200;
@@ -57,6 +62,9 @@ class LayoutConstants {
 }
 
 class GlassConstants {
+  static const Offset reorderFeedbackAnchor = Offset(-.5, -1);
+  static const double reorderFeedbackScale = .9;
+  static const double reorderEdgeVelocity = 12.0;
   static const double lineHeightCompact = 1.4;
   static const double iconTiny = 12.0;
   static const double iconBadge = 13.0;

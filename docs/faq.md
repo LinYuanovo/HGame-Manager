@@ -1,5 +1,9 @@
 # 常见问题
 
+## 为什么图库排序还要保存，分类却不用？
+
+[图库](/guide/game-management#图片与来源)把排序、移除和选择封面当作同一份草稿，确认「保存」才写入；拖动中按 Esc 只撤回这次拖动。[分类](/guide/categories#排序方式)在有效换位后自动记住顺序，搜索未匹配的分类保留原位置。
+
 ## 刮削提示"信号灯超时时间已到" / "HandshakeException: Connection terminated during handshake"等
 
 多半为网络问题，参考[网络代理](/guide/network-proxy)

@@ -177,6 +177,7 @@ class _RenameManagerDialogState extends State<RenameManagerDialog> {
 
   Widget _buildList() {
     return ReorderableListView.builder(
+      buildDefaultDragHandles: false,
       padding: const EdgeInsets.symmetric(
           horizontal: GlassConstants.spacingLarge,
           vertical: GlassConstants.spacingMedium),

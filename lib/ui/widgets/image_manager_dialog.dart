@@ -406,7 +406,9 @@ class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
                     ],
                     Flexible(
                         child: Text(
-                      _isLoading ? '正在处理图片…' : '拖动图片调整顺序，点击图片设为封面',
+                      _isLoading
+                          ? '正在处理图片…'
+                          : '拖动图片调整顺序，点击图片设为封面；聚焦图片后按 Ctrl+方向键排序',
                       style: AppTypography.supporting(context)
                           .copyWith(fontSize: GlassConstants.fontSmall),
                     )),
@@ -417,7 +419,7 @@ class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
                   child: _isLoading && _images.isEmpty
                       ? const AppSkeleton(
                           layout: SkeletonLayout.posters,
-                          columns: 4,
+                          columns: LayoutConstants.galleryGridColumns,
                           label: '正在处理图片')
                       : ExcludeFocus(
                           excluding: _isLoading,

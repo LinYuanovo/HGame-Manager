@@ -1,6 +1,6 @@
 # HGame-Manager 界面与操作链交接
 
-**接手位置：K01–K05、K08–K11 已本地提交；第五批 K12 已在工作区实施。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
+**接手位置：K01–K05、K08–K13 已本地提交。下一项是 K14 工具启动反馈。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
 
 ## 工作区与最短接手路径
 
@@ -46,8 +46,8 @@
 | K09 | 已本地提交 `93f9d8c` | [退出守卫](../../test/ui/widgets/draft_exit_guard_test.dart)验证遮罩、Esc、返回及嵌套关窗；[详情](../../integration_test/detail_draft_windows_test.dart)与[图库](../../integration_test/gallery_draft_windows_test.dart)比对真实 SQLite、临时游戏目录和元数据。 |
 | K10 | 已本地提交 `93f9d8c` | [设置表单](../../test/ui/pages/settings/settings_commit_draft_test.dart)区分即时与待保存项、校验首错、失败重试；[Windows 设置](../../integration_test/settings_draft_windows_test.dart)验证关窗保稿、重开配置与回环代理测试。见六组[设置说明](../guide/settings.md)。 |
 | K11 | 已本地提交 `756f306` | [操作提示专项](../../test/ui/widgets/glass_toast_test.dart)与[Windows 主题和键盘验收](../../integration_test/feedback_style_windows_test.dart)；列表和详情保留就地结果，存档快照过期时先重新读取。 |
-| K12 | 已实施并通过专项；未提交 | [评论预览组件](../../test/ui/widgets/review_preview_button_test.dart)与[Windows 真实详情](../../integration_test/review_preview_windows_test.dart)覆盖停留、键盘、窄窗、主题、复制与保存回读。 |
-| K13 | 待实施 | 图库草稿与分类落盘各验拖出/Esc、键盘、首尾；封面身份、隐藏项、嵌套裁切 |
+| K12 | 已本地提交 `da0b2d5` | [评论预览组件](../../test/ui/widgets/review_preview_button_test.dart)与[Windows 真实详情](../../integration_test/review_preview_windows_test.dart)覆盖停留、键盘、窄窗、主题、复制与保存回读。 |
+| K13 | 已本地提交 | [共享网格](../../test/ui/widgets/app_reorder_grid_test.dart)、[分类偏好](../../test/ui/pages/categories/categories_reorder_test.dart)与[Windows 图库和分类](../../integration_test/reorder_windows_test.dart)分别验证插入线位置、提交次数、封面身份及实际回读。 |
 | K14 | 待实施；多实例策略 D5 待确认 | 无害工具实际启动次数、可达动作、已运行与失败可区分 |
 | K15 | 待实施 | 本地/远程图失效、修复/重试后正文和位置保持，子窗关闭不影响主窗 |
 
@@ -93,7 +93,23 @@
 | ![修改前的评论预览](../validation/images/k12-review-before.png) | ![修改后的评论预览](../validation/images/k12-review-after.png) |
 
 - **回归与静态检查。** 评论预览、共享提示、草稿退出、媒体与主题动效共 5 个文件、45 项组件检查通过；另有 15 项 Windows 详情草稿／媒体回归通过，连同上述 7 项评论专项共 22 项 Windows 检查。截图采集不计入通过数。5 个改动 Dart 文件通过 3.11.5 格式复检；定向分析无错误，详情页保留 2 条既有警告。文档站构建通过。
-- **接手。** K12 的工作区差分基线树为 `bdac3f93b254b739edc70b7432700fadd8a2a6eb`。下一项 [K13 图库与分类拖排](../../kubai-tasks/005-reorder.md)仍需分别验证草稿和立即保存的不同边界。未测试真人读屏、实际跨屏 DPI 或个人剪贴板内容；D3、D4、D5 未作新决定。
+- **独立提交验收。** `da0b2d5` 的父提交为 `756f306`，12 个文件只包含本批增量。独立候选树重新通过 45 项组件、Windows 评论 7 项与详情草稿 15 项；5 个 Dart 文件的格式检查与文档站构建通过。未测试真人读屏、实际跨屏 DPI 或个人剪贴板内容。
+
+### 第六轮：K13 图库与分类拖排 {#k13-reorder}
+
+- **图库。** 拖起时保留上一次确认的草稿；有效放下才改父弹窗顺序。拖中按 Esc、在网格外松开、指针取消或回到原位均不提交。焦点跟随图片路径，Ctrl + 方向键可换位，回车或空格可设封面；移除另一张图后仍以原封面身份写库。内裁切按实际边宽计算：普通卡外／内半径 12／11，封面为 12／10。
+- **分类。** 标签和系列复用同一网格；拖动、键盘或右键「前移／后移」都只在顺序改变时保存。搜索时只替换匹配项占用的槽位，其他分类连位置也不变。卡片和悬浮副本不共享焦点或标题转场。落点线直接绘在目标格，邻居沿用项目让位动效；减弱动效时仍显示落点。
+- **设置抽查。** 侧栏、两类右键菜单共用的列表原本同时显示左侧项目手柄和右侧系统手柄；Windows 红绿对照复现并修正。命名规则在当时共享工作区已是单手柄，但独立分支缺少关闭系统手柄的选项，提交时单独补齐。[三个原生用例](../../integration_test/settings_reorder_handles_windows_test.dart)检查同一行只有左侧手柄，并实际点动右侧开关。
+- **实机证据。** 同一 1200×800 逻辑窗口、同一批虚构素材和相同卡片位置。左栏为 K12 独立提交，右栏为 K13 工作区，均在按住鼠标、卡片让位后采集；不是保存后的静态列表。图库截图裁切为 610×590，分类为 1200×530。
+
+| 修改前 | 修改后 |
+| --- | --- |
+| ![浅色图库拖动前的反馈](../validation/images/k13-gallery-before.png) | ![浅色图库跨行时的目标格与悬浮图片](../validation/images/k13-gallery-after.png) |
+| ![深色分类原有的拖动代理](../validation/images/k13-categories-before.png) | ![深色分类跨行时的目标格与悬浮卡片](../validation/images/k13-categories-after.png) |
+
+- **原生回读。** 图库与分类专项 7 项通过。图库在临时目录和 SQLite 中检查连续重排、放弃、按键移位、删除后的封面、从 40 张图中滚到最后一张后换位；分类用 SQLite 标签和临时设置文件，写盘后卸载页面、新开配置回读。另有图库草稿 10 项、[图片与返回定位链](../../integration_test/fluxdo_motion_flow_test.dart) 2 项通过；连同设置手柄 3 项，共 **22 项 Windows 检查通过**。截图采集与重复运行不计入功能测试数。
+- **组件与静态检查。** `flutter test --no-pub --concurrency=1` 串行运行 7 个相关文件，49 项通过。覆盖目标格几何位置、原位／拖出／Esc／指针取消零提交、分类键盘与右键写入次数、焦点、草稿退出、原有动效与搜索／删除。13 个 Dart 文件通过 3.11.5 格式检查；定向分析无错误或警告。使用指南的 VitePress 构建通过，内部任务卡、计划及交接的相对文件链接另行检查。
+- **接手边界。** 起始工作区树为 `9d36daa316ea1a32f9163d244629255ce044b33e`，下次提交按本批文件增量独立验收，保留其他会话既有改动。未验真人读屏、多指同时拖动、跨屏 DPI 或超大图库性能。[K14](../../kubai-tasks/017-tool-launch.md)可在保留同工具互斥的前提下补反馈；D3、D4、D5 仍待产品决定。
 
 ## 验证指引
 
