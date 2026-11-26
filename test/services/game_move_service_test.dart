@@ -91,6 +91,7 @@ Future<Database> _createMoveDatabase() async {
   await db.execute('PRAGMA foreign_keys = ON');
   await db.execute('''CREATE TABLE games (
     id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, title TEXT,
+    custom_title TEXT, scraped_title TEXT,
     intro TEXT, features TEXT, changelog TEXT, guide TEXT,
     game_launcher TEXT, save_path TEXT, cleared_backup_path TEXT, launcher_locked INTEGER,
     is_favorite INTEGER, rating REAL, play_count INTEGER

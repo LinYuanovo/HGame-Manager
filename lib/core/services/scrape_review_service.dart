@@ -18,6 +18,34 @@ class ScrapeReviewService {
 
   ScrapeReviewService({required this.repository, required this.tagRepository});
 
+  Future<void> applyPending(
+      List<ScrapeReviewItem> items, ScrapeModeConfigs configs,
+      {Future<bool> Function(ScrapeReviewItem item, int count)?
+          confirmImageCleanup,
+      void Function()? onChanged,
+      void Function(int current, int total)? onProgress,
+      bool Function()? shouldCancel}) async {
+    for (final item in items) {
+      if (shouldCancel?.call() == true) break;
+      if (!item.canKeep ||
+          item.wasPresented ||
+          item.applied ||
+          item.recoveryRequired ||
+          item.decision == ScrapeReviewDecision.discard) continue;
+      item.decision = ScrapeReviewDecision.keep;
+      try {
+        await apply(item, configs,
+            onProgress: onProgress,
+            confirmImageCleanup: confirmImageCleanup == null
+                ? null
+                : (count) => confirmImageCleanup(item, count));
+      } catch (_) {
+        // apply 已将失败原因保存在候选中，继续处理其余成功项。
+      }
+      onChanged?.call();
+    }
+  }
+
   Future<Game> _currentGame(ScrapeReviewItem item) async {
     final id = item.game.id;
     if (id == null) {
@@ -63,6 +91,8 @@ class ScrapeReviewService {
         configs: configs,
         sourceUrl: item.candidate!.sourceUrl,
         requirePersistence: true,
+        customTitle: item.customTitle,
+        updateCustomTitle: item.titleEdited,
         onProgress: onProgress,
         confirmImageCleanup: confirmImageCleanup,
         onTranslationNotice: item.notices.add,

@@ -86,6 +86,26 @@ void main() {
     expect(game.addedTime, initial.addedTime);
   });
 
+  test('扫描期间游戏已经改名，旧扫描不能把路径和名称写回去', () async {
+    final original = await createGame('Before');
+    final id = await repo.insertGame(
+        Game(path: original, title: '旧名', addedTime: DateTime(2000)));
+    final renamed = path.join(temporary.path, 'After');
+    repo.beforeWrite = () async {
+      await Directory(original).rename(renamed);
+      await repo.moveGameRecords(
+          gameId: id, oldPath: original, newPath: renamed);
+      await database.update('games', {'title': '已改名', 'custom_title': '已改名'},
+          where: 'id = ?', whereArgs: [id]);
+    };
+    await GameScannerService(gameRepository: repo)
+        .scanGameLibrary(temporary.path);
+    final result = (await database.query('games')).single;
+    expect(result['path'], renamed);
+    expect(result['custom_title'], '已改名');
+    expect(result['id'], id);
+  });
+
   test('扫描快照之后已有目录入库，写库时跳过且继续保存其他新游戏', () async {
     final existingFolder = await createGame('Existing');
     await createGame('NewGame');

@@ -5,6 +5,20 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   setUpAll(sqfliteFfiInit);
 
+  test('数据库 13 升级保存手动名和抓取名，原记录保持不变', () async {
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    await db.execute('CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT)');
+    await db.insert('games', {'id': 7, 'title': '旧游戏名称'});
+    await DatabaseHelper.upgradeForTesting(db, 13);
+    final row = (await db.query('games')).single;
+    expect(row['id'], 7);
+    expect(row['title'], '旧游戏名称');
+    expect(row.containsKey('custom_title'), isTrue);
+    expect(row.containsKey('scraped_title'), isTrue);
+    expect(row['custom_title'], isNull);
+  });
+
   test('版本1迁移保留收藏、游玩记录和标签关系且可重复执行', () async {
     final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
     addTearDown(db.close);

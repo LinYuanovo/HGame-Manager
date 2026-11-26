@@ -15,7 +15,10 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../../core/models/models.dart';
+import '../../../core/models/rename_rule.dart';
 import '../../../core/providers/providers.dart';
+import '../../../core/providers/scrape_review_provider.dart';
+import '../scraper/scrape_review_dialog.dart';
 import '../../../core/repositories/game_repository.dart';
 import '../../../core/utils/cloudflare_challenge.dart';
 import '../../../core/utils/dynamic_page_detector.dart';
@@ -34,23 +37,18 @@ import '../../theme/app_theme.dart';
 import '../../../core/services/version_check_service.dart';
 import '../../../core/services/vikacg_service.dart';
 import '../../../core/services/folder_rename_service.dart';
-import '../../../core/services/folder_move_progress.dart';
 import '../../../core/services/guide_window_service.dart';
 import '../../../core/services/game_launch_service.dart';
 import '../../../core/services/play_time_tracker.dart';
 import '../../../core/utils/backup_image_reference_resolver.dart';
-import '../../../core/utils/cleared_game_path_utils.dart';
 import '../../../core/utils/game_data_paths.dart';
 import '../../../core/utils/media_reference_parser.dart';
-import '../../../core/utils/path_reference_rewriter.dart';
 import '../../widgets/image_manager_dialog.dart';
 import '../../widgets/picture_motion.dart';
 import '../../widgets/rating_input.dart';
-import '../../widgets/scraped_image_cleanup_dialog.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/tag_input_dialog.dart';
 import '../../widgets/cloudflare_browser_dialog.dart';
-import '../../widgets/folder_move_progress_dialog.dart';
 import '../../widgets/markdown_editor.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:path/path.dart' as path;
@@ -100,9 +98,13 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
   late TextEditingController _downloadUrlController;
   late TextEditingController _sourceUrlController;
   late TextEditingController _gameLauncherController;
-  late TextEditingController _pathController;
   late TextEditingController _makerController;
-  bool _pathChanged = false;
+  bool _syncRenameFolder = true;
+  bool _restoreScrapedTitle = false;
+  late bool _gameDirectoryExists = !_currentGame.pathMissing;
+  String? _missingOriginalPath;
+  String get _recordPath => _missingOriginalPath ?? _currentGame.path;
+  late Future<List<RenameRule>> _renameRules;
   List<Tag> _editedTags = [];
   bool _isSavingTags = false;
   late Game _currentGame;
@@ -148,11 +150,24 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
   Map<String, String> _mediaPathAliases = {};
 
   void _enterEditMode() {
-    if (_isSavingTags) return;
+    if (_isSavingTags || _isRescraping) return;
     setState(() {
       _viewingOriginal = false;
       _editedTags = List.from(_currentGame.tags);
       _isEditing = true;
+      _syncRenameFolder = true;
+      _restoreScrapedTitle = false;
+      _titleController.text = _currentGame.title ?? '';
+      _versionController.text = _currentGame.version ?? '';
+      _makerController.text = _currentGame.maker ?? '';
+      _sourceUrlController.text = _currentGame.sourceUrl ?? '';
+      _gameLauncherController.text = _currentGame.gameLauncher ?? '';
+      _introController.text = _currentGame.intro ?? '';
+      _featuresController.text = _currentGame.features ?? '';
+      _changelogController.text = _currentGame.changelog ?? '';
+      _guideController.text = _currentGame.guide ?? '';
+      _downloadUrlController.text = _currentGame.downloadUrl ?? '';
+      _renameRules = FolderRenameService.loadRules();
     });
   }
 
@@ -185,6 +200,10 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       return _currentGame;
     final tags = (original['tags'] as List?)?.cast<String>() ?? [];
     return ScrapeApplyService.gameWithMetadata(_currentGame, original).copyWith(
+      title: original['title'] is String
+          ? ScrapeApplyService.stripVersionFromTitle(
+              original['title'] as String, _currentGame.version)
+          : _currentGame.title,
       tags: [
         if (_currentGame.maker?.isNotEmpty == true)
           Tag(name: _currentGame.maker!, type: Tag.typeCustom),
@@ -205,6 +224,15 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
   double _downloadProgress = 0.0;
   int _downloadTotal = 0;
   int _downloadCurrent = 0;
+
+  void _updateDownloadProgress(int current, int total) {
+    if (!mounted) return;
+    setState(() {
+      _downloadCurrent = current;
+      _downloadTotal = total;
+      _downloadProgress = total > 0 ? current / total : 0;
+    });
+  }
 
   final TextEditingController _quickScrapeController = TextEditingController();
   String _quickScrapeChannel = 'auto';
@@ -398,7 +426,6 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         TextEditingController(text: _currentGame.sourceUrl ?? '');
     _gameLauncherController =
         TextEditingController(text: _currentGame.gameLauncher ?? '');
-    _pathController = TextEditingController(text: _currentGame.path);
     _makerController = TextEditingController(text: _currentGame.maker ?? '');
     _editedTags = List.from(_currentGame.tags);
     _guideController = TextEditingController(text: _currentGame.guide);
@@ -424,12 +451,19 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
   }
 
   Future<void> _checkIsLocal() async {
-    final sourceUrlFile =
-        await GameDataPaths.existingSourceUrlFile(_currentGame.path);
+    final game = _currentGame;
+    final storedPath = game.isCleared && game.id != null
+        ? await _repo!.getStoredGamePath(game.id!) ?? game.path
+        : game.path;
+    final directoryExists = await Directory(storedPath).exists();
+    final sourceUrlFile = await GameDataPaths.existingSourceUrlFile(game.path);
     final exists = await sourceUrlFile.exists();
-    if (mounted) {
+    if (mounted && game.path == _currentGame.path) {
       setState(() {
         _isLocal = !exists;
+        _missingOriginalPath =
+            !path.equals(storedPath, game.path) ? storedPath : null;
+        _gameDirectoryExists = directoryExists;
       });
     }
   }
@@ -595,7 +629,6 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     _downloadUrlController.dispose();
     _sourceUrlController.dispose();
     _gameLauncherController.dispose();
-    _pathController.dispose();
     _makerController.dispose();
     _guideController.dispose();
     _PlayerCache.disposeAll();
@@ -961,7 +994,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                   size: GlassConstants.iconControl,
                   color: AppTheme.getDetailTextPrimary(context)),
               tooltip: '编辑',
-              onPressed: _isSavingTags ? null : _enterEditMode,
+              onPressed: _isSavingTags || _isRescraping ? null : _enterEditMode,
             ),
             IconButton(
               icon: Icon(Icons.close,
@@ -1430,54 +1463,16 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
             ),
             const SizedBox(height: GlassConstants.spacingInline),
           ],
-          if (_isEditing) ...[
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.folder_outlined,
-                    size: GlassConstants.iconInline,
-                    color: AppTheme.getDetailTextPrimary(context)),
-                const SizedBox(width: GlassConstants.spacingSmall),
-                Text('路径:',
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontSmall,
-                        color: AppTheme.getDetailTextPrimary(context))),
-                const SizedBox(width: GlassConstants.spacingTight),
-                Expanded(
-                  child: TextField(
-                    contextMenuBuilder: buildAppEditableTextContextMenu,
-                    controller: _pathController,
-                    maxLines: 3,
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontSmall,
-                        color: AppTheme.getDetailTextPrimary(context)),
-                    decoration: InputDecoration(
-                      filled: true,
-                      fillColor: AppTheme.getSurfaceColor(context)
-                          .withValues(alpha: 0.5),
-                      border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(
-                              GlassConstants.radiusCompact),
-                          borderSide: BorderSide.none),
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: GlassConstants.spacingSmall,
-                          vertical: GlassConstants.spacingSmall),
-                      isDense: true,
-                    ),
-                    onChanged: (_) {
-                      if (!_pathChanged) setState(() => _pathChanged = true);
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ] else ...[
-            _InfoRow(
-                icon: Icons.folder_outlined,
-                label: '路径',
-                value: _currentGame.path,
-                isPath: true),
-          ],
+          _InfoRow(
+              icon: Icons.folder_outlined,
+              label: '路径',
+              value: _recordPath,
+              isPath: true),
+          if (!_gameDirectoryExists)
+            Text('游戏文件夹路径失效',
+                style: const TextStyle(
+                    color: AppTheme.warningColor,
+                    fontSize: GlassConstants.fontSmall)),
           if (_isEditing) ...[
             const SizedBox(height: GlassConstants.spacingInline),
             Row(
@@ -1496,6 +1491,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                   child: TextField(
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _versionController,
+                    onChanged: (_) => setState(() {}),
                     style: TextStyle(
                         fontSize: GlassConstants.fontSmall,
                         color: AppTheme.getDetailTextPrimary(context)),
@@ -1550,10 +1546,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                       isDense: true,
                       hintText: '输入厂商名',
                     ),
-                    onChanged: (value) {
-                      _currentGame = _currentGame.copyWith(
-                          maker: value.isEmpty ? null : value);
-                    },
+                    onChanged: (_) => setState(() {}),
                   ),
                 ),
               ],
@@ -1601,6 +1594,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                   child: TextField(
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _sourceUrlController,
+                    onChanged: (_) => setState(() {}),
                     style: TextStyle(
                         fontSize: GlassConstants.fontSmall,
                         color: AppTheme.getDetailTextPrimary(context)),
@@ -2338,6 +2332,9 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                   TextField(
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _titleController,
+                    enabled: !_isSavingTags,
+                    onChanged: (_) =>
+                        setState(() => _restoreScrapedTitle = false),
                     style: TextStyle(
                         fontSize: GlassConstants.fontDetailTitle,
                         fontWeight: AppTypography.bold,
@@ -2355,6 +2352,9 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                           horizontal: GlassConstants.spacingMedium,
                           vertical: GlassConstants.spacingCompact),
                       hintText: '输入游戏标题',
+                      errorText: _titleController.text.trim().isEmpty
+                          ? '游戏名称不能为空'
+                          : null,
                     ),
                     maxLines: null,
                   )
@@ -2368,6 +2368,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                         color: AppTheme.getDetailTextPrimary(context),
                         height: AppTypography.compactHeight),
                   ),
+                if (_isEditing) _buildNameOptions(),
 
                 if (!_isEditing && _translationOriginal != null) ...[
                   const SizedBox(height: GlassConstants.spacingSmall),
@@ -4303,30 +4304,103 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
           TextButton.icon(
-            onPressed: () => setState(() => _isEditing = false),
+            onPressed:
+                _isSavingTags ? null : () => setState(() => _isEditing = false),
             icon: const Icon(Icons.close, size: GlassConstants.iconAction),
             label: const Text('取消'),
             style: AppButtonStyles.muted(context),
           ),
           const SizedBox(width: GlassConstants.spacingCompact),
           ElevatedButton.icon(
-            onPressed: _saveChanges,
+            onPressed: _isSavingTags || _titleController.text.trim().isEmpty
+                ? null
+                : _saveChanges,
             icon: const Icon(Icons.save, size: GlassConstants.iconAction),
-            label: const Text('保存修改'),
+            label: Text(_isSavingTags ? '正在保存' : '保存修改'),
           ),
         ],
       ),
     );
   }
 
+  Game get _namingDraft => _currentGame.copyWith(
+      title: _titleController.text.trim(),
+      version: _versionController.text.trim(),
+      maker: _makerController.text.trim(),
+      sourceUrl: _sourceUrlController.text.trim(),
+      tags: _editedTags);
+
+  Widget _buildNameOptions() {
+    final changed = _titleController.text.trim() != (_currentGame.title ?? '');
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (_currentGame.customTitle != null || _restoreScrapedTitle)
+        Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              style: AppButtonStyles.compact,
+              onPressed: _isSavingTags || _currentGame.scrapedTitle == null
+                  ? null
+                  : () {
+                      setState(() {
+                        _restoreScrapedTitle = true;
+                        _titleController.text = _currentGame.scrapedTitle!;
+                      });
+                    },
+              child: Text(_restoreScrapedTitle ? '保存后使用抓取名称' : '恢复使用抓取名称'),
+            )),
+      if (changed) ...[
+        CheckboxListTile(
+          key: const ValueKey('sync-game-folder-name'),
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          controlAffinity: ListTileControlAffinity.leading,
+          value: _syncRenameFolder && _gameDirectoryExists,
+          onChanged: _isSavingTags || !_gameDirectoryExists
+              ? null
+              : (value) => setState(() => _syncRenameFolder = value ?? false),
+          title: Text('同步重命名文件夹', style: AppTypography.control(context)),
+          subtitle: Text(
+              _gameDirectoryExists ? '按现有命名规则生成文件夹名称' : '游戏文件夹不存在，不能同步改名',
+              style: AppTypography.supporting(context)),
+        ),
+        if (_syncRenameFolder && _gameDirectoryExists)
+          FutureBuilder<List<RenameRule>>(
+              future: _renameRules,
+              builder: (context, snapshot) {
+                if (!snapshot.hasData) return const SizedBox.shrink();
+                final name = FolderRenameService.buildNameFromRules(
+                    snapshot.data!, _namingDraft);
+                String? error;
+                try {
+                  FolderRenameService.validateFolderName(name);
+                } on FormatException catch (exception) {
+                  error = exception.message;
+                }
+                return Padding(
+                    padding: const EdgeInsets.only(
+                        bottom: GlassConstants.spacingSmall),
+                    child: Text(
+                        error ??
+                            '保存后路径：${path.join(path.dirname(_currentGame.path), name)}',
+                        style: TextStyle(
+                            fontSize: GlassConstants.fontSmall,
+                            color: error == null
+                                ? AppTheme.getTextSecondary(context)
+                                : AppTheme.errorColor)));
+              }),
+      ],
+    ]);
+  }
+
   Future<void> _saveChanges() async {
+    if (_isSavingTags || _titleController.text.trim().isEmpty) return;
+    setState(() => _isSavingTags = true);
     try {
+      final previousGame = _currentGame;
       final repo = ref.read(gameRepositoryProvider);
       final gameId = _currentGame.id;
 
-      final newTitle = _titleController.text.trim().isEmpty
-          ? null
-          : _titleController.text.trim();
+      final newTitle = _titleController.text.trim();
       final newVersion = _versionController.text.trim().isEmpty
           ? null
           : _versionController.text.trim();
@@ -4349,430 +4423,19 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           ? null
           : _sourceUrlController.text.trim();
       final launcherText = _gameLauncherController.text.trim();
+      final maker = _makerController.text.trim();
 
-      // Handle backup folder rename when title changes
-      final titleChanged = newTitle != null && newTitle != _currentGame.title;
-      final sep = Platform.pathSeparator;
-      final isInCleared = _currentGame.path.contains('${sep}Cleared$sep');
-      // 检查是否在 cleared_paths 目录下
-      bool isInNewClearedPath = false;
-      final prefs0 = ref.read(sharedPreferencesProvider);
-      final rawCleared0 = prefs0.getString('cleared_paths') ?? '';
-      if (rawCleared0.startsWith('{')) {
-        try {
-          final decodedCleared0 =
-              jsonDecode(rawCleared0) as Map<String, dynamic>;
-          final normalizedGamePath0 =
-              _currentGame.path.replaceAll('\\', '/').toLowerCase();
-          for (final v in decodedCleared0.values) {
-            final cp = v?.toString() ?? '';
-            if (cp.isNotEmpty) {
-              final normalizedCleared = cp.replaceAll('\\', '/').toLowerCase();
-              if (normalizedGamePath0.startsWith(normalizedCleared)) {
-                isInNewClearedPath = true;
-                break;
-              }
-            }
-          }
-        } catch (_) {}
-      }
-      final isBackupGame =
-          ClearedGamePathUtils.hasBackupSegment(_currentGame.path) ||
-              !await Directory(_currentGame.path).exists();
-      if (titleChanged &&
-          (isInCleared || isInNewClearedPath) &&
-          gameId != null) {
-        final prefs = ref.read(sharedPreferencesProvider);
-        // 读取所有整理目录
-        final sortedPathList = <String>[];
-        final rawSorted = prefs.getString('sorted_paths') ?? '';
-        if (rawSorted.startsWith('{')) {
-          try {
-            final decoded = jsonDecode(rawSorted) as Map<String, dynamic>;
-            for (final v in decoded.values) {
-              final sp = v?.toString() ?? '';
-              if (sp.isNotEmpty) sortedPathList.add(sp);
-            }
-          } catch (e) {
-            debugPrint('[GameDetail] 解析整理目录配置失败: $e');
-          }
-        }
-        if (sortedPathList.isEmpty) {
-          final oldSorted = prefs.getString('sorted_path') ?? '';
-          if (oldSorted.isNotEmpty) sortedPathList.add(oldSorted);
-        }
-
-        for (final sortedPath in sortedPathList) {
-          final sep = Platform.pathSeparator;
-          final backupDirPath = '$sortedPath${sep}Cleared${sep}Backup';
-          final backupDir = Directory(backupDirPath);
-
-          if (await backupDir.exists()) {
-            // 找到实际的备份目录（通过遍历 Backup 目录查找匹配的文件夹）
-            String? actualBackupPath;
-            await for (final entity in backupDir.list()) {
-              if (entity is Directory) {
-                // 检查这个备份目录是否与当前游戏匹配（通过 metadata.json 中的标题）
-                final metadataFile =
-                    await GameDataPaths.existingMetadataFile(entity.path);
-                if (await metadataFile.exists()) {
-                  try {
-                    final content = await metadataFile.readAsString();
-                    final metadata =
-                        jsonDecode(content) as Map<String, dynamic>;
-                    final backupTitle = metadata['title'] as String?;
-                    if (backupTitle == _currentGame.title) {
-                      actualBackupPath = entity.path;
-                      break;
-                    }
-                  } catch (e) {
-                    // ignore
-                  }
-                }
-              }
-            }
-
-            if (actualBackupPath != null) {
-              final oldSanitizedTitle =
-                  actualBackupPath.split(Platform.pathSeparator).last;
-              final newSanitizedTitle =
-                  newTitle.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
-              final oldBackupDir = Directory(actualBackupPath);
-              final newBackupDir =
-                  Directory('$backupDirPath$sep$newSanitizedTitle');
-              if (oldSanitizedTitle != newSanitizedTitle) {
-                if (!await newBackupDir.exists()) {
-                  await oldBackupDir.rename(newBackupDir.path);
-                  // Update path in database
-                  await repo.updateGamePath(gameId, newBackupDir.path);
-                  // Update image paths in database
-                  await repo.updateImagePaths(
-                      gameId, oldBackupDir.path, newBackupDir.path);
-                  await ref
-                      .read(gameDataMigrationServiceProvider)
-                      .rewriteGamePathReferences(
-                        gameId: gameId,
-                        oldPath: oldBackupDir.path,
-                        newPath: newBackupDir.path,
-                      );
-                  // Update current game object for subsequent operations
-                  _currentGame = _currentGame.copyWith(path: newBackupDir.path);
-                }
-              }
-            }
-          }
-        }
-
-        // 也检查 cleared_paths 的备份目录
-        final rawCleared2 = prefs.getString('cleared_paths') ?? '';
-        if (rawCleared2.startsWith('{')) {
-          try {
-            final decodedCleared2 =
-                jsonDecode(rawCleared2) as Map<String, dynamic>;
-            for (final v in decodedCleared2.values) {
-              final cp = v?.toString() ?? '';
-              if (cp.isEmpty) continue;
-              final backupDirPath2 = '$cp${sep}Backup';
-              final backupDir2 = Directory(backupDirPath2);
-              if (!await backupDir2.exists()) continue;
-
-              String? actualBackupPath2;
-              await for (final entity in backupDir2.list()) {
-                if (entity is Directory) {
-                  final metadataFile =
-                      await GameDataPaths.existingMetadataFile(entity.path);
-                  if (await metadataFile.exists()) {
-                    try {
-                      final content = await metadataFile.readAsString();
-                      final metadata =
-                          jsonDecode(content) as Map<String, dynamic>;
-                      final backupTitle = metadata['title'] as String?;
-                      if (backupTitle == _currentGame.title) {
-                        actualBackupPath2 = entity.path;
-                        break;
-                      }
-                    } catch (_) {}
-                  }
-                }
-              }
-
-              if (actualBackupPath2 != null) {
-                final oldSanitizedTitle2 =
-                    actualBackupPath2.split(Platform.pathSeparator).last;
-                final newSanitizedTitle2 =
-                    newTitle.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
-                final oldBackupDir2 = Directory(actualBackupPath2);
-                final newBackupDir2 =
-                    Directory('$backupDirPath2$sep$newSanitizedTitle2');
-                if (oldSanitizedTitle2 != newSanitizedTitle2) {
-                  if (!await newBackupDir2.exists()) {
-                    await oldBackupDir2.rename(newBackupDir2.path);
-                    await repo.updateGamePath(gameId, newBackupDir2.path);
-                    await repo.updateImagePaths(
-                        gameId, oldBackupDir2.path, newBackupDir2.path);
-                    await ref
-                        .read(gameDataMigrationServiceProvider)
-                        .rewriteGamePathReferences(
-                          gameId: gameId,
-                          oldPath: oldBackupDir2.path,
-                          newPath: newBackupDir2.path,
-                        );
-                    _currentGame =
-                        _currentGame.copyWith(path: newBackupDir2.path);
-                  }
-                }
-              }
-            }
-          } catch (e) {
-            debugPrint('[GameDetail] 解析通关目录配置失败: $e');
-          }
-        }
-      }
-
-      // Handle non-backup Cleared game: rename the corresponding backup folder
-      if (!isBackupGame && titleChanged) {
-        final prefs2 = ref.read(sharedPreferencesProvider);
-        final sortedPathList2 = <String>[];
-        final rawSorted2 = prefs2.getString('sorted_paths') ?? '';
-        if (rawSorted2.startsWith('{')) {
-          try {
-            final decoded2 = jsonDecode(rawSorted2) as Map<String, dynamic>;
-            for (final v in decoded2.values) {
-              final sp = v?.toString() ?? '';
-              if (sp.isNotEmpty) sortedPathList2.add(sp);
-            }
-          } catch (_) {}
-        }
-        if (sortedPathList2.isEmpty) {
-          final oldSorted2 = prefs2.getString('sorted_path') ?? '';
-          if (oldSorted2.isNotEmpty) sortedPathList2.add(oldSorted2);
-        }
-
-        for (final sp2 in sortedPathList2) {
-          final backupDirPath = '$sp2${sep}Cleared${sep}Backup';
-          final backupDir = Directory(backupDirPath);
-          if (!await backupDir.exists()) continue;
-
-          final oldBackupName =
-              await FolderRenameService.buildBackupFolderName(_currentGame);
-          if (oldBackupName == null) continue;
-          final oldSanitized =
-              oldBackupName.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
-          final oldBackupDir = Directory('$backupDirPath$sep$oldSanitized');
-
-          if (await oldBackupDir.exists()) {
-            final newBackupName =
-                await FolderRenameService.buildBackupFolderName(
-              _currentGame.copyWith(title: newTitle),
-            );
-            if (newBackupName == null) continue;
-            final newSanitized =
-                newBackupName.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
-            if (oldSanitized == newSanitized) continue;
-
-            final newBackupDir = Directory('$backupDirPath$sep$newSanitized');
-            if (await newBackupDir.exists()) continue;
-
-            await oldBackupDir.rename(newBackupDir.path);
-            final allGames = await repo.getAllGames();
-            for (final g in allGames) {
-              final normalizedGPath = g.path.replaceAll('\\', '/');
-              final normalizedOldPath = oldBackupDir.path.replaceAll('\\', '/');
-              if (normalizedGPath == normalizedOldPath && g.id != null) {
-                await repo.updateGamePath(g.id!, newBackupDir.path);
-                await repo.updateImagePaths(
-                    g.id!, oldBackupDir.path, newBackupDir.path);
-                await ref
-                    .read(gameDataMigrationServiceProvider)
-                    .rewriteGamePathReferences(
-                      gameId: g.id!,
-                      oldPath: oldBackupDir.path,
-                      newPath: newBackupDir.path,
-                    );
-                break;
-              }
-            }
-            debugPrint(
-                '[Edit] Backup folder renamed: $oldSanitized -> $newSanitized');
-          }
-        }
-
-        // 也检查 cleared_paths 的备份目录
-        final rawCleared3 = prefs2.getString('cleared_paths') ?? '';
-        if (rawCleared3.startsWith('{')) {
-          try {
-            final decodedCleared3 =
-                jsonDecode(rawCleared3) as Map<String, dynamic>;
-            for (final v in decodedCleared3.values) {
-              final cp = v?.toString() ?? '';
-              if (cp.isEmpty) continue;
-              final backupDirPath3 = '$cp${sep}Backup';
-              final backupDir3 = Directory(backupDirPath3);
-              if (!await backupDir3.exists()) continue;
-
-              final oldBackupName3 =
-                  await FolderRenameService.buildBackupFolderName(_currentGame);
-              if (oldBackupName3 == null) continue;
-              final oldSanitized3 =
-                  oldBackupName3.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
-              final oldBackupDir3 =
-                  Directory('$backupDirPath3$sep$oldSanitized3');
-
-              if (await oldBackupDir3.exists()) {
-                final newBackupName3 =
-                    await FolderRenameService.buildBackupFolderName(
-                  _currentGame.copyWith(title: newTitle),
-                );
-                if (newBackupName3 == null) continue;
-                final newSanitized3 =
-                    newBackupName3.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
-                if (oldSanitized3 == newSanitized3) continue;
-
-                final newBackupDir3 =
-                    Directory('$backupDirPath3$sep$newSanitized3');
-                if (await newBackupDir3.exists()) continue;
-
-                await oldBackupDir3.rename(newBackupDir3.path);
-                final allGames3 = await repo.getAllGames();
-                for (final g in allGames3) {
-                  final normalizedGPath = g.path.replaceAll('\\', '/');
-                  final normalizedOldPath =
-                      oldBackupDir3.path.replaceAll('\\', '/');
-                  if (normalizedGPath == normalizedOldPath && g.id != null) {
-                    await repo.updateGamePath(g.id!, newBackupDir3.path);
-                    await repo.updateImagePaths(
-                        g.id!, oldBackupDir3.path, newBackupDir3.path);
-                    await ref
-                        .read(gameDataMigrationServiceProvider)
-                        .rewriteGamePathReferences(
-                          gameId: g.id!,
-                          oldPath: oldBackupDir3.path,
-                          newPath: newBackupDir3.path,
-                        );
-                    break;
-                  }
-                }
-                debugPrint(
-                    '[Edit] Backup folder renamed (cleared): $oldSanitized3 -> $newSanitized3');
-              }
-            }
-          } catch (e) {
-            debugPrint('[GameDetail] 解析通关目录配置失败: $e');
-          }
-        }
-      }
-
-      // Handle path change
-      if (!mounted) return;
-      final newPath = _pathController.text.trim();
-      if (_pathChanged && newPath.isNotEmpty && newPath != _currentGame.path) {
-        final pathConfirm = await showGlassDialog<bool>(
-          context: context,
-          child: SizedBox(
-            width: GlassConstants.dialogWidth,
-            child: Padding(
-              padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('确认修改路径', style: AppTypography.dialogTitle(context)),
-                  const SizedBox(height: GlassConstants.spacingMedium),
-                  Text('原路径: ${_currentGame.path}',
-                      style: TextStyle(
-                          color: AppTheme.getTextSecondary(context),
-                          fontSize: GlassConstants.fontBody)),
-                  const SizedBox(height: GlassConstants.spacingSmall),
-                  Text('新路径: $newPath',
-                      style: TextStyle(
-                          color: AppTheme.getDetailTextPrimary(context),
-                          fontSize: GlassConstants.fontBody,
-                          fontWeight: AppTypography.medium)),
-                  const SizedBox(height: GlassConstants.spacingCompact),
-                  Text('将移动文件夹到新路径并更新数据库记录。',
-                      style:
-                          TextStyle(color: AppTheme.getTextSecondary(context))),
-                  const SizedBox(height: GlassConstants.spacingComfortable),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context, false),
-                        child: const Text('取消'),
-                      ),
-                      const SizedBox(width: GlassConstants.spacingSmall),
-                      ElevatedButton(
-                        onPressed: () => Navigator.pop(context, true),
-                        child: const Text('确认修改'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-
-        if (pathConfirm == true) {
-          if (!mounted) return;
-          try {
-            final oldPath = _currentGame.path;
-            final moveService = ref.read(gameMoveServiceProvider);
-            await runFolderMoveWithProgress(
-              context: context,
-              title: '移动游戏文件夹',
-              task: (onProgress, shouldCancel) =>
-                  moveService.moveGameFolderCrossDrive(
-                gameId: _currentGame.id!,
-                oldPath: oldPath,
-                newPath: newPath,
-                onProgress: onProgress,
-                shouldCancel: shouldCancel,
-              ),
-            );
-            final replacements = {oldPath: newPath};
-            newIntro = PathReferenceRewriter.replace(newIntro, replacements);
-            newFeatures =
-                PathReferenceRewriter.replace(newFeatures, replacements);
-            newChangelog =
-                PathReferenceRewriter.replace(newChangelog, replacements);
-            newGuide = PathReferenceRewriter.replace(newGuide, replacements);
-            final refreshed = await repo.getGameById(_currentGame.id!);
-            if (refreshed != null) {
-              _currentGame = refreshed;
-              _pathController.text = refreshed.path;
-              _introController.text = newIntro ?? '';
-              _featuresController.text = newFeatures ?? '';
-              _changelogController.text = newChangelog ?? '';
-              _guideController.text = newGuide ?? '';
-            }
-          } catch (e) {
-            if (e is FolderMoveCancelledException || e is FolderMoveException) {
-              if (mounted) {
-                _pathController.text = _currentGame.path;
-              }
-              _pathChanged = false;
-              return;
-            }
-            if (mounted) {
-              AppTheme.showGlassToast(context,
-                  message: '路径修改失败: $e',
-                  icon: Icons.error_outline,
-                  iconColor: AppTheme.errorColor);
-              return;
-            }
-          }
-        } else {
-          _pathController.text = _currentGame.path;
-          _pathChanged = false;
-          return;
-        }
-      }
-      _pathChanged = false;
-
+      final titleChanged = newTitle != _currentGame.title;
       final updatedGame = _currentGame.copyWith(
         title: newTitle,
+        customTitle: _restoreScrapedTitle
+            ? null
+            : titleChanged
+                ? newTitle
+                : _currentGame.customTitle,
+        scrapedTitle: _currentGame.scrapedTitle ?? _currentGame.title,
         version: newVersion,
+        maker: maker.isEmpty ? null : maker,
         intro: newIntro,
         features: newFeatures,
         changelog: newChangelog,
@@ -4786,7 +4449,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       );
 
       final metadataChanges = <String, dynamic>{
-        if (newTitle != null) 'title': newTitle,
+        'maker': updatedGame.maker,
         if (newVersion != null) 'version': newVersion,
         if (newIntro != null) 'intro': newIntro,
         if (newFeatures != null) 'features': newFeatures,
@@ -4805,18 +4468,36 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           }
         }
       }
-      await GameTagEditService(
+      String? destinationPath;
+      if (_syncRenameFolder && titleChanged && _gameDirectoryExists) {
+        final name = FolderRenameService.buildNameFromRules(
+            await _renameRules, updatedGame);
+        FolderRenameService.validateFolderName(name);
+        destinationPath = path.join(path.dirname(_currentGame.path), name);
+      }
+      final saved = await GameTagEditService(
         repository: repo,
         clearedMetadataBackupService:
             ref.read(clearedMetadataBackupServiceProvider),
-      ).saveTags(updatedGame, _editedTags, metadataChanges: metadataChanges);
+      ).saveTags(updatedGame, _editedTags,
+          metadataChanges: metadataChanges, destinationPath: destinationPath);
+      _currentGame = saved;
+      String? backupWarning;
+      if (destinationPath != null) {
+        try {
+          await FolderRenameService(gameRepository: repo)
+              .syncRelatedBackupName(previousGame, saved);
+        } catch (error) {
+          backupWarning = '游戏资料已保存，关联备份未能同步：$error';
+        }
+      }
       if (updatedIntroHtml != null) _introHtml = updatedIntroHtml;
 
       // Sync source_url.txt
-      if (newSourceUrl != null && await Directory(_currentGame.path).exists()) {
+      if (newSourceUrl != null && await Directory(_recordPath).exists()) {
         try {
-          final sourceUrlFile = GameDataPaths.sourceUrlFile(_currentGame.path);
-          await GameDataPaths.ensureDataDir(_currentGame.path);
+          final sourceUrlFile = GameDataPaths.sourceUrlFile(_recordPath);
+          await GameDataPaths.ensureDataDir(_recordPath);
           await sourceUrlFile.writeAsString(newSourceUrl, flush: true);
           debugPrint('[Edit] source_url.txt updated: $newSourceUrl');
         } catch (e) {
@@ -4842,15 +4523,15 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           _downloadUrlController.text = freshGame.downloadUrl ?? '';
           _sourceUrlController.text = freshGame.sourceUrl ?? '';
           _gameLauncherController.text = freshGame.gameLauncher ?? '';
-          _pathController.text = freshGame.path;
           _editedTags = List.from(freshGame.tags);
           _guideController.text = freshGame.guide ?? '';
         });
 
         await _loadMetadataHtml();
+        if (freshGame.path != previousGame.path) await _preloadMediaFiles();
 
         if (!mounted) return;
-        if (newSourceUrl != null && newSourceUrl != _currentGame.sourceUrl) {
+        if (newSourceUrl != null && newSourceUrl != previousGame.sourceUrl) {
           final shouldRescrape = await showGlassDialog<bool>(
             context: context,
             child: SizedBox(
@@ -4894,7 +4575,12 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           }
         }
 
-        AppTheme.showGlassToast(context, message: '保存成功');
+        AppTheme.showGlassToast(context,
+            message: backupWarning ?? '保存成功',
+            iconColor: backupWarning == null
+                ? AppTheme.successColor
+                : AppTheme.warningColor,
+            maxLines: null);
       } else if (mounted) {
         setState(() => _isEditing = false);
         AppTheme.showGlassToast(context, message: '保存成功');
@@ -4902,8 +4588,13 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     } catch (e, stackTrace) {
       AppLogger.instance.error('GameDetail', '操作失败', e, stackTrace);
       if (mounted) {
-        AppTheme.showGlassToast(context, message: '保存失败: $e');
+        AppTheme.showGlassToast(context,
+            message: '保存失败: $e',
+            iconColor: AppTheme.errorColor,
+            maxLines: null);
       }
+    } finally {
+      if (mounted) setState(() => _isSavingTags = false);
     }
   }
 
@@ -5179,6 +4870,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
 
   Future<void> _rescrapeGame() async {
     if (_isRescraping) return;
+    final confirmationRequired = ref.read(scrapeReviewEnabledProvider);
     if (_currentGame.sourceUrl == null || _currentGame.sourceUrl!.isEmpty)
       return;
     setState(() => _isRescraping = true);
@@ -5268,36 +4960,20 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       }
 
       if (gameInfo != null) {
-        final repo = ref.read(gameRepositoryProvider);
-        final tagRepo = ref.read(tagRepositoryProvider);
+        gameInfo.sourceUrl = sourceUrl;
         final translationNotices = <String>[];
-        final updated = await ScrapeApplyService.applyScrapeResult(
+        if (!mounted) return;
+        final updated = await reviewSingleScrapeResult(
+          context: context,
+          ref: ref,
           game: _currentGame,
           gameInfo: gameInfo,
           mode: ScrapeMode.rescrape,
-          repo: repo,
-          tagRepo: tagRepo,
-          configs: ref.read(scrapeModeConfigsProvider),
-          sourceUrl: sourceUrl,
-          confirmImageCleanup: (count) => confirmScrapedImageCleanup(
-            context: context,
-            gameTitle: gameInfo?.title ??
-                _currentGame.title ??
-                path.basename(_currentGame.path),
-            imageCount: count,
-          ),
-          onTranslationNotice: translationNotices.add,
-          onProgress: (current, total) {
-            if (mounted) {
-              setState(() {
-                _downloadCurrent = current;
-                _downloadTotal = total;
-                _downloadProgress = total > 0 ? current / total : 0.0;
-              });
-            }
-          },
+          confirmationRequired: confirmationRequired,
+          notices: translationNotices,
+          onProgress: _updateDownloadProgress,
         );
-        if (!mounted) return;
+        if (updated == null || !mounted) return;
         setState(() {
           _downloadTotal = 0;
           _downloadCurrent = 0;
@@ -5347,12 +5023,17 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
             iconColor: AppTheme.errorColor);
       }
     } finally {
-      if (mounted) setState(() => _isRescraping = false);
+      if (mounted)
+        setState(() {
+          _isRescraping = false;
+          _downloadTotal = 0;
+        });
     }
   }
 
   Future<void> _quickScrape() async {
     if (_isRescraping) return;
+    final confirmationRequired = ref.read(scrapeReviewEnabledProvider);
     final input = _quickScrapeController.text.trim();
     if (input.isEmpty) return;
     setState(() => _isRescraping = true);
@@ -5479,69 +5160,51 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         return;
       }
 
-      final repo = ref.read(gameRepositoryProvider);
-      final tagRepo = ref.read(tagRepositoryProvider);
       final translationNotices = <String>[];
-      final updated = await ScrapeApplyService.applyScrapeResult(
+      if (!mounted) return;
+      gameInfo.sourceUrl = url;
+      final updated = await reviewSingleScrapeResult(
+        context: context,
+        ref: ref,
         game: _currentGame,
         gameInfo: gameInfo,
         mode: ScrapeMode.quickScrape,
-        repo: repo,
-        tagRepo: tagRepo,
-        configs: ref.read(scrapeModeConfigsProvider),
-        sourceUrl: url,
-        confirmImageCleanup: (count) => confirmScrapedImageCleanup(
-          context: context,
-          gameTitle: gameInfo?.title ??
-              _currentGame.title ??
-              path.basename(_currentGame.path),
-          imageCount: count,
-        ),
-        onTranslationNotice: translationNotices.add,
-        onProgress: (current, total) {
-          if (mounted) {
-            setState(() {
-              _downloadCurrent = current;
-              _downloadTotal = total;
-              _downloadProgress = total > 0 ? current / total : 0.0;
-            });
-          }
-        },
+        confirmationRequired: confirmationRequired,
+        notices: translationNotices,
+        onProgress: _updateDownloadProgress,
       );
-
-      final freshGame = await repo.getGameById(_currentGame.id!);
-      if (freshGame != null && mounted) {
-        setState(() {
-          _downloadTotal = 0;
-          _downloadCurrent = 0;
-          _downloadProgress = 0.0;
-          _acceptScrapedGame(freshGame);
-          _imageVersion++;
-          _titleController.text = freshGame.title ?? '';
-          _versionController.text = freshGame.version ?? '';
-          _introController.text = freshGame.intro ?? '';
-          _featuresController.text = freshGame.features ?? '';
-          _changelogController.text = freshGame.changelog ?? '';
-          _downloadUrlController.text = freshGame.downloadUrl ?? '';
-          _sourceUrlController.text = freshGame.sourceUrl ?? '';
-          _editedTags = List.from(freshGame.tags);
-        });
-        await _loadMetadataHtml();
-        await _preloadMediaFiles();
-        if (!mounted) return;
-        _refreshAllProviders();
-        AppTheme.showGlassToast(context,
-            message: [
-              '刮削成功: ${updated.title ?? "未知标题"}',
-              if (gameInfo.isDlsiteUserOnly) GameInfo.dlsiteUserOnlyNotice,
-              ...translationNotices,
-            ].join('\n'),
-            maxLines: null,
-            iconColor: !gameInfo.isDlsiteUserOnly && translationNotices.isEmpty
-                ? AppTheme.successColor
-                : AppTheme.warningColor,
-            duration: const Duration(seconds: 8));
-      }
+      if (updated == null || !mounted) return;
+      final freshGame = updated;
+      setState(() {
+        _downloadTotal = 0;
+        _downloadCurrent = 0;
+        _downloadProgress = 0.0;
+        _acceptScrapedGame(freshGame);
+        _imageVersion++;
+        _titleController.text = freshGame.title ?? '';
+        _versionController.text = freshGame.version ?? '';
+        _introController.text = freshGame.intro ?? '';
+        _featuresController.text = freshGame.features ?? '';
+        _changelogController.text = freshGame.changelog ?? '';
+        _downloadUrlController.text = freshGame.downloadUrl ?? '';
+        _sourceUrlController.text = freshGame.sourceUrl ?? '';
+        _editedTags = List.from(freshGame.tags);
+      });
+      await _loadMetadataHtml();
+      await _preloadMediaFiles();
+      if (!mounted) return;
+      _refreshAllProviders();
+      AppTheme.showGlassToast(context,
+          message: [
+            '刮削成功: ${updated.title ?? "未知标题"}',
+            if (gameInfo.isDlsiteUserOnly) GameInfo.dlsiteUserOnlyNotice,
+            ...translationNotices,
+          ].join('\n'),
+          maxLines: null,
+          iconColor: !gameInfo.isDlsiteUserOnly && translationNotices.isEmpty
+              ? AppTheme.successColor
+              : AppTheme.warningColor,
+          duration: const Duration(seconds: 8));
     } catch (e, stackTrace) {
       AppLogger.instance.error('GameDetail', '操作失败', e, stackTrace);
       if (mounted) {
@@ -5551,7 +5214,11 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
             iconColor: AppTheme.errorColor);
       }
     } finally {
-      if (mounted) setState(() => _isRescraping = false);
+      if (mounted)
+        setState(() {
+          _isRescraping = false;
+          _downloadTotal = 0;
+        });
     }
   }
 

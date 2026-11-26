@@ -27,6 +27,20 @@ class PathReferenceRewriter {
     return replaceRequired(value, {oldPath: newPath});
   }
 
+  static String? relocateReferences(
+      String? value, String oldPath, String newPath) {
+    if (value == null || value.isEmpty) return value;
+    final paths = {
+      for (final pair in _replacementPairs(oldPath, newPath))
+        pair.$1.toLowerCase(): pair.$2,
+    };
+    final prefixes = paths.keys.map(RegExp.escape).join('|');
+    final pattern =
+        RegExp('(?:$prefixes)' r'''(?=[\\/"'\])]|$)''', caseSensitive: false);
+    return value.replaceAllMapped(
+        pattern, (match) => paths[match[0]!.toLowerCase()]!);
+  }
+
   static String? relocateLocalPath(
       String? value, String oldPath, String newPath) {
     if (value == null || value.isEmpty) return value;

@@ -61,6 +61,7 @@ class GameRepository implements PlayTimeRepository {
   }
 
   final Map<String, bool> _pathExistsCache = {};
+  void invalidatePathCache() => _pathExistsCache.clear();
   DateTime? _pathCacheTime;
 
   Future<bool> _pathExists(String path) async {
@@ -273,7 +274,8 @@ class GameRepository implements PlayTimeRepository {
       }
     }
 
-    resolvedGame = resolvedGame.copyWith(images: images);
+    resolvedGame = resolvedGame.copyWith(
+        images: images, pathMissing: !await _pathExists(resolvedGame.path));
     return BackupImageReferenceResolver.rewriteGameReferences(resolvedGame);
   }
 
@@ -482,7 +484,7 @@ class GameRepository implements PlayTimeRepository {
   }
 
   static Map<String, Object?> _scrapedFields(Game game) => {
-        'title': game.title,
+        ...game.namingFields,
         'version': game.version,
         'intro': game.intro,
         'features': game.features,
@@ -504,10 +506,14 @@ class GameRepository implements PlayTimeRepository {
 
   /// 编辑资料时原子替换标签；文件保存失败会撤销本次数据库修改。
   Future<void> updateGameWithTags(Game game,
-      {Future<void> Function()? beforeCommit}) async {
+      {String? oldPath, Future<void> Function()? beforeCommit}) async {
     if (game.id == null) throw StateError('编辑标签需要已入库的游戏');
     final db = await _db;
     await _transactionWithCommitRollback(db, (txn) async {
+      if (oldPath != null) {
+        await _moveGameRecords(txn,
+            gameId: game.id!, oldPath: oldPath, newPath: game.path);
+      }
       final changed = await txn.update(
           'games',
           {
@@ -541,6 +547,7 @@ class GameRepository implements PlayTimeRepository {
       }
       await beforeCommit?.call();
     });
+    _pathExistsCache.clear();
   }
 
   Future<void> updateGameLauncher(int id, String? launcher, bool locked) async {
@@ -586,55 +593,95 @@ class GameRepository implements PlayTimeRepository {
   }) async {
     final db = await _db;
     await _transactionWithCommitRollback(db, (txn) async {
-      final rows = await txn.query('games',
-          where: 'id = ?', whereArgs: [gameId], limit: 1);
-      if (rows.isEmpty) throw StateError('游戏记录已不存在');
-      final game = Game.fromMap(rows.single);
-      if (GamePathUtils.comparisonKey(game.path) !=
-          GamePathUtils.comparisonKey(oldPath)) {
-        throw StateError('游戏路径已变更，请刷新后重试');
-      }
-
-      final occupied = await getGameIdsByPathKey(executor: txn);
-      final occupiedId = occupied[GamePathUtils.comparisonKey(newPath)];
-      if (occupiedId != null && occupiedId != gameId) {
-        throw StateError('目标路径已被其他游戏记录占用');
-      }
-
-      String? movedPath(String? value) =>
-          PathReferenceRewriter.relocateLocalPath(value, oldPath, newPath);
-
-      final replacements = {oldPath: newPath};
-      await txn.update(
-          'games',
-          {
-            'path': newPath,
-            'intro': PathReferenceRewriter.replace(game.intro, replacements),
-            'features':
-                PathReferenceRewriter.replace(game.features, replacements),
-            'changelog':
-                PathReferenceRewriter.replace(game.changelog, replacements),
-            'guide': PathReferenceRewriter.replace(game.guide, replacements),
-            'game_launcher': movedPath(game.gameLauncher),
-            'save_path': movedPath(game.savePath),
-            'cleared_backup_path': movedPath(game.clearedBackupPath),
-          },
-          where: 'id = ?',
-          whereArgs: [gameId]);
-      final images = await txn
-          .query('game_images', where: 'game_id = ?', whereArgs: [gameId]);
-      for (final image in images) {
-        final previous = image['image_path'] as String;
-        final updated = movedPath(previous);
-        if (updated != previous) {
-          await txn.update('game_images', {'image_path': updated},
-              where: 'id = ? AND game_id = ?',
-              whereArgs: [image['id'], gameId]);
-        }
-      }
+      await _moveGameRecords(txn,
+          gameId: gameId, oldPath: oldPath, newPath: newPath);
       await beforeCommit?.call();
     });
     _pathExistsCache.clear();
+  }
+
+  Future<void> _moveGameRecords(
+    DatabaseExecutor txn, {
+    required int gameId,
+    required String oldPath,
+    required String newPath,
+  }) async {
+    final rows = await txn.query('games',
+        where: 'id = ?', whereArgs: [gameId], limit: 1);
+    if (rows.isEmpty) throw StateError('游戏记录已不存在');
+    final game = Game.fromMap(rows.single);
+    if (GamePathUtils.comparisonKey(game.path) !=
+        GamePathUtils.comparisonKey(oldPath)) {
+      throw StateError('游戏路径已变更，请刷新后重试');
+    }
+
+    final occupied = await getGameIdsByPathKey(executor: txn);
+    final occupiedId = occupied[GamePathUtils.comparisonKey(newPath)];
+    if (occupiedId != null && occupiedId != gameId) {
+      throw StateError('目标路径已被其他游戏记录占用');
+    }
+
+    String? movedPath(String? value) =>
+        PathReferenceRewriter.relocateLocalPath(value, oldPath, newPath);
+
+    String? movedText(String? value) =>
+        PathReferenceRewriter.relocateReferences(value, oldPath, newPath);
+    await txn.update(
+        'games',
+        {
+          'path': newPath,
+          'intro': movedText(game.intro),
+          'features': movedText(game.features),
+          'changelog': movedText(game.changelog),
+          'guide': movedText(game.guide),
+          'game_launcher': movedPath(game.gameLauncher),
+          'save_path': movedPath(game.savePath),
+          'cleared_backup_path': movedPath(game.clearedBackupPath),
+        },
+        where: 'id = ?',
+        whereArgs: [gameId]);
+    final images = await txn
+        .query('game_images', where: 'game_id = ?', whereArgs: [gameId]);
+    for (final image in images) {
+      final previous = image['image_path'] as String;
+      final updated = movedPath(previous);
+      if (updated != previous) {
+        await txn.update('game_images', {'image_path': updated},
+            where: 'id = ? AND game_id = ?', whereArgs: [image['id'], gameId]);
+      }
+    }
+  }
+
+  Future<void> renameBackupRecords({
+    required Game owner,
+    required int? backupId,
+    required String oldPath,
+    required String newPath,
+    required Future<void> Function() beforeCommit,
+  }) async {
+    await transaction((txn) async {
+      if (backupId != null) {
+        await _moveGameRecords(txn,
+            gameId: backupId, oldPath: oldPath, newPath: newPath);
+        await txn.update('games', owner.namingFields,
+            where: 'id = ?', whereArgs: [backupId]);
+      } else {
+        final occupied = await getGameIdsByPathKey(executor: txn);
+        if ([oldPath, newPath].any((value) =>
+            occupied.containsKey(GamePathUtils.comparisonKey(value)))) {
+          throw StateError('备份路径已被其他游戏记录占用');
+        }
+      }
+      if (owner.isCleared) {
+        final changed = await txn.update(
+            'games', {'cleared_backup_path': newPath},
+            where: 'id = ? AND is_cleared = 1 AND cleared_backup_path IS ?',
+            whereArgs: [owner.id, owner.clearedBackupPath]);
+        if (changed != 1) throw StateError('关联备份已变化，请刷新后重试');
+      }
+      await beforeCommit();
+    });
+    invalidatePathCache();
   }
 
   /// 撤销本次刮削对该游戏的写入，保留全局标签及其他游戏的修改。

@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:convert';
+import '../models/models.dart';
 import '../repositories/game_repository.dart';
 import '../utils/game_data_paths.dart';
 import '../utils/path_reference_rewriter.dart';
@@ -34,10 +36,6 @@ class GameMoveService {
 
     if (!await oldDir.exists()) {
       throw FolderMoveException('源文件夹不存在: $oldPath');
-    }
-
-    if (await newDir.exists()) {
-      throw FolderMoveException('目标文件夹已存在: $newPath');
     }
 
     final occupied = await _gameRepository.getStoredGameByPath(newPath);
@@ -90,6 +88,7 @@ class GameMoveService {
     required int? gameId,
     required String oldPath,
     required String newPath,
+    bool preserveNaming = false,
   }) async {
     var attempt = 0;
     while (true) {
@@ -98,6 +97,7 @@ class GameMoveService {
           gameId: gameId,
           oldPath: oldPath,
           newPath: newPath,
+          preserveNaming: preserveNaming,
         );
         return;
       } catch (e, stackTrace) {
@@ -116,10 +116,50 @@ class GameMoveService {
     }
   }
 
+  /// 关联已在外部改名或移动的目录，沿用原记录及路径引用更新事务。
+  Future<void> relocateGame({
+    required int gameId,
+    required String oldPath,
+    required String newPath,
+  }) async {
+    if (!await Directory(newPath).exists()) {
+      throw const FolderMoveException('所选文件夹不存在');
+    }
+    final occupied = await _gameRepository.getStoredGameByPath(newPath);
+    if (occupied != null && occupied.id != gameId) {
+      throw const FolderMoveException('所选目录已属于其他游戏，请核对游戏记录');
+    }
+    await _updateGameRecords(
+        gameId: gameId,
+        oldPath: oldPath,
+        newPath: newPath,
+        preserveNaming: true);
+  }
+
+  Future<void> renameRelatedBackup(
+      Game owner, String oldPath, String newPath) async {
+    final backup = await _gameRepository.getStoredGameByPath(oldPath);
+    Future<void> commit() => _applyGameRecords(
+        gameId: backup?.id,
+        oldPath: oldPath,
+        newPath: newPath,
+        backupOwner: owner);
+    if (oldPath == newPath) {
+      await commit();
+    } else {
+      await _transfer.moveDirectory(
+          source: Directory(oldPath),
+          target: Directory(newPath),
+          commit: commit);
+    }
+  }
+
   Future<void> _applyGameRecords({
     required int? gameId,
     required String oldPath,
     required String newPath,
+    bool preserveNaming = false,
+    Game? backupOwner,
   }) async {
     final metadata = await GameDataPaths.existingMetadataFile(newPath);
     final suffix = DateTime.now().microsecondsSinceEpoch;
@@ -130,8 +170,17 @@ class GameMoveService {
     try {
       if (await metadata.exists()) {
         final content = await metadata.readAsString();
-        final updated =
-            PathReferenceRewriter.replaceRequired(content, {oldPath: newPath});
+        var updated = PathReferenceRewriter.relocateReferences(
+            content, oldPath, newPath)!;
+        if (preserveNaming || backupOwner != null) {
+          final game =
+              backupOwner ?? await _gameRepository.getStoredGameByPath(oldPath);
+          if (game == null || (preserveNaming && game.id != gameId))
+            throw StateError('原游戏记录已变化，请刷新后重试');
+          final data = jsonDecode(updated) as Map<String, dynamic>;
+          data.addAll(game.namingFields);
+          updated = jsonEncode(data);
+        }
         if (updated != content) {
           await staged.writeAsString(updated, flush: true);
           metadataChanged = true;
@@ -143,7 +192,14 @@ class GameMoveService {
         await staged.rename(metadata.path);
       }
 
-      if (gameId == null) {
+      if (backupOwner != null) {
+        await _gameRepository.renameBackupRecords(
+            owner: backupOwner,
+            backupId: gameId,
+            oldPath: oldPath,
+            newPath: newPath,
+            beforeCommit: replaceMetadata);
+      } else if (gameId == null) {
         await replaceMetadata();
       } else {
         await _gameRepository.moveGameRecords(

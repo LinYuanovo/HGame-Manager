@@ -27,6 +27,7 @@ class AppSettings {
   static const String sidebarConfigKey = 'sidebar_config';
   static const String autoMoveToSortedKey = 'auto_move_to_sorted';
   static const String scrapeModeConfigsKey = 'scrape_mode_configs';
+  static const String scrapeReviewEnabledKey = 'scrape_review_enabled';
   static const String renameRulesKey = 'rename_rules';
   static const String startupMigratedGameIdsKey =
       'startup_migrated_game_ids_v1';

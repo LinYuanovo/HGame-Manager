@@ -1,0 +1,451 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hgame_manager/core/database/database_helper.dart';
+import 'package:hgame_manager/core/models/models.dart';
+import 'package:hgame_manager/core/models/scrape_review_item.dart';
+import 'package:hgame_manager/core/providers/providers.dart';
+import 'package:hgame_manager/core/repositories/game_repository.dart';
+import 'package:hgame_manager/core/repositories/tag_repository.dart';
+import 'package:hgame_manager/core/services/game_move_service.dart';
+import 'package:hgame_manager/core/services/folder_rename_service.dart';
+import 'package:hgame_manager/core/services/game_scanner_service.dart';
+import 'package:hgame_manager/core/services/game_tag_edit_service.dart';
+import 'package:hgame_manager/core/services/scrape_review_service.dart';
+import 'package:hgame_manager/core/utils/app_settings.dart';
+import 'package:hgame_manager/core/utils/game_data_paths.dart';
+import 'package:hgame_manager/scraper/parse_utils.dart';
+import 'package:path/path.dart' as path;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  late Directory temporary;
+  late Database database;
+  late GameRepository repository;
+  late AppSettings settings;
+  late ScrapeReviewService review;
+  const configs = ScrapeModeConfigs(configs: {});
+
+  setUpAll(sqfliteFfiInit);
+  setUp(() async {
+    temporary = await Directory.systemTemp.createTemp('hgm_naming_');
+    database = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    await database.execute('PRAGMA foreign_keys = ON');
+    await DatabaseHelper.createForTesting(database);
+    repository = GameRepository(database: database);
+    review = ScrapeReviewService(
+        repository: repository,
+        tagRepository: TagRepository(database: database));
+    settings = await AppSettings.loadFromFileForTest(
+        path.join(temporary.path, 'settings.json'));
+  });
+  tearDown(() async {
+    await settings.flush();
+    AppSettings.invalidateCache();
+    await database.close();
+    final resolved = path.normalize(temporary.absolute.path);
+    if (!path.isWithin(
+            path.normalize(Directory.systemTemp.absolute.path), resolved) ||
+        !path.basename(resolved).startsWith('hgm_naming_'))
+      throw StateError('测试目录越界');
+    await temporary.delete(recursive: true);
+  });
+
+  Future<Game> createGame([String name = 'original']) async {
+    final folder = path.join(temporary.path, name);
+    await GameDataPaths.ensureDataDir(folder);
+    final image = path.join(
+        (await GameDataPaths.ensureImagesDir(folder)).path, 'cover.png');
+    await File(image).writeAsBytes([1, 2, 3]);
+    await File(path.join(folder, 'game.exe')).writeAsString('测试程序');
+    final intro = '[图片:$image]';
+    await GameDataPaths.metadataFile(folder).writeAsString(jsonEncode({
+      'title': '原名称',
+      'intro': intro,
+      'tags': <String>[],
+      'intro_html': '<img src="$image">',
+    }));
+    final game = Game(
+        path: folder,
+        title: '原名称',
+        intro: intro,
+        gameLauncher: path.join(folder, 'game.exe'),
+        launcherLocked: true,
+        savePath: path.join(folder, 'saves'),
+        guide: intro,
+        isFavorite: true,
+        rating: 4.5,
+        playCount: 3,
+        playDuration: 120);
+    final id = await repository.insertGame(game);
+    await database.update(
+        'games', {'added_time': DateTime(2000).toIso8601String()},
+        where: 'id = ?', whereArgs: [id]);
+    await repository
+        .setGameImages(id, [GameImage(gameId: id, imagePath: image)]);
+    return (await repository.getGameById(id))!;
+  }
+
+  for (final mode in ScrapeMode.values) {
+    test('${mode.label}手动名称跨重刮和扫描保留，可恢复抓取名称', () async {
+      var game = await createGame();
+      final item = ScrapeReviewItem(
+          game: game,
+          mode: mode,
+          candidate: GameInfo(
+              title: '论坛名称 v2.0',
+              version: '2.0',
+              sourceUrl: 'https://example.test/game'))
+        ..editTitle('自己的名称 v1.0')
+        ..decision = ScrapeReviewDecision.keep;
+      await review.apply(item, configs);
+      game = (await repository.getGameById(game.id!))!;
+      expect(game.title, '自己的名称 v1.0');
+      expect(game.customTitle, game.title);
+      expect(game.scrapedTitle, '论坛名称');
+      final next = ScrapeReviewItem(
+          game: game,
+          mode: mode,
+          candidate: GameInfo(
+              title: '更新后的论坛名称', sourceUrl: 'https://example.test/game'))
+        ..decision = ScrapeReviewDecision.keep;
+      await review.apply(next, configs);
+      await GameScannerService(gameRepository: repository)
+          .scanGameLibrary(temporary.path);
+      game = (await repository.getGameById(game.id!))!;
+      expect(game.title, '自己的名称 v1.0');
+      expect(game.isFavorite, isTrue);
+      expect(game.playDuration, 120);
+      final restore = ScrapeReviewItem(
+          game: game,
+          mode: mode,
+          candidate: GameInfo(
+              title: '恢复后的抓取名称', sourceUrl: 'https://example.test/game'))
+        ..restoreTitle()
+        ..decision = ScrapeReviewDecision.keep;
+      await review.apply(restore, configs);
+      final saved = (await repository.getGameById(game.id!))!;
+      expect(saved.title, '恢复后的抓取名称');
+      expect(saved.customTitle, isNull);
+      final metadata = jsonDecode(
+          await GameDataPaths.metadataFile(game.path).readAsString());
+      expect(metadata['title'], saved.title);
+      expect(metadata['custom_title'], isNull);
+    });
+  }
+
+  test('同步改名在一次提交中维护名称、图片、启动器、存档和正文引用', () async {
+    final game = await createGame();
+    final newPath = path.join(temporary.path, 'renamed');
+    final updated = await GameTagEditService(repository: repository).saveTags(
+        game.copyWith(
+            title: '手动名', customTitle: '手动名', scrapedTitle: game.title),
+        [],
+        destinationPath: newPath);
+    expect(await Directory(game.path).exists(), isFalse);
+    expect(await File(path.join(newPath, 'game.exe')).exists(), isTrue);
+    expect(updated.id, game.id);
+    expect(updated.path, newPath);
+    expect(updated.title, '手动名');
+    expect(updated.gameLauncher, path.join(newPath, 'game.exe'));
+    expect(updated.savePath, path.join(newPath, 'saves'));
+    expect(updated.images.single.imagePath, startsWith(newPath));
+    expect(updated.intro, contains(newPath));
+    expect(updated.guide, contains(newPath));
+    expect(updated.rating, 4.5);
+    expect(updated.playDuration, 120);
+    final metadata = await GameDataPaths.metadataFile(newPath).readAsString();
+    expect(jsonDecode(metadata)['intro_html'], contains(newPath));
+    expect(jsonDecode(metadata)['custom_title'], '手动名');
+  });
+
+  test('同步改名和重新定位只重写本目录引用，不改同名前缀的相邻目录', () async {
+    final game = await createGame();
+    final local = game.images.single.imagePath;
+    final sibling = path.join('${game.path}-extra', 'external.png');
+    final content = '[图片:$local]\n[图片:$sibling]';
+    final renamed = path.join(temporary.path, 'renamed');
+    final edited = await GameTagEditService(repository: repository).saveTags(
+        game.copyWith(intro: content, guide: content), [],
+        metadataChanges: {'intro': content, 'guide': content},
+        destinationPath: renamed);
+    expect(
+        edited.intro, '[图片:${edited.images.single.imagePath}]\n[图片:$sibling]');
+    expect(
+        jsonDecode(
+            await GameDataPaths.metadataFile(renamed).readAsString())['guide'],
+        edited.intro);
+    await Directory(renamed).rename(game.path);
+    await GameMoveService(gameRepository: repository)
+        .relocateGame(gameId: game.id!, oldPath: renamed, newPath: game.path);
+    expect((await repository.getStoredGameByPath(game.path))!.guide, content);
+  });
+
+  test('通关列表保留手动名称中的版本号和自动名，两个版本不会被当成同一条', () async {
+    final clearedPath = path.join(temporary.path, 'cleared-games');
+    await settings.setString(
+        'cleared_paths', jsonEncode({temporary.path: clearedPath}));
+    for (final version in ['1', '2']) {
+      final game =
+          await createGame(path.join('cleared-games', 'edition$version'));
+      final name = '典藏 v$version';
+      await GameTagEditService(repository: repository).saveTags(
+          game.copyWith(title: name, customTitle: name, scrapedTitle: '自动名'),
+          []);
+      await repository.updateClearedStatus(game.id!, true);
+      if (version == '2')
+        await database.update('games', {'play_count': 99},
+            where: 'id = ?', whereArgs: [game.id]);
+    }
+    final container = ProviderContainer(overrides: [
+      sharedPreferencesProvider.overrideWithValue(settings),
+      gameRepositoryProvider.overrideWithValue(repository),
+    ]);
+    addTearDown(container.dispose);
+    final cleared = await container.read(clearedGamesProvider.future);
+    expect(
+        cleared.map((game) => game.title), unorderedEquals(['典藏 v1', '典藏 v2']));
+    expect(
+        cleared.every((game) =>
+            game.title == game.customTitle && game.scrapedTitle == '自动名'),
+        isTrue);
+  });
+
+  test('Windows 文件夹仅变更大小写时保留内容和原记录', () async {
+    final game = await createGame('MixedCase');
+    final target = path.join(temporary.path, 'MIXEDCASE');
+    final updated = await GameTagEditService(repository: repository).saveTags(
+        game.copyWith(title: 'MIXEDCASE', customTitle: 'MIXEDCASE'), [],
+        destinationPath: target);
+    final entries = await temporary
+        .list()
+        .map((entry) => path.basename(entry.path))
+        .toList();
+    expect(entries, contains('MIXEDCASE'));
+    expect(updated.id, game.id);
+    expect(updated.path, target);
+    expect(await File(path.join(target, 'game.exe')).readAsString(), '测试程序');
+  }, skip: !Platform.isWindows);
+
+  test('重新添加已有元数据的目录时保留手动名称', () async {
+    final game = await createGame();
+    await GameTagEditService(repository: repository).saveTags(
+        game.copyWith(
+            title: '保留的手动名', customTitle: '保留的手动名', scrapedTitle: game.title),
+        []);
+    await database.delete('games', where: 'id = ?', whereArgs: [game.id]);
+    final item = ScrapeReviewItem(
+        game: Game(path: game.path),
+        mode: ScrapeMode.singleAdd,
+        candidate:
+            GameInfo(title: '重新抓取标题', sourceUrl: 'https://example.test/game'))
+      ..decision = ScrapeReviewDecision.keep;
+    await review.apply(item, configs);
+    expect(item.game.title, '保留的手动名');
+    expect(item.game.scrapedTitle, '重新抓取标题');
+  });
+
+  test('关联备份改名不会把本体记录指向备份，并同步备份资料', () async {
+    final game = await createGame();
+    final backup = await createGame('backup');
+    final previous =
+        game.copyWith(isCleared: true, clearedBackupPath: backup.path);
+    await repository.updateClearedStatus(game.id!, true,
+        clearedBackupPath: backup.path);
+    final updated = await GameTagEditService(repository: repository).saveTags(
+        previous.copyWith(
+            title: '新名称', customTitle: '新名称', scrapedTitle: game.title),
+        []);
+    await FolderRenameService(gameRepository: repository)
+        .syncRelatedBackupName(previous, updated);
+    final main = (await repository.getGameById(game.id!))!;
+    final movedBackup = (await repository.getGameById(backup.id!))!;
+    expect(main.path, game.path);
+    expect(main.clearedBackupPath, movedBackup.path);
+    expect(path.basename(movedBackup.path), '新名称');
+    expect(movedBackup.customTitle, '新名称');
+    expect(
+        jsonDecode(await GameDataPaths.metadataFile(movedBackup.path)
+            .readAsString())['title'],
+        '新名称');
+  });
+
+  for (final registered in [false, true]) {
+    test('备份改名提交失败时还原目录、元数据和本体关联，备份入库：$registered', () async {
+      final game = await createGame();
+      final backup = await createGame('separate-backup');
+      if (!registered) await repository.deleteGame(backup.id!);
+      await repository.updateClearedStatus(game.id!, true,
+          clearedBackupPath: backup.path);
+      final previous = (await repository.getGameById(game.id!))!;
+      final saved = await GameTagEditService(repository: repository)
+          .saveTags(previous.copyWith(title: '新备份名', customTitle: '新备份名'), []);
+      final original =
+          await GameDataPaths.metadataFile(backup.path).readAsString();
+      await database.execute(
+          'CREATE TABLE backup_commit_failure (id INTEGER REFERENCES games(id) DEFERRABLE INITIALLY DEFERRED)');
+      await database.execute(
+          '''CREATE TRIGGER fail_backup_commit AFTER UPDATE OF cleared_backup_path ON games WHEN NEW.id = ${game.id}
+        BEGIN INSERT INTO backup_commit_failure VALUES(99999); END''');
+      await expectLater(
+          FolderRenameService(gameRepository: repository)
+              .syncRelatedBackupName(previous, saved),
+          throwsException);
+      expect(
+          await Directory(path.join(temporary.path, '新备份名')).exists(), isFalse);
+      expect(await GameDataPaths.metadataFile(backup.path).readAsString(),
+          original);
+      final main = (await repository.getStoredGameByPath(game.path))!;
+      expect(main.clearedBackupPath, backup.path);
+      expect(main.customTitle, '新备份名');
+      expect((await repository.getStoredGameByPath(backup.path))?.title,
+          registered ? backup.title : null);
+    });
+  }
+
+  test('文件夹失效期间修改名称，重新定位后扫描仍保留名称', () async {
+    final game = await createGame();
+    final destination = path.join(temporary.path, 'external-renamed');
+    await Directory(game.path).rename(destination);
+    await GameTagEditService(repository: repository).saveTags(
+        game.copyWith(
+            title: '失效期间改名', customTitle: '失效期间改名', scrapedTitle: game.title),
+        []);
+    await GameMoveService(gameRepository: repository).relocateGame(
+        gameId: game.id!, oldPath: game.path, newPath: destination);
+    await GameScannerService(gameRepository: repository)
+        .scanGameLibrary(temporary.path);
+    expect((await repository.getGameById(game.id!))!.title, '失效期间改名');
+    expect(
+        jsonDecode(await GameDataPaths.metadataFile(destination)
+            .readAsString())['custom_title'],
+        '失效期间改名');
+  });
+
+  test('同步改名遇到目录冲突时不保存名称，也不覆盖目标文件', () async {
+    final game = await createGame();
+    final destination = Directory(path.join(temporary.path, 'occupied'));
+    await destination.create();
+    final marker = File(path.join(destination.path, 'keep.txt'));
+    await marker.writeAsString('保留');
+    await expectLater(
+        GameTagEditService(repository: repository).saveTags(
+            game.copyWith(title: '新名称', customTitle: '新名称'), [],
+            destinationPath: destination.path),
+        throwsException);
+    expect((await repository.getGameById(game.id!))!.title, game.title);
+    expect(await Directory(game.path).exists(), isTrue);
+    expect(await marker.readAsString(), '保留');
+  });
+
+  test('数据库提交失败后恢复目录、元数据和全部旧路径', () async {
+    final game = await createGame();
+    final original = await GameDataPaths.metadataFile(game.path).readAsString();
+    await database.execute(
+        'CREATE TABLE deferred_name_failure (game_id INTEGER REFERENCES games(id) DEFERRABLE INITIALLY DEFERRED)');
+    await database.execute(
+        '''CREATE TRIGGER fail_name_commit AFTER UPDATE OF title ON games
+      BEGIN INSERT INTO deferred_name_failure(game_id) VALUES(99999); END''');
+    final destination = path.join(temporary.path, 'rollback');
+    await expectLater(
+        GameTagEditService(repository: repository).saveTags(
+            game.copyWith(title: '新名称', customTitle: '新名称'), [],
+            destinationPath: destination),
+        throwsException);
+    expect(await Directory(game.path).exists(), isTrue);
+    expect(await Directory(destination).exists(), isFalse);
+    expect(
+        await GameDataPaths.metadataFile(game.path).readAsString(), original);
+    final restored = (await repository.getGameById(game.id!))!;
+    expect(restored.path, game.path);
+    expect(restored.title, game.title);
+    expect(restored.gameLauncher, game.gameLauncher);
+    expect(await database.query('deferred_name_failure'), isEmpty);
+  });
+
+  test('外部改名后重新定位保留原 ID 和个人数据，并修复引用', () async {
+    final game = await createGame();
+    final destination = path.join(temporary.path, 'external');
+    await Directory(game.path).rename(destination);
+    await GameMoveService(gameRepository: repository).relocateGame(
+        gameId: game.id!, oldPath: game.path, newPath: destination);
+    final updated = (await repository.getGameById(game.id!))!;
+    expect(updated.path, destination);
+    expect(updated.pathMissing, isFalse);
+    expect(updated.gameLauncher, path.join(destination, 'game.exe'));
+    expect(updated.images.single.imagePath, startsWith(destination));
+    expect(updated.rating, game.rating);
+    expect(updated.playDuration, game.playDuration);
+    expect((await repository.getAllGames()).length, 1);
+  });
+
+  test('扫描路径失效的游戏时保留记录供重新定位', () async {
+    final game = await createGame();
+    final outside =
+        await Directory.systemTemp.createTemp('hgm_naming_external_');
+    try {
+      final destination = path.join(outside.path, 'external');
+      await Directory(game.path).rename(destination);
+      await GameScannerService(gameRepository: repository)
+          .scanGameLibrary(temporary.path);
+      final missing = (await repository.getGameById(game.id!))!;
+      expect(missing.pathMissing, isTrue);
+      expect(missing.playDuration, game.playDuration);
+      await GameMoveService(gameRepository: repository).relocateGame(
+          gameId: game.id!, oldPath: game.path, newPath: destination);
+      expect((await repository.getGameById(game.id!))!.pathMissing, isFalse);
+    } finally {
+      if (!path.isWithin(
+              Directory.systemTemp.absolute.path, outside.absolute.path) ||
+          !path.basename(outside.path).startsWith('hgm_naming_external_'))
+        throw StateError('测试目录越界');
+      await outside.delete(recursive: true);
+    }
+  });
+
+  test('重新定位拒绝属于其他游戏的目录', () async {
+    final game = await createGame();
+    final other = await createGame('other');
+    await expectLater(
+        GameMoveService(gameRepository: repository).relocateGame(
+            gameId: game.id!, oldPath: game.path, newPath: other.path),
+        throwsException);
+    expect((await repository.getGameById(game.id!))!.path, game.path);
+    expect((await repository.getGameById(other.id!))!.path, other.path);
+  });
+
+  test('关闭确认时自动保存成功项，保留失败原因并跳过明确放弃项', () async {
+    final game = await createGame();
+    final valid = ScrapeReviewItem(
+        game: game,
+        candidate:
+            GameInfo(title: '自动保存', sourceUrl: 'https://example.test/game'));
+    final failed = ScrapeReviewItem(
+        game: Game(path: path.join(temporary.path, 'missing')),
+        candidate:
+            GameInfo(title: '缺失目录', sourceUrl: 'https://example.test/missing'));
+    final discarded = ScrapeReviewItem(
+        game: await createGame('discarded'),
+        candidate:
+            GameInfo(title: '不应用', sourceUrl: 'https://example.test/discarded'))
+      ..decision = ScrapeReviewDecision.discard;
+    final deferred = ScrapeReviewItem(
+        game: await createGame('deferred'),
+        candidate:
+            GameInfo(title: '原候选', sourceUrl: 'https://example.test/draft'))
+      ..wasPresented = true
+      ..editTitle('稍后决定的名称')
+      ..decision = ScrapeReviewDecision.keep;
+    await review.applyPending([failed, valid, discarded, deferred], configs);
+    expect(deferred.applied, isFalse);
+    expect((await repository.getGameById(deferred.game.id!))!.title, '原名称');
+    expect(valid.applied, isTrue);
+    expect(failed.applyError, isNotEmpty);
+    expect(discarded.applied, isFalse);
+    expect((await repository.getGameById(discarded.game.id!))!.title, '原名称');
+  });
+}

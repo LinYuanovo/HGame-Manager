@@ -34,6 +34,30 @@ http.Response _llmResponse(List<String> texts) => http.Response(
     );
 
 void main() {
+  test('自动翻译只处理抓取名称，手动名称保持原样并保留恢复来源', () async {
+    final service = MetadataTranslationService(
+        clientFactory: () async => MockClient((request) async {
+              expect(request.body, isNot(contains('自己的名称 v1.0')));
+              expect(request.body, contains('Source Title'));
+              return _llmResponse(['翻译后的名称']);
+            }));
+    final result = await service.translate({
+      'title': '自己的名称 v1.0',
+      'custom_title': '自己的名称 v1.0',
+      'scraped_title': 'Source Title',
+    }, _llm);
+    expect(result['title'], '自己的名称 v1.0');
+    expect(result['scraped_title'], '翻译后的名称');
+    final original = MetadataTranslationService.originalFrom(result)!;
+    expect(original['title'], 'Source Title');
+    expect(original.containsKey('custom_title'), isFalse);
+    final game =
+        ScrapeApplyService.gameWithMetadata(Game(path: 'example'), result);
+    expect(game.title, '自己的名称 v1.0');
+    expect(game.customTitle, '自己的名称 v1.0');
+    expect(game.scrapedTitle, '翻译后的名称');
+  });
+
   test('连接测试仅测试当前服务并使用自定义 Prompt，正式翻译超时不变', () async {
     final hosts = <String>[];
     final service = MetadataTranslationService(

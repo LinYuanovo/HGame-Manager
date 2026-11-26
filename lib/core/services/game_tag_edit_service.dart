@@ -5,8 +5,11 @@ import '../models/models.dart';
 import '../repositories/game_repository.dart';
 import '../utils/game_data_paths.dart';
 import '../utils/game_path_utils.dart';
+import '../utils/path_reference_rewriter.dart';
 import 'app_logger.dart';
 import 'cleared_metadata_backup_service.dart';
+import 'folder_move_progress.dart';
+import 'folder_transfer_service.dart';
 
 /// 保存游戏标签，同时保持目录元数据与数据库一致。
 class GameTagEditService {
@@ -20,7 +23,10 @@ class GameTagEditService {
             clearedMetadataBackupService ?? ClearedMetadataBackupService();
 
   Future<Game> saveTags(Game game, List<Tag> tags,
-      {Map<String, dynamic> metadataChanges = const {}}) async {
+      {Map<String, dynamic> metadataChanges = const {},
+      String? destinationPath,
+      void Function(FolderMoveProgress)? onProgress,
+      bool Function()? shouldCancel}) async {
     if (game.id == null) throw StateError('编辑标签需要已入库的游戏');
     final storedPath = await repository.getStoredGamePath(game.id!);
     if (storedPath == null) throw StateError('游戏记录已不存在');
@@ -47,14 +53,57 @@ class GameTagEditService {
       }
     }
     final updated = game.copyWith(tags: normalized);
-    if (!await Directory(game.path).exists()) {
-      return _saveMissingDirectoryGame(updated, metadataChanges);
+    if (destinationPath != null && destinationPath != game.path) {
+      final occupied = await repository.getStoredGameByPath(destinationPath);
+      if (occupied != null && occupied.id != game.id) {
+        throw const FolderMoveException('目标路径已被其他游戏占用');
+      }
+      String? relocatedText(String? value) =>
+          PathReferenceRewriter.relocateReferences(
+              value, game.path, destinationPath);
+      final relocated = updated.copyWith(
+        path: destinationPath,
+        intro: relocatedText(updated.intro),
+        features: relocatedText(updated.features),
+        changelog: relocatedText(updated.changelog),
+        guide: relocatedText(updated.guide),
+        gameLauncher: PathReferenceRewriter.relocateLocalPath(
+            updated.gameLauncher, game.path, destinationPath),
+      );
+      final relocatedChanges =
+          jsonDecode(relocatedText(jsonEncode(metadataChanges))!)
+              as Map<String, dynamic>;
+      await FolderTransferService().moveDirectory(
+        source: Directory(game.path),
+        target: Directory(destinationPath),
+        onProgress: onProgress,
+        shouldCancel: shouldCancel,
+        commit: () async {
+          await _saveDirectoryGame(relocated, relocatedChanges,
+              oldPath: game.path);
+        },
+      );
+      return (await repository.getGameById(game.id!))!;
     }
+    if (!await Directory(game.path).exists()) {
+      return _saveMissingDirectoryGame(
+          updated, {...metadataChanges, ...updated.namingFields});
+    }
+    await _saveDirectoryGame(updated, metadataChanges);
+    return await repository.getGameById(game.id!) ?? updated;
+  }
+
+  Future<Game> _saveDirectoryGame(
+      Game game, Map<String, dynamic> metadataChanges,
+      {String? oldPath}) async {
     final metadataFile = await GameDataPaths.existingMetadataFile(game.path);
     final existed = await metadataFile.exists();
     final original = existed ? await metadataFile.readAsString() : null;
     final metadata = original != null
-        ? jsonDecode(original) as Map<String, dynamic>
+        ? jsonDecode(oldPath == null
+            ? original
+            : PathReferenceRewriter.relocateReferences(
+                original, oldPath, game.path)!) as Map<String, dynamic>
         : <String, dynamic>{
             if (game.title != null) 'title': game.title,
             if (game.version != null) 'version': game.version,
@@ -68,11 +117,12 @@ class GameTagEditService {
             if (game.makerUrl != null) 'maker_url': game.makerUrl,
           };
     metadata.addAll(metadataChanges);
-    metadata['tags'] = normalized
+    metadata.addAll(game.namingFields);
+    metadata['tags'] = game.tags
         .where((tag) => tag.type == Tag.typeCustom)
         .map((tag) => tag.name)
         .toList();
-    final series = normalized.where((tag) => tag.type == Tag.typeSeries);
+    final series = game.tags.where((tag) => tag.type == Tag.typeSeries);
     if (series.length == 1) {
       metadata['series'] = series.single.name;
     } else if (series.isEmpty) {
@@ -85,7 +135,8 @@ class GameTagEditService {
     var keepRecovery = false;
     try {
       await temporary.writeAsString(jsonEncode(metadata), flush: true);
-      await repository.updateGameWithTags(updated, beforeCommit: () async {
+      await repository.updateGameWithTags(game, oldPath: oldPath,
+          beforeCommit: () async {
         await temporary.rename(metadataFile.path);
         replaced = true;
       });
@@ -103,11 +154,15 @@ class GameTagEditService {
       AppLogger.instance.error('GameTags', '保存游戏标签失败', error, stackTrace);
       rethrow;
     } finally {
-      if (!keepRecovery && await temporary.exists()) {
-        await temporary.delete();
+      try {
+        if (!keepRecovery && await temporary.exists()) {
+          await temporary.delete();
+        }
+      } catch (error) {
+        AppLogger.instance.warning('GameTags', '元数据临时文件清理失败：$error');
       }
     }
-    return await repository.getGameById(game.id!) ?? updated;
+    return game;
   }
 
   /// 本体已删除时仍可编辑通关资料，标签变更需恢复游戏目录后同步。

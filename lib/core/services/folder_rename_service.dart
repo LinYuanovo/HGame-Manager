@@ -8,6 +8,9 @@ import '../repositories/game_repository.dart';
 import '../utils/app_settings.dart';
 import 'dlsite_service.dart';
 import 'game_move_service.dart';
+import 'folder_transfer_service.dart';
+import '../utils/game_data_paths.dart';
+import '../utils/game_path_utils.dart';
 
 class FolderRenameService {
   final GameRepository _gameRepository;
@@ -145,6 +148,41 @@ class FolderRenameService {
     );
   }
 
+  static void validateFolderName(String name) {
+    if (name.isEmpty ||
+        name.length > 255 ||
+        RegExp(r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)',
+                caseSensitive: false)
+            .hasMatch(name)) {
+      throw const FormatException('命名规则生成了无效的 Windows 文件夹名称，请调整游戏名称或命名规则');
+    }
+  }
+
+  /// 本体名称保存后同步已关联的独立备份，避免将本体记录改指向备份目录。
+  Future<void> syncRelatedBackupName(Game previous, Game updated) async {
+    if (previous.title == updated.title) return;
+    final oldPath = await _gameRepository.findBackupPathForGame(previous);
+    if (oldPath == null ||
+        GamePathUtils.comparisonKey(oldPath) ==
+            GamePathUtils.comparisonKey(previous.path) ||
+        GamePathUtils.comparisonKey(oldPath) ==
+            GamePathUtils.comparisonKey(updated.path)) return;
+    final name = await buildNewFolderName(updated);
+    if (name == null) return;
+    validateFolderName(name);
+    final newPath = path.join(path.dirname(oldPath), name);
+    final oldMetadata = await GameDataPaths.existingMetadataFile(oldPath);
+    // 查找备份也用于只读封面兜底；修改目录时要求明确引用或标题精确匹配。
+    if (previous.clearedBackupPath != oldPath) {
+      if (!await oldMetadata.exists()) return;
+      final data =
+          jsonDecode(await oldMetadata.readAsString()) as Map<String, dynamic>;
+      if (data['title'] != previous.title) return;
+    }
+    await GameMoveService(gameRepository: _gameRepository)
+        .renameRelatedBackup(updated, oldPath, newPath);
+  }
+
   /// 重命名单个游戏文件夹
   Future<String?> renameGameFolder(Game game) async {
     final newName = await buildNewFolderName(game);
@@ -155,18 +193,13 @@ class FolderRenameService {
     }
 
     final oldPath = game.path;
+    validateFolderName(newName);
     final parentDir = path.dirname(oldPath);
     final newPath = path.join(parentDir, newName);
 
     if (oldPath == newPath) {
       AppLogger.instance.info(
           'FolderRename', '[FolderRename] Already correctly named: $oldPath');
-      return null;
-    }
-
-    if (await Directory(newPath).exists()) {
-      AppLogger.instance.info(
-          'FolderRename', '[FolderRename] Target already exists: $newPath');
       return null;
     }
 
@@ -204,7 +237,9 @@ class FolderRenameService {
       final newPath = path.join(parentDir, newName);
 
       if (oldPath == newPath) continue;
-      if (await Directory(newPath).exists()) continue;
+      if (await Directory(newPath).exists() &&
+          !await FolderTransferService.isCaseOnlyRename(
+              Directory(oldPath), Directory(newPath))) continue;
 
       count++;
     }

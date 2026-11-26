@@ -158,19 +158,16 @@ class GameDataMigrationService {
   }) async {
     var changed = false;
     final repo = _gameRepository;
-    final replacements = {oldPath: newPath};
+    String? relocated(String? value) =>
+        PathReferenceRewriter.relocateReferences(value, oldPath, newPath);
 
     if (repo != null) {
       final game = await repo.getGameById(gameId);
       if (game != null) {
-        final updatedIntro =
-            PathReferenceRewriter.replace(game.intro, replacements);
-        final updatedFeatures =
-            PathReferenceRewriter.replace(game.features, replacements);
-        final updatedChangelog =
-            PathReferenceRewriter.replace(game.changelog, replacements);
-        final updatedGuide =
-            PathReferenceRewriter.replace(game.guide, replacements);
+        final updatedIntro = relocated(game.intro);
+        final updatedFeatures = relocated(game.features);
+        final updatedChangelog = relocated(game.changelog);
+        final updatedGuide = relocated(game.guide);
         if (updatedIntro != game.intro ||
             updatedFeatures != game.features ||
             updatedChangelog != game.changelog ||
@@ -189,8 +186,7 @@ class GameDataMigrationService {
     final metadataFile = await GameDataPaths.existingMetadataFile(newPath);
     if (await metadataFile.exists()) {
       final content = await metadataFile.readAsString();
-      final updated =
-          PathReferenceRewriter.replaceRequired(content, replacements);
+      final updated = relocated(content)!;
       if (updated != content) {
         await metadataFile.writeAsString(updated, flush: true);
         changed = true;

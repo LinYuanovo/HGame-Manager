@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'dart:ui';
@@ -26,6 +28,7 @@ class LayoutConstants {
   // 表单控件与批量导入布局
   static const double controlHeight = 44;
   static const double formCompactWidth = 640;
+  static const double singleImportDialogHeight = 450;
   static const double gameListToolbarCompactWidth = 1000;
   static const double batchImportDialogWidth = 860;
   static const double batchImportDialogHeight = 600;
@@ -164,6 +167,22 @@ abstract final class AppTypography {
         fontSize: size,
         color: color,
       );
+
+  static TextStyle control(BuildContext context) =>
+      Theme.of(context).textTheme.bodyMedium!.copyWith(
+            fontSize: GlassConstants.fontControl,
+            color: AppTheme.getTextPrimary(context),
+          );
+
+  static TextStyle supporting(BuildContext context) =>
+      Theme.of(context).textTheme.bodyMedium!.copyWith(
+            fontSize: GlassConstants.fontBody,
+            color: AppTheme.getTextSecondary(context),
+            height: bodyHeight,
+          );
+
+  static TextStyle settingHint(BuildContext context) => supporting(context)
+      .copyWith(fontSize: GlassConstants.fontSmall, height: compactHeight);
 }
 
 abstract final class AppButtonStyles {
@@ -205,6 +224,14 @@ abstract final class AppButtonStyles {
 
   static ButtonStyle get compact =>
       ElevatedButton.styleFrom(padding: _compactPadding);
+
+  static ButtonStyle get inputAction => OutlinedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(
+            horizontal: GlassConstants.spacingMedium),
+        shape: const RoundedRectangleBorder(
+            borderRadius:
+                BorderRadius.all(Radius.circular(GlassConstants.radiusMedium))),
+      );
 
   static ButtonStyle muted(BuildContext context) =>
       TextButton.styleFrom(foregroundColor: AppTheme.getTextSecondary(context));
@@ -893,27 +920,38 @@ class AppTheme {
     );
   }
 
-  static void showGlassToast(
+  static VoidCallback showGlassToast(
     BuildContext context, {
     required String message,
     IconData icon = Icons.check_circle,
-    Color iconColor = const Color(0xFF10B981),
+    Color iconColor = successColor,
     Duration duration = const Duration(seconds: 2),
     int? maxLines = 2,
+    String? actionLabel,
+    VoidCallback? onAction,
   }) {
     final overlay = Overlay.of(context);
     late OverlayEntry overlayEntry;
+    Timer? timer;
+    var removed = false;
+    void remove() {
+      if (removed) return;
+      removed = true;
+      timer?.cancel();
+      if (overlay.mounted) overlayEntry.remove();
+    }
 
     overlayEntry = OverlayEntry(
       builder: (context) => Positioned(
-        top: 40,
+        top: LayoutConstants.titleBarHeight,
         left: 0,
         right: 0,
         child: IgnorePointer(
+          ignoring: onAction == null,
           child: AppEntrance(
-              child: Material(
-            color: Colors.transparent,
-            child: Center(
+              child: Center(
+            child: Material(
+              color: Colors.transparent,
               child: ClipRRect(
                 borderRadius:
                     BorderRadius.circular(GlassConstants.radiusMedium),
@@ -956,6 +994,16 @@ class AppTheme {
                               overflow: TextOverflow.ellipsis,
                               maxLines: maxLines),
                         ),
+                        if (onAction != null && actionLabel != null) ...[
+                          const SizedBox(width: GlassConstants.spacingSmall),
+                          TextButton(
+                            onPressed: () {
+                              remove();
+                              onAction();
+                            },
+                            child: Text(actionLabel),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -968,9 +1016,8 @@ class AppTheme {
     );
 
     overlay.insert(overlayEntry);
-    Future.delayed(duration, () {
-      overlayEntry.remove();
-    });
+    timer = Timer(duration, remove);
+    return remove;
   }
 
   /// 根据当前主题获取颜色

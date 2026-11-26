@@ -17,6 +17,8 @@ import 'cleared_metadata_backup_service.dart';
 class _ParsedGameData {
   final String folderPath;
   final String? title;
+  final String? customTitle;
+  final String? scrapedTitle;
   final String? version;
   final String? intro;
   final String? features;
@@ -41,6 +43,8 @@ class _ParsedGameData {
   _ParsedGameData({
     required this.folderPath,
     this.title,
+    this.customTitle,
+    this.scrapedTitle,
     this.version,
     this.intro,
     this.features,
@@ -98,6 +102,7 @@ class GameScannerService {
       return;
     }
     _isScanning = true;
+    _gameRepository.invalidatePathCache();
 
     _log.info('Scan', 'Starting Game Scan, libraryPath=$libraryPath');
 
@@ -420,6 +425,13 @@ class GameScannerService {
       final folderName = path.basename(folderPath);
 
       String? title = metadata?['title'] as String?;
+      final customTitle = metadata?.containsKey('custom_title') == true
+          ? metadata!['custom_title'] as String?
+          : existingGame?.customTitle;
+      final scrapedTitle = metadata?['scraped_title'] as String? ??
+          existingGame?.scrapedTitle ??
+          title;
+      title = customTitle ?? title;
       if (title == null || title.isEmpty) {
         title = folderName;
       }
@@ -444,6 +456,8 @@ class GameScannerService {
       return _ParsedGameData(
         folderPath: folderPath,
         title: title,
+        customTitle: customTitle,
+        scrapedTitle: scrapedTitle,
         version: metadata?['version'] as String?,
         intro: metadata?['intro'] as String?,
         features: metadata?['features'] as String?,
@@ -482,9 +496,8 @@ class GameScannerService {
       final gamesToWrite = parsedGames.where((data) {
         final key = _normalizedPathKey(data.folderPath);
         final existing = existingGameMap[key];
-        if (!seenPaths.add(key) ||
-            (existing == null && currentPaths.containsKey(key))) {
-          _log.info('Scan', '路径已入库，跳过写入: ${data.folderPath}');
+        if (!seenPaths.add(key) || currentPaths[key] != existing?.id) {
+          _log.info('Scan', '路径记录已变化，跳过旧扫描结果: ${data.folderPath}');
           return false;
         }
         return true;
@@ -529,6 +542,8 @@ class GameScannerService {
         final gameMap = <String, dynamic>{
           'path': existing?.path ?? data.folderPath,
           'title': data.title,
+          'custom_title': data.customTitle,
+          'scraped_title': data.scrapedTitle,
           'version': data.version,
           'intro': data.intro,
           'features': data.features,
@@ -691,11 +706,7 @@ class GameScannerService {
         }
 
         if (!await dir.exists()) {
-          await _gameRepository.deleteGame(game.id!);
-          if (kDebugMode) {
-            debugPrint(
-                '[Scan] Removed DB entry for missing folder: $storedPath');
-          }
+          _log.info('Scan', '游戏路径失效，保留记录以便重新定位: id=${game.id}');
         }
       } catch (e, stackTrace) {
         AppLogger.instance.error(

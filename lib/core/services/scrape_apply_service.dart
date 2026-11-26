@@ -101,7 +101,8 @@ class ScrapeApplyService {
         ? stripVersionFromTitle(gameInfo.title!, gameInfo.version)
         : null;
     return game.copyWith(
-      title: displayTitle ?? game.title,
+      title: game.customTitle ?? displayTitle ?? game.title,
+      scrapedTitle: displayTitle ?? game.scrapedTitle ?? game.title,
       version: gameInfo.version ?? game.version,
       intro: gameInfo.isDlsiteUserOnly
           ? game.intro
@@ -506,6 +507,8 @@ class ScrapeApplyService {
     void Function(String message)? onTranslationNotice,
     Future<bool> Function(int imageCount)? confirmImageCleanup,
     bool requirePersistence = false,
+    String? customTitle,
+    bool updateCustomTitle = false,
   }) async {
     // 旧布局迁移（根目录 metadata.json/images -> HGMDatas/）必须保留：
     // 现状由详情页 _downloadImagesWithMapping 内部与刮削中心入口承担，
@@ -531,12 +534,14 @@ class ScrapeApplyService {
       }
 
       Map<String, dynamic>? previousMetadata;
-      if (gameInfo.isDlsiteUserOnly) {
+      if (gameInfo.isDlsiteUserOnly || game.id == null) {
         final metadataFile = GameDataPaths.metadataFile(game.path);
         if (await metadataFile.exists()) {
           previousMetadata = jsonDecode(await metadataFile.readAsString())
               as Map<String, dynamic>;
         }
+      }
+      if (gameInfo.isDlsiteUserOnly) {
         final dlsite = DlsiteService();
         final nextSource = sourceUrl ?? gameInfo.sourceUrl;
         final nextId = DlsiteService.isDlsiteUrl(nextSource)
@@ -562,10 +567,15 @@ class ScrapeApplyService {
           }
         }
       }
-      final baseGame = original ??
+      var baseGame = original ??
           (previousMetadata == null
               ? game
               : gameWithMetadata(game, previousMetadata));
+      if (updateCustomTitle) {
+        final name = customTitle?.trim();
+        if (name != null && name.isEmpty) throw StateError('游戏名称不能为空');
+        baseGame = baseGame.copyWith(customTitle: name);
+      }
       final imageReplacements =
           gameInfo.isDlsiteUserOnly && gameInfo.screenshots.isNotEmpty
               ? await _preserveDescriptionImages(baseGame, previousMetadata)
@@ -602,9 +612,12 @@ class ScrapeApplyService {
       try {
         await GameDataPaths.ensureDataDir(current.path);
         await GameDataPaths.metadataFile(current.path).writeAsString(
-            jsonEncode(markScraped(buildMetadataJson(gameInfo,
-                intro: gameInfo.isDlsiteUserOnly ? merged.intro : null,
-                previousMetadata: previousMetadata))),
+            jsonEncode(markScraped({
+              ...buildMetadataJson(gameInfo,
+                  intro: gameInfo.isDlsiteUserOnly ? merged.intro : null,
+                  previousMetadata: previousMetadata),
+              ...merged.namingFields,
+            })),
             flush: true);
         metadataSaved = true;
       } catch (e, stackTrace) {
@@ -639,7 +652,7 @@ class ScrapeApplyService {
 
       current = await repo.getGameById(gameId) ?? current;
       // 批量添加确认后仍保留 Steam 简介中视频的本地化行为。
-      if (mode == ScrapeMode.batchAdd &&
+      if ((mode == ScrapeMode.batchAdd || mode == ScrapeMode.singleAdd) &&
           Uri.tryParse(effectiveSourceUrl)?.host == 'store.steampowered.com' &&
           current.intro?.contains('[视频:') == true) {
         var intro = current.intro!;
@@ -723,10 +736,19 @@ class ScrapeApplyService {
   }
 
   static Game gameWithMetadata(Game game, Map<String, dynamic> metadata) {
+    final customTitle = metadata.containsKey('custom_title')
+        ? metadata['custom_title'] as String?
+        : game.customTitle;
+    final automaticTitle = metadata['scraped_title'] as String? ??
+        metadata['title'] as String? ??
+        game.scrapedTitle;
+    final scrapedTitle = automaticTitle == null
+        ? null
+        : stripVersionFromTitle(automaticTitle, game.version);
     return game.copyWith(
-      title: metadata['title'] is String
-          ? stripVersionFromTitle(metadata['title'] as String, game.version)
-          : game.title,
+      title: customTitle ?? scrapedTitle ?? game.title,
+      customTitle: customTitle,
+      scrapedTitle: scrapedTitle,
       intro: metadata['intro'] as String? ?? game.intro,
       features: metadata['features'] as String? ?? game.features,
       changelog: metadata['changelog'] as String? ?? game.changelog,
@@ -827,6 +849,9 @@ class ScrapeApplyService {
     return {
       ...metadata,
       ...translated,
+      if (metadata.containsKey('scraped_title'))
+        'scraped_title': translated['scraped_title'] ?? translated['title'],
+      if (metadata['custom_title'] != null) 'title': metadata['custom_title'],
       MetadataTranslationService.metadataKey: {
         ...Map<String, dynamic>.from(
             translated[MetadataTranslationService.metadataKey] as Map),

@@ -23,6 +23,9 @@ class Game {
   final int? id;
   final String path;
   final String? title;
+  final String? customTitle;
+  final String? scrapedTitle;
+  final bool pathMissing;
   final String? version;
   final String? intro;
   final String? features;
@@ -56,6 +59,9 @@ class Game {
     this.id,
     required this.path,
     this.title,
+    this.customTitle,
+    this.scrapedTitle,
+    this.pathMissing = false,
     this.version,
     this.intro,
     this.features,
@@ -91,6 +97,8 @@ class Game {
       id: map['id'] as int?,
       path: map['path'] as String? ?? '',
       title: map['title'] as String?,
+      customTitle: map['custom_title'] as String?,
+      scrapedTitle: map['scraped_title'] as String?,
       version: map['version'] as String?,
       intro: map['intro'] as String?,
       features: map['features'] as String?,
@@ -126,11 +134,17 @@ class Game {
     );
   }
 
+  Map<String, String?> get namingFields => {
+        'title': title,
+        'custom_title': customTitle,
+        'scraped_title': scrapedTitle,
+      };
+
   Map<String, dynamic> toMap() {
     return {
       if (id != null) 'id': id,
       'path': path,
-      'title': title,
+      ...namingFields,
       'version': version,
       'intro': intro,
       'features': features,
@@ -164,6 +178,9 @@ class Game {
     int? id,
     String? path,
     Object? title = _undefined,
+    Object? customTitle = _undefined,
+    Object? scrapedTitle = _undefined,
+    bool? pathMissing,
     Object? version = _undefined,
     Object? intro = _undefined,
     Object? features = _undefined,
@@ -197,6 +214,13 @@ class Game {
       id: id ?? this.id,
       path: path ?? this.path,
       title: identical(title, _undefined) ? this.title : title as String?,
+      customTitle: identical(customTitle, _undefined)
+          ? this.customTitle
+          : customTitle as String?,
+      scrapedTitle: identical(scrapedTitle, _undefined)
+          ? this.scrapedTitle
+          : scrapedTitle as String?,
+      pathMissing: pathMissing ?? this.pathMissing,
       version:
           identical(version, _undefined) ? this.version : version as String?,
       intro: identical(intro, _undefined) ? this.intro : intro as String?,

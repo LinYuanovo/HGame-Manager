@@ -9,18 +9,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as path;
 import '../../../core/models/models.dart';
 import '../../../core/providers/providers.dart';
+import '../../../core/providers/scrape_review_provider.dart';
+import '../scraper/scrape_review_dialog.dart';
 import '../../../core/utils/app_settings.dart';
 import '../../../core/utils/game_data_paths.dart';
 import '../../../core/services/scrape_apply_service.dart';
 import '../../../core/repositories/game_repository.dart';
-import '../../../core/repositories/tag_repository.dart';
 import '../../../core/services/dlsite_service.dart';
 import '../../../core/services/game_data_migration_service.dart';
 import '../../../core/services/steam_service.dart';
 import '../../../scraper/parse_utils.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/game_list_widget.dart';
-import '../../widgets/scraped_image_cleanup_dialog.dart';
 import '../categories/tag_games_page.dart';
 import 'batch_import_dialog.dart';
 
@@ -339,28 +339,6 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
     }
   }
 
-  Future<void> _postImportProcess(GameRepository repo, Game game) async {
-    if (game.id == null) return;
-    final configs = await _loadScrapeModeConfigs();
-    _translationNotices.clear();
-    final translated = _source == ImportSource.none
-        ? game
-        : await ScrapeApplyService.translateGameMetadata(
-            game: game,
-            repo: repo,
-            tagRepo: TagRepository(),
-            onNotice: (message) {
-              _translationNotices.add(message);
-              if (mounted) setState(() => _statusText = message);
-            },
-          );
-
-    // 重命名/移动整理逻辑统一走共享层，保持各入口行为一致
-    final organized = await ScrapeApplyService.organizeFolder(
-        translated, ScrapeMode.singleAdd, repo, configs);
-    debugPrint('[SingleImport] 整理完成: ${organized.path}');
-  }
-
   Future<void> _searchGame() async {
     if (_isLoading && !_searching) return;
     final generation = ++_searchGeneration;
@@ -444,12 +422,14 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
     });
 
     try {
-      final repo = GameRepository();
+      final repo = ref.read(gameRepositoryProvider);
       if (await _skipExistingFolder(repo)) return;
       await GameDataMigrationService(gameRepository: repo)
           .migrateGameDirectory(_folderPath!);
 
       String? title;
+      String? customTitle;
+      String? scrapedTitle;
       String? version;
       String? intro;
       String? sourceUrl;
@@ -461,6 +441,8 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
           final content = await metadataFile.readAsString();
           final map = jsonDecode(content) as Map<String, dynamic>;
           title = map['title'] as String?;
+          customTitle = map['custom_title'] as String?;
+          scrapedTitle = map['scraped_title'] as String?;
           version = map['version'] as String?;
           intro = map['intro'] as String?;
           sourceUrl = map['source_url'] as String?;
@@ -482,7 +464,9 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
 
       final game = Game(
         path: _folderPath!,
-        title: title ?? path.basename(_folderPath!),
+        customTitle: customTitle,
+        scrapedTitle: scrapedTitle,
+        title: customTitle ?? title ?? path.basename(_folderPath!),
         version: version,
         intro: intro,
         sourceUrl: sourceUrl,
@@ -492,7 +476,8 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
 
       final savedGame = await repo.getGameByPath(_folderPath!);
       if (savedGame != null) {
-        await _postImportProcess(repo, savedGame);
+        await ScrapeApplyService.organizeFolder(savedGame, ScrapeMode.singleAdd,
+            repo, await _loadScrapeModeConfigs());
       }
 
       if (mounted) {
@@ -587,6 +572,7 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
   }
 
   Future<void> _import() async {
+    final confirmationRequired = ref.read(scrapeReviewEnabledProvider);
     if (_folderPath == null || _selectedResult == null) {
       AppTheme.showGlassToast(
         context,
@@ -605,9 +591,9 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
     try {
       if (await _skipExistingFolder(ref.read(gameRepositoryProvider))) return;
       if (_source == ImportSource.dlsite) {
-        await _importDlsite();
+        await _importDlsite(confirmationRequired);
       } else {
-        await _importSteam();
+        await _importSteam(confirmationRequired);
       }
     } on GameAlreadyExistsException {
       _showExistingFolderNotice();
@@ -621,196 +607,74 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
     }
   }
 
-  Future<void> _importDlsite() async {
-    final repo = ref.read(gameRepositoryProvider);
-    final tagRepo = ref.read(tagRepositoryProvider);
-    final existingGame = await repo.getGameByPath(_folderPath!);
-    if (existingGame != null) throw GameAlreadyExistsException(_folderPath!);
-
+  Future<void> _importDlsite(bool confirmationRequired) async {
+    setState(() => _statusText = '正在获取游戏资料');
+    final info = await _dlsiteService.fetchById(_selectedResult.id);
     if (!mounted) return;
-    setState(() => _statusText = '正在通过ID获取: ${_selectedResult.id}');
-    final gameInfo = await _dlsiteService.fetchById(_selectedResult.id);
-
-    if (!mounted) return;
-    if (gameInfo == null) {
+    if (info == null) {
       setState(() => _statusText = '获取游戏信息失败');
       return;
     }
+    await _reviewImport(info, confirmationRequired);
+  }
 
-    setState(() => _statusText = '正在下载图片...');
-    _translationNotices.clear();
-    final importedGame = await ScrapeApplyService.applyScrapeResult(
-      game: Game(path: _folderPath!),
-      gameInfo: gameInfo,
+  Future<void> _importSteam(bool confirmationRequired) async {
+    setState(() => _statusText = '正在获取游戏资料');
+    final info = await _steamService.fetchById(_selectedResult.id);
+    if (!mounted) return;
+    if (info == null) {
+      setState(() => _statusText = '获取游戏信息失败');
+      return;
+    }
+    await _reviewImport(
+        GameInfo(
+          title: info.title,
+          description: info.description,
+          tags: info.tags,
+          screenshots: info.screenshots,
+          sourceUrl: info.sourceUrl,
+          maker: info.developers.isEmpty ? null : info.developers.join(', '),
+        ),
+        confirmationRequired);
+  }
+
+  Future<void> _reviewImport(GameInfo info, bool confirmationRequired) async {
+    _translationNotices
+      ..clear()
+      ..addAll([if (info.isDlsiteUserOnly) GameInfo.dlsiteUserOnlyNotice]);
+    var original = Game(path: _folderPath!);
+    final metadataFile = await GameDataPaths.existingMetadataFile(_folderPath!);
+    if (await metadataFile.exists()) {
+      final metadata =
+          jsonDecode(await metadataFile.readAsString()) as Map<String, dynamic>;
+      original = ScrapeApplyService.gameWithMetadata(original, metadata);
+    }
+    if (!mounted) return;
+    final imported = await reviewSingleScrapeResult(
+      context: context,
+      ref: ref,
+      game: original,
+      gameInfo: info,
       mode: ScrapeMode.singleAdd,
-      repo: repo,
-      tagRepo: tagRepo,
-      configs: await _loadScrapeModeConfigs(),
-      sourceUrl: gameInfo.sourceUrl,
-      requirePersistence: true,
-      confirmImageCleanup: (count) => confirmScrapedImageCleanup(
-        context: context,
-        gameTitle: gameInfo.title ?? path.basename(_folderPath!),
-        imageCount: count,
-      ),
-      onTranslationNotice: _translationNotices.add,
+      confirmationRequired: confirmationRequired,
+      notices: _translationNotices,
     );
-
-    if (mounted) {
-      Navigator.of(context).pop();
-      widget.onImportComplete(importedGame.id);
-      AppTheme.showGlassToast(
-        context,
-        message: [
-          '游戏导入成功',
-          if (gameInfo.isDlsiteUserOnly) GameInfo.dlsiteUserOnlyNotice,
-          ..._translationNotices,
-        ].join('\n'),
-        maxLines: null,
-        duration: const Duration(seconds: 8),
-        icon: Icons.check_circle_outline,
-        iconColor: !gameInfo.isDlsiteUserOnly && _translationNotices.isEmpty
-            ? AppTheme.successColor
-            : AppTheme.warningColor,
-      );
-    }
-  }
-
-  Future<void> _importSteam() async {
-    final repo = GameRepository();
-    final tagRepo = TagRepository();
-    final existingGame = await repo.getGameByPath(_folderPath!);
-    if (existingGame != null) throw GameAlreadyExistsException(_folderPath!);
-    await GameDataMigrationService(gameRepository: repo)
-        .migrateGameDirectory(_folderPath!);
-
     if (!mounted) return;
-    setState(() => _statusText = '正在通过ID获取: ${_selectedResult.id}');
-    final gameInfo = await _steamService.fetchById(_selectedResult.id);
-
-    if (!mounted) return;
-    if (gameInfo == null) {
-      setState(() => _statusText = '获取游戏信息失败');
+    if (imported == null) {
+      setState(() => _statusText = '结果已保留，可继续确认');
       return;
     }
-
-    setState(() => _statusText = '正在下载图片...');
-    final urlToLocal = await _steamService.downloadAllImages(
-      gameInfo.screenshots,
-      _folderPath!,
+    widget.onImportComplete(imported.id);
+    AppTheme.showGlassToast(
+      context,
+      message: ['游戏导入成功', ..._translationNotices].join('\n'),
+      maxLines: null,
+      duration: const Duration(seconds: 8),
+      iconColor: _translationNotices.isEmpty
+          ? AppTheme.successColor
+          : AppTheme.warningColor,
     );
-
-    String? description = gameInfo.description;
-    if (description != null && urlToLocal.isNotEmpty) {
-      for (final entry in urlToLocal.entries) {
-        description =
-            description!.replaceAll('[图片:${entry.key}]', '[图片:${entry.value}]');
-      }
-    }
-
-    // Download videos embedded in description
-    if (description != null && description.contains('[视频:')) {
-      if (!mounted) return;
-      setState(() => _statusText = '正在下载视频...');
-      final videoMap = await _steamService.downloadVideosFromDescription(
-        description,
-        _folderPath!,
-      );
-      for (final entry in videoMap.entries) {
-        description =
-            description!.replaceAll('[视频:${entry.key}]', '[视频:${entry.value}]');
-      }
-    }
-
-    if (!mounted) return;
-    setState(() => _statusText = '正在保存数据...');
-
-    final developers = gameInfo.developers;
-    final game = Game(
-      path: _folderPath!,
-      title: gameInfo.title,
-      intro: description,
-      sourceUrl: gameInfo.sourceUrl,
-      maker: developers.isNotEmpty ? developers.join(', ') : null,
-    );
-
-    final gameId = await repo.insertGame(game);
-
-    await repo.clearGameTags(gameId);
-    for (final tagName in gameInfo.tags) {
-      final tagId = await tagRepo.insertOrGetTag(tagName, Tag.typeCustom);
-      await repo.addTagToGame(gameId, tagId);
-    }
-
-    final metadata = <String, dynamic>{
-      if (gameInfo.title != null) 'title': gameInfo.title,
-      if (description != null) 'intro': description,
-      if (gameInfo.tags.isNotEmpty) 'tags': gameInfo.tags,
-      'source_url': gameInfo.sourceUrl,
-      if (gameInfo.screenshots.isNotEmpty) 'image_urls': gameInfo.screenshots,
-    };
-    await _saveImagesAndMetadata(gameId, gameInfo.sourceUrl, metadata);
-
-    final savedGame = await repo.getGameByPath(_folderPath!);
-    if (savedGame != null) {
-      await _postImportProcess(repo, savedGame);
-    }
-
-    if (mounted) {
-      Navigator.of(context).pop();
-      widget.onImportComplete(gameId);
-      AppTheme.showGlassToast(
-        context,
-        message: [
-          '游戏导入成功',
-          ..._translationNotices,
-        ].join('\n'),
-        maxLines: null,
-        duration: const Duration(seconds: 8),
-        icon: Icons.check_circle_outline,
-        iconColor: _translationNotices.isEmpty
-            ? AppTheme.successColor
-            : AppTheme.warningColor,
-      );
-    }
-  }
-
-  Future<void> _saveImagesAndMetadata(
-      int gameId, String sourceUrl, Map<String, dynamic> metadataJson) async {
-    final imageDir = GameDataPaths.imagesDir(_folderPath!);
-    if (await imageDir.exists()) {
-      final imagePaths = <String>[];
-      await for (final entity in imageDir.list()) {
-        if (entity is File) {
-          final ext = path.extension(entity.path).toLowerCase();
-          if (['.jpg', '.jpeg', '.png', '.gif', '.webp'].contains(ext)) {
-            imagePaths.add(entity.path);
-          }
-        }
-      }
-      imagePaths.sort();
-      if (imagePaths.isNotEmpty) {
-        final images = imagePaths
-            .asMap()
-            .entries
-            .map((e) => GameImage(
-                  gameId: gameId,
-                  imagePath: e.value,
-                  sortOrder: e.key,
-                ))
-            .toList();
-        await GameRepository().setGameImages(gameId, images);
-      }
-    }
-
-    final metadataFile = GameDataPaths.metadataFile(_folderPath!);
-    await GameDataPaths.ensureDataDir(_folderPath!);
-    await metadataFile.writeAsString(
-        jsonEncode(ScrapeApplyService.markScraped(metadataJson)),
-        flush: true);
-
-    final sourceUrlFile = GameDataPaths.sourceUrlFile(_folderPath!);
-    await sourceUrlFile.writeAsString(sourceUrl, flush: true);
+    Navigator.of(context).pop();
   }
 
   @override
@@ -818,148 +682,156 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
     return Padding(
       padding: const EdgeInsets.all(GlassConstants.spacingDialog),
       child: SizedBox(
-        width: MediaQuery.of(context).size.width * 0.5,
-        height: _showSearchResults ? 600 : 450,
+        width: LayoutConstants.formCompactWidth,
+        height: LayoutConstants.singleImportDialogHeight,
         child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
               '添加单个游戏',
               style: AppTypography.dialogTitle(context),
             ),
             const SizedBox(height: GlassConstants.spacingMedium),
-
-            // Source selector
-            Row(
-              children: [
-                _buildSourceChip(ImportSource.none, '不刮削'),
-                const SizedBox(width: GlassConstants.spacingSmall),
-                _buildSourceChip(ImportSource.dlsite, 'DLsite'),
-                const SizedBox(width: GlassConstants.spacingSmall),
-                _buildSourceChip(ImportSource.steam, 'Steam'),
-              ],
-            ),
-            const SizedBox(height: GlassConstants.spacingSmall),
-            if (_source != ImportSource.none)
-              Text(
-                '提示: 若要刮削信息，需要游戏在该平台能搜到',
-                style: TextStyle(
-                    fontSize: GlassConstants.fontSmall,
-                    color: AppTheme.warningColor),
-              ),
-            const SizedBox(height: GlassConstants.spacingSmall),
-
-            // Folder picker
-            Row(
-              children: [
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: GlassConstants.spacingCompact,
-                        vertical: GlassConstants.spacingInline),
-                    decoration: BoxDecoration(
-                      color: AppTheme.getSurfaceColor(context)
-                          .withValues(alpha: 0.5),
-                      borderRadius:
-                          BorderRadius.circular(GlassConstants.radiusMedium),
-                      border: Border.all(
-                          color: AppTheme.getBorderColor(context)
-                              .withValues(alpha: 0.3)),
+            Expanded(
+                child: CustomScrollView(slivers: [
+              SliverToBoxAdapter(
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                    Wrap(
+                      spacing: GlassConstants.spacingSmall,
+                      runSpacing: GlassConstants.spacingSmall,
+                      children: [
+                        _buildSourceChip(ImportSource.none, '不刮削'),
+                        _buildSourceChip(ImportSource.dlsite, 'DLsite'),
+                        _buildSourceChip(ImportSource.steam, 'Steam'),
+                      ],
                     ),
-                    child: Text(
-                      _folderPath ?? '未选择文件夹',
-                      style: TextStyle(
-                        fontSize: GlassConstants.fontBody,
-                        color: _folderPath != null
-                            ? AppTheme.getTextPrimary(context)
-                            : AppTheme.getTextSecondary(context),
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: GlassConstants.spacingSmall),
-                ElevatedButton.icon(
-                  onPressed: _isLoading ? null : _pickFolder,
-                  icon: const Icon(Icons.folder_open,
-                      size: GlassConstants.iconSmall),
-                  label: const Text('浏览'),
-                ),
-              ],
-            ),
-            const SizedBox(height: GlassConstants.spacingCompact),
-
-            // ID input - hidden when no scrape
-            if (_source != ImportSource.none) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _idController,
-                      focusNode: _queryFocus,
-                      onSubmitted: (_) => _searchGame(),
-                      decoration: InputDecoration(
-                        hintText: _source == ImportSource.dlsite
-                            ? '输入DLsite ID (如 RJ123456)，留空则自动按游戏名称搜索'
-                            : '输入Steam App ID或商店链接，留空按名称搜索',
-                        hintStyle: TextStyle(
+                    const SizedBox(height: GlassConstants.spacingSmall),
+                    if (_source != ImportSource.none)
+                      Text(
+                        '提示: 若要刮削信息，需要游戏在该平台能搜到',
+                        style: TextStyle(
                             fontSize: GlassConstants.fontSmall,
-                            color: AppTheme.getTextSecondary(context)),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(
-                              GlassConstants.radiusMedium),
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: GlassConstants.spacingCompact,
-                            vertical: GlassConstants.spacingInline),
+                            color: AppTheme.warningColor),
                       ),
-                      style: const TextStyle(fontSize: GlassConstants.fontBody),
+                    const SizedBox(height: GlassConstants.spacingSmall),
+
+                    // Folder picker
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: GlassConstants.spacingCompact,
+                                vertical: GlassConstants.spacingInline),
+                            decoration: BoxDecoration(
+                              color: AppTheme.getSurfaceColor(context)
+                                  .withValues(alpha: 0.5),
+                              borderRadius: BorderRadius.circular(
+                                  GlassConstants.radiusMedium),
+                              border: Border.all(
+                                  color: AppTheme.getBorderColor(context)
+                                      .withValues(alpha: 0.3)),
+                            ),
+                            child: Text(
+                              _folderPath ?? '未选择文件夹',
+                              style: TextStyle(
+                                fontSize: GlassConstants.fontBody,
+                                color: _folderPath != null
+                                    ? AppTheme.getTextPrimary(context)
+                                    : AppTheme.getTextSecondary(context),
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: GlassConstants.spacingSmall),
+                        ElevatedButton.icon(
+                          onPressed: _isLoading ? null : _pickFolder,
+                          icon: const Icon(Icons.folder_open,
+                              size: GlassConstants.iconSmall),
+                          label: const Text('浏览'),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(width: GlassConstants.spacingSmall),
-                  ElevatedButton.icon(
-                    onPressed: _isLoading && !_searching ? null : _searchGame,
-                    icon: const Icon(Icons.search,
-                        size: GlassConstants.iconSmall),
-                    label: const Text('搜索'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: GlassConstants.spacingCompact),
-            ],
+                    const SizedBox(height: GlassConstants.spacingCompact),
 
-            // Status text
-            if (_statusText.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(
-                    bottom: GlassConstants.spacingCompact),
-                child: Text(
-                  _statusText,
-                  style: TextStyle(
-                    fontSize: GlassConstants.fontSmall,
-                    color:
-                        _statusText.contains('失败') || _statusText.contains('无效')
-                            ? AppTheme.errorColor
-                            : AppTheme.getTextSecondary(context),
-                  ),
-                ),
-              ),
+                    // ID input - hidden when no scrape
+                    if (_source != ImportSource.none) ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _idController,
+                              focusNode: _queryFocus,
+                              onSubmitted: (_) => _searchGame(),
+                              decoration: InputDecoration(
+                                hintText: _source == ImportSource.dlsite
+                                    ? '输入DLsite ID (如 RJ123456)，留空则自动按游戏名称搜索'
+                                    : '输入Steam App ID或商店链接，留空按名称搜索',
+                                hintStyle: TextStyle(
+                                    fontSize: GlassConstants.fontSmall,
+                                    color: AppTheme.getTextSecondary(context)),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(
+                                      GlassConstants.radiusMedium),
+                                ),
+                                contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: GlassConstants.spacingCompact,
+                                    vertical: GlassConstants.spacingInline),
+                              ),
+                              style: const TextStyle(
+                                  fontSize: GlassConstants.fontBody),
+                            ),
+                          ),
+                          const SizedBox(width: GlassConstants.spacingSmall),
+                          ElevatedButton.icon(
+                            onPressed:
+                                _isLoading && !_searching ? null : _searchGame,
+                            icon: const Icon(Icons.search,
+                                size: GlassConstants.iconSmall),
+                            label: const Text('搜索'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: GlassConstants.spacingCompact),
+                    ],
 
-            // Search results
-            if (_isLoading && _showSearchResults && _searchResults.isEmpty)
-              Expanded(child: AppSkeleton(label: _statusText))
-            else if (_showSearchResults && _searchResults.isNotEmpty) ...[
-              Text(
-                '选择游戏:',
-                style: TextStyle(
-                    fontSize: GlassConstants.fontBody,
-                    fontWeight: AppTypography.medium,
-                    color: AppTheme.getTextPrimary(context)),
-              ),
-              const SizedBox(height: GlassConstants.spacingSmall),
-              Expanded(
-                child: Container(
+                    // Status text
+                    if (_statusText.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(
+                            bottom: GlassConstants.spacingCompact),
+                        child: Text(
+                          _statusText,
+                          style: TextStyle(
+                            fontSize: GlassConstants.fontSmall,
+                            color: _statusText.contains('失败') ||
+                                    _statusText.contains('无效')
+                                ? AppTheme.errorColor
+                                : AppTheme.getTextSecondary(context),
+                          ),
+                        ),
+                      ),
+
+                    if (_showSearchResults && _searchResults.isNotEmpty) ...[
+                      Text(
+                        '选择游戏:',
+                        style: TextStyle(
+                            fontSize: GlassConstants.fontBody,
+                            fontWeight: AppTypography.medium,
+                            color: AppTheme.getTextPrimary(context)),
+                      ),
+                      const SizedBox(height: GlassConstants.spacingSmall),
+                    ],
+                  ])),
+              if (_isLoading && _showSearchResults && _searchResults.isEmpty)
+                SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: AppSkeleton(label: _statusText))
+              else if (_showSearchResults && _searchResults.isNotEmpty)
+                DecoratedSliver(
                   decoration: BoxDecoration(
                     color: AppTheme.getSurfaceColor(context)
                         .withValues(alpha: 0.3),
@@ -969,7 +841,7 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
                         color: AppTheme.getTextSecondary(context)
                             .withValues(alpha: 0.15)),
                   ),
-                  child: ListView.builder(
+                  sliver: SliverList.builder(
                     itemCount: _searchResults.length,
                     itemBuilder: (context, index) {
                       final result = _searchResults[index];
@@ -978,52 +850,44 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
                     },
                   ),
                 ),
-              ),
-            ],
-            const SizedBox(height: GlassConstants.spacingComfortable),
-
-            // Bottom buttons
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            ])),
+            const SizedBox(height: GlassConstants.spacingCompact),
+            Divider(
+                height: GlassConstants.spacingHairline,
+                color: AppTheme.getBorderColor(context)),
+            const SizedBox(height: GlassConstants.spacingCompact),
+            Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: GlassConstants.spacingSmall,
+              runSpacing: GlassConstants.spacingSmall,
               children: [
-                TextButton(
+                OutlinedButton(
+                  style: AppButtonStyles.outline(
+                      color: AppTheme.getTextSecondary(context)),
                   onPressed:
                       _isLoading ? null : () => Navigator.of(context).pop(),
                   child: const Text('取消'),
                 ),
-                const SizedBox(width: GlassConstants.spacingCompact),
-                if (_source == ImportSource.none)
-                  ElevatedButton(
-                    onPressed: (_isLoading || _folderPath == null)
-                        ? null
-                        : _importNone,
-                    child: _isLoading
-                        ? SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: AppProgressIndicator(
-                              strokeWidth: 2,
-                              color: AppTheme.getTextColorOnPrimary(context),
-                            ),
-                          )
-                        : const Text('导入'),
-                  )
-                else
-                  ElevatedButton(
-                    onPressed: (_isLoading || _selectedResult == null)
-                        ? null
-                        : _import,
-                    child: _isLoading
-                        ? SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: AppProgressIndicator(
-                              strokeWidth: 2,
-                              color: AppTheme.getTextColorOnPrimary(context),
-                            ),
-                          )
-                        : const Text('导入选中'),
-                  ),
+                ElevatedButton(
+                  onPressed: _isLoading ||
+                          (_source == ImportSource.none
+                              ? _folderPath == null
+                              : _selectedResult == null)
+                      ? null
+                      : _source == ImportSource.none
+                          ? _importNone
+                          : _import,
+                  child: _isLoading
+                      ? SizedBox.square(
+                          dimension: GlassConstants.iconSmall,
+                          child: AppProgressIndicator(
+                            strokeWidth: GlassConstants.spacingMicro,
+                            color: AppTheme.getTextColorOnPrimary(context),
+                          ),
+                        )
+                      : Text(_source == ImportSource.none ? '导入' : '导入选中'),
+                ),
               ],
             ),
           ],

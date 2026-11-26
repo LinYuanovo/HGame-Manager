@@ -8,6 +8,7 @@ Future<Database> _snapshotDatabase() async {
   await db.execute('PRAGMA foreign_keys = ON');
   await db.execute('''CREATE TABLE games (
     id INTEGER PRIMARY KEY, path TEXT UNIQUE, title TEXT, version TEXT,
+    custom_title TEXT, scraped_title TEXT,
     intro TEXT, features TEXT, changelog TEXT, download_url TEXT, source_url TEXT,
     play_count INTEGER, last_played_time TEXT, added_time TEXT,
     is_favorite INTEGER, is_played INTEGER, is_cleared INTEGER,

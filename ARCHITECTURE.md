@@ -139,7 +139,10 @@ Models (models/)
 class Game {
   final int? id;
   final String path;           // 游戏路径
-  final String? title;         // 标题
+  final String? title;         // 最终显示名称
+  final String? customTitle;   // 手动名称，优先于自动结果
+  final String? scrapedTitle;  // 最新自动名称，供恢复自动命名
+  final bool pathMissing;      // 读取时检查的目录失效状态，不落库
   final String? version;       // 版本号
   final String? intro;         // 简介
   final String? features;      // 特点
@@ -208,7 +211,7 @@ class BackupEntry {
 
 ## 数据库表结构
 
-当前 schema 版本为 **13**，建表与升级逻辑在 `lib/core/database/database_helper.dart`。数据库位于 `<exe_dir>/hgame_manager_data/hgame_manager.db`，启用外键和 WAL。除下列游戏与标签表外，还有 `tools`（工具记录）和 `settings`（保留表）；应用设置实际由 `AppSettings` 写入 JSON 文件。
+当前 schema 版本为 **14**，建表与升级逻辑在 `lib/core/database/database_helper.dart`。数据库位于 `<exe_dir>/hgame_manager_data/hgame_manager.db`，启用外键和 WAL。除下列游戏与标签表外，还有 `tools`（工具记录）和 `settings`（保留表）；应用设置实际由 `AppSettings` 写入 JSON 文件。
 
 ### games 表
 ```sql
@@ -216,6 +219,8 @@ CREATE TABLE games (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   path TEXT UNIQUE NOT NULL,
   title TEXT,
+  custom_title TEXT,
+  scraped_title TEXT,
   version TEXT,
   intro TEXT,
   features TEXT,
@@ -333,7 +338,7 @@ enum NavRoute {
 - 批量写入数据库
 - 支持取消扫描
 - 增量扫描（跳过未修改游戏）
-- 按目录段判断所属游戏库，避免清理相邻目录的记录；游戏库刷新扫描元数据，刮削中心另行扫描来源链接
+- 普通游戏路径失效时保留原记录并标记「路径失效」；扫描恢复手动名称及自动名称，游戏库刷新扫描元数据，刮削中心另行扫描来源链接
 
 ### AppDataMigrationService / GameDataMigrationService
 - 前者在启动时查找旧安装数据，保留迁移备份；无权限的候选目录会跳过，迁移检查异常记录日志后继续启动
@@ -378,7 +383,7 @@ enum NavRoute {
 - 两阶段提交：校验通过后先调 `commit`（写库），再删除源；`commit` 失败时跨卷删除目标副本、同卷尝试 rename 回原名，回滚失败会报告文件实际位置
 
 ### GameMoveService
-- 移动游戏文件夹共享入口（列表移动、详情修改路径、自动重命名、刮削整理、通关移入/移回共用）
+- 列表右键的 `move_folder` 根据原目录是否存在，分别执行「移动文件夹」或「重新定位」。前者实际搬运文件，后者通过 `relocateGame` 只关联现有目录。详情编辑同步改名、刮削整理及通关移入/移回也复用路径服务。
 - 委托 FolderTransferService 完成搬运，写库作为 `commit` 在两阶段提交中执行：`GameRepository.moveGameRecords` 在同一 SQLite 事务中更新数据库路径、图片引用、启动器、存档路径与正文引用；metadata 写入或事务提交失败时回滚并还原原文件
 - 写库失败时尝试回滚，瞬时锁冲突自动重试 2 次；回滚未完成时报告文件实际位置和清理提示
 - 搬运失败/取消时数据库保持不变
@@ -395,8 +400,8 @@ enum NavRoute {
 - 下载器写入及共享刮削发布同路径图片后同时失效原图和省内存缓存；列表以图片路径、图片记录 ID 和刷新状态更新组件
 
 ### ScrapeApplyService
-- 快速刮削、重新刮削及刮削中心、批量添加的确认保存调用 `applyScrapeResult` 完成字段合并、元数据写入、标签、配图和目录整理
-- Steam/DLsite 单个添加负责搜索与导入；复用 `markScraped` 标记、`ConcurrentImageDownloader` 下载、`translateGameMetadata` 翻译及 `organizeFolder` 整理
+- 五种刮削入口均调用 `applyScrapeResult` 完成字段合并、元数据写入、标签、配图和目录整理；Steam 单个/批量添加保留简介视频本地化
+- 手动名称同步保存到数据库和元数据，优先于重刮与翻译结果；自动名称单独保留供恢复，目录整理使用最终名称
 - 纯函数：stripVersionFromTitle、resolveCategoryName、mergeGameInfo、buildMetadataJson、buildNumberedUrlMapping
 - 流程：syncTags 标签同步、downloadAndApplyImages 图片下载与引用重写、fixImageUrlsInMetadata 元数据修复、moveGameToSorted/organizeFolder 目录整理、applyScrapeResult 总编排
 - 共享图片处理通过 `confirmImageCleanup` 请求旧配图保留或删除选择；默认保留，保留时同步图库记录。五种适用入口复用旧配图确认弹窗，正文引用映射使用本次刮削的图片集合。
@@ -405,13 +410,14 @@ enum NavRoute {
 - `requirePersistence` 用于批量确认：元数据或图片失败时恢复本次刮削字段、标签、图片及原文件；游玩时长等运行数据独立保留。
 
 ### ScrapeReviewService
-- 刮削中心与 Steam/DLsite 批量添加先产生 `ScrapeReviewItem`，由独立确认表单逐项或批量选择，再调用共享 `ScrapeApplyService` 保存。
+- 五种刮削入口先产生 `ScrapeReviewItem`。默认展示可编辑名称的确认表单；关闭确认开关后自动保存成功项，失败原因保留在候选中。设置在任务开始时读取，已进入确认的候选仍需确认。
+- 单条确认使用紧凑布局；确认提示通过 `scrapeReviewSessionProvider` 在每次应用运行中展示一次，可直达设置项并沿用现有定位动效。
 - `scrapeReviewItemsProvider` 在当前应用运行期间保留候选，支持关闭表单、切换页面后继续确认。
 - 目录移动统一经 `GameMoveService` 和底层 `FolderTransferService`；尚未入库的文件夹保持未入库，同名目标与陈旧记录均拒绝覆盖。
 
 ### GameTagEditService
 - 详情页直接编辑标签和全局资料编辑共用，数据库资料与标签在一个事务内保存，并同步游戏元数据。
-- 文件替换或事务提交失败恢复旧数据；扫描服务同步普通标签的新增与移除。
+- 同步改名通过 `FolderTransferService` 搬运，在一次数据库事务内提交名称、标签及路径引用，失败还原元数据和目录；扫描服务同步普通标签的新增与移除。
 - 本体已删除时，标签未变的通关资料仍可编辑，并同步现有通关备份。
 
 ### MetadataTranslationService
@@ -542,6 +548,7 @@ class GlassConstants {
 - `sorted_paths` - 各游戏库对应的整理目录（JSON 对象格式，键为库路径，值为整理路径）
 - `cleared_paths` - 各游戏库对应的通关目录（JSON 对象格式）
 - `domain_2dfan` - 2DFan 自定义域名
+- `scrape_review_enabled` - 刮削结果确认开关，默认 true；保存设置后对新任务生效。
 - `metadata_translation` - 自动翻译 JSON 配置：开关、服务、LLM 接口地址、模型和密钥
 - `fixed_column_count` - 海报视图是否固定列数 (bool)
 - `column_count` - 海报视图每行列数 (int, 2-8, 默认3)
@@ -564,7 +571,7 @@ class GlassConstants {
 
 ### 抓取流程
 1. 根据入口调用站点 API 或 HTTP 获取页面，必要时经内置浏览器完成验证或渲染
-2. 解析为游戏信息；URL 刮削三入口交给 `applyScrapeResult`，Steam/DLsite 添加入口按其导入流程处理
+2. 解析为游戏信息；五种入口根据任务开始时的设置进入确认或自动保存，再交给 `applyScrapeResult`
 3. 保存游戏信息、元数据、来源和已刮削标记，更新标签与配图
 4. 按入口对应的 `ScrapeModeConfigs` 决定是否重命名和移动目录
 

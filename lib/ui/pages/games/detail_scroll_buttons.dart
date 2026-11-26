@@ -88,52 +88,55 @@ class _DetailScrollButtonsState extends State<DetailScrollButtons> {
       return const SizedBox.shrink();
     }
 
+    final buttons = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (_showTop)
+          AppEntrance(
+              key: const ValueKey('top'),
+              child: _buildButton(
+                icon: Icons.keyboard_arrow_up,
+                onPressed: _scrollToTop,
+                tooltip: '滚动到顶部',
+              )),
+        const SizedBox(height: GlassConstants.spacingSmall),
+        if (widget.onToggleGuide != null)
+          _buildButton(
+            icon: widget.showGuide ? Icons.menu_book : Icons.description,
+            onPressed: widget.onToggleGuide!,
+            tooltip: widget.showGuide ? '切换到简介' : '切换到攻略',
+          ),
+        if (showFloatButton) ...[
+          const SizedBox(height: GlassConstants.spacingSmall),
+          _buildButton(
+            icon: Icons.picture_in_picture_alt_outlined,
+            onPressed: widget.onOpenGuideWindow!,
+            tooltip: '浮窗显示攻略',
+          ),
+        ],
+        const SizedBox(height: GlassConstants.spacingSmall),
+        if (_showBottom)
+          AppEntrance(
+              key: const ValueKey('bottom'),
+              child: _buildButton(
+                icon: Icons.keyboard_arrow_down,
+                onPressed: _scrollToBottom,
+                tooltip: '滚动到底部',
+              )),
+      ],
+    );
     return Positioned(
-      right: 16,
+      right: GlassConstants.spacingMedium,
       top: 0,
       bottom: 0,
       child: Center(
-        child: AnimatedSize(
-            duration: AppMotion.duration(context, AppMotion.fast),
-            curve: AppMotion.curve,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_showTop)
-                  AppEntrance(
-                      key: const ValueKey('top'),
-                      child: _buildButton(
-                        icon: Icons.keyboard_arrow_up,
-                        onPressed: _scrollToTop,
-                        tooltip: '滚动到顶部',
-                      )),
-                const SizedBox(height: GlassConstants.spacingSmall),
-                if (widget.onToggleGuide != null)
-                  _buildButton(
-                    icon:
-                        widget.showGuide ? Icons.menu_book : Icons.description,
-                    onPressed: widget.onToggleGuide!,
-                    tooltip: widget.showGuide ? '切换到简介' : '切换到攻略',
-                  ),
-                if (showFloatButton) ...[
-                  const SizedBox(height: GlassConstants.spacingSmall),
-                  _buildButton(
-                    icon: Icons.picture_in_picture_alt_outlined,
-                    onPressed: widget.onOpenGuideWindow!,
-                    tooltip: '浮窗显示攻略',
-                  ),
-                ],
-                const SizedBox(height: GlassConstants.spacingSmall),
-                if (_showBottom)
-                  AppEntrance(
-                      key: const ValueKey('bottom'),
-                      child: _buildButton(
-                        icon: Icons.keyboard_arrow_down,
-                        onPressed: _scrollToBottom,
-                        tooltip: '滚动到底部',
-                      )),
-              ],
-            )),
+        child: AppMotion.reduced(context)
+            ? buttons
+            : AnimatedSize(
+                duration: AppMotion.fast,
+                curve: AppMotion.curve,
+                child: buttons,
+              ),
       ),
     );
   }

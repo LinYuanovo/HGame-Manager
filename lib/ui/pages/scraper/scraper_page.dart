@@ -14,6 +14,7 @@ import '../../../core/utils/cloudflare_challenge.dart';
 import '../../../core/utils/dynamic_page_detector.dart';
 import '../../../core/utils/forum_domain_utils.dart';
 import '../../../core/utils/game_data_paths.dart';
+import '../../../core/utils/game_path_utils.dart';
 import '../../../core/utils/proxy_client.dart';
 import '../../../scraper/html_parser.dart';
 import '../../../scraper/parse_utils.dart';
@@ -148,7 +149,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
           icon: Icons.search,
           label: '扫描游戏库',
           color: AppTheme.getPrimaryColor(context),
-          isEnabled: !_isProcessing,
+          isEnabled: !_isProcessing && !_reviewOpen,
           onPressed: _startScan,
         ),
         const SizedBox(height: GlassConstants.spacingCompact),
@@ -157,7 +158,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
           icon: Icons.description_outlined,
           label: '刮削元数据',
           color: AppTheme.successColor,
-          isEnabled: !_isProcessing && _gameItems.isNotEmpty,
+          isEnabled: !_isProcessing && !_reviewOpen && _gameItems.isNotEmpty,
           onPressed: _startScrape,
         ),
         if (reviewItems.isNotEmpty) ...[
@@ -623,9 +624,10 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  ScrapeApplyService.stripVersionFromTitle(
-                      item.game.title ?? path.basename(item.game.path),
-                      item.game.version),
+                  item.game.customTitle ??
+                      ScrapeApplyService.stripVersionFromTitle(
+                          item.game.title ?? path.basename(item.game.path),
+                          item.game.version),
                   style: TextStyle(
                       fontSize: GlassConstants.fontBody,
                       fontWeight: AppTypography.semibold,
@@ -703,7 +705,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
               color: AppTheme.getTextSecondary(context),
               tooltip: '编辑来源',
               onPressed: _isProcessing ||
-                      (item.review?.canKeep == true &&
+                      (item.review?.hasCandidate == true &&
                           item.review?.decision != ScrapeReviewDecision.discard)
                   ? null
                   : () => _editSourceUrl(item),
@@ -829,7 +831,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
   }
 
   Future<void> _startScan() async {
-    if (_isProcessing) return;
+    if (_isProcessing || _reviewOpen) return;
     setState(() {
       _cancelRequested = false;
       _isProcessing = true;
@@ -952,12 +954,18 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
               final existing = await ref
                   .read(gameRepositoryProvider)
                   .getStoredGameByPath(entity.path);
-              games.add((existing ??
-                      Game(
-                        path: entity.path,
-                        title: folderName,
-                      ))
-                  .copyWith(sourceUrl: sourceUrl));
+              var game = existing ?? Game(path: entity.path, title: folderName);
+              if (existing == null) {
+                final metadata =
+                    await GameDataPaths.existingMetadataFile(entity.path);
+                if (await metadata.exists()) {
+                  game = ScrapeApplyService.gameWithMetadata(
+                      game,
+                      jsonDecode(await metadata.readAsString())
+                          as Map<String, dynamic>);
+                }
+              }
+              games.add(game.copyWith(sourceUrl: sourceUrl));
               _addLog('发现游戏: $folderName -> $sourceUrl');
             }
           } catch (e) {
@@ -974,24 +982,43 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
   }
 
   Future<void> _startScrape() async {
-    if (_isProcessing) return;
+    if (_isProcessing || _reviewOpen) return;
+    final confirmationRequired = ref.read(scrapeReviewEnabledProvider);
     _cancelRequested = false;
     if (_gameItems.isEmpty) {
       _addLog('错误: 没有待刮削的游戏，请先扫描');
       return;
     }
 
-    final pending = ref.read(scrapeReviewItemsProvider).any((review) =>
-        (review.recoveryRequired ||
+    final pending = {
+      for (final review in ref.read(scrapeReviewItemsProvider))
+        if (review.recoveryRequired ||
             (!review.applied &&
-                review.canKeep &&
-                review.decision != ScrapeReviewDecision.discard)) &&
-        _gameItems
-            .any((item) => path.equals(item.game.path, review.game.path)));
-    if (pending) {
+                review.hasCandidate &&
+                review.decision != ScrapeReviewDecision.discard))
+          GamePathUtils.comparisonKey(review.game.path): review
+    };
+    bool hasPending = false;
+    for (final item in _gameItems) {
+      final saved = pending[GamePathUtils.comparisonKey(item.game.path)];
+      if (saved != null) {
+        hasPending = true;
+        item.review = saved;
+      }
+    }
+    List<ScrapeReviewItem> currentBatch() => _gameItems
+        .map((item) => item.review)
+        .whereType<ScrapeReviewItem>()
+        .toList();
+    if (hasPending) {
       final retryIndexes = <int>[
         for (var index = 0; index < _gameItems.length; index++)
-          if (_gameItems[index].review?.canKeep == false) index,
+          if (_gameItems[index].review == null ||
+              (_gameItems[index].review!.hasCandidate == false &&
+                  !_gameItems[index].review!.recoveryRequired &&
+                  _gameItems[index].review!.decision !=
+                      ScrapeReviewDecision.discard))
+            index,
       ];
       if (retryIndexes.isNotEmpty) {
         setState(() {
@@ -1002,6 +1029,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
           _stats.failed = 0;
         });
         try {
+          await _scraper.ensureLoaded();
           for (final index in retryIndexes) {
             if (!mounted || _cancelRequested) break;
             await _scrapeSingleGame(index);
@@ -1014,11 +1042,16 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
             });
           }
         }
-        if (mounted && !_cancelRequested) await _openReview();
+        if (mounted && !_cancelRequested)
+          await _openReview(
+              confirmationRequired: confirmationRequired,
+              reviewItems: currentBatch());
         return;
       }
       _addLog('已有待确认结果，请先完成本批确认');
-      await _openReview();
+      await _openReview(
+          confirmationRequired: confirmationRequired,
+          reviewItems: currentBatch());
       return;
     }
 
@@ -1069,12 +1102,18 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
         });
       }
     }
-    if (mounted && !_cancelRequested) await _openReview();
+    if (mounted && !_cancelRequested)
+      await _openReview(
+          confirmationRequired: confirmationRequired,
+          reviewItems: currentBatch());
   }
 
-  Future<void> _openReview() async {
+  Future<void> _openReview(
+      {bool confirmationRequired = true,
+      List<ScrapeReviewItem>? reviewItems}) async {
     if (_isProcessing || _reviewOpen) return;
-    final items = ref.read(scrapeReviewItemsProvider);
+    final List<ScrapeReviewItem> items = reviewItems ??
+        ref.read<List<ScrapeReviewItem>>(scrapeReviewItemsProvider);
     if (items.isEmpty) return;
     setState(() => _reviewOpen = true);
     try {
@@ -1085,9 +1124,11 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
         configs: ref.read(scrapeModeConfigsProvider),
         repository: ref.read(gameRepositoryProvider),
         tagRepository: ref.read(tagRepositoryProvider),
+        confirmationRequired: confirmationRequired,
         onChanged: () {
           if (!mounted) return;
-          ref.read(scrapeReviewItemsProvider.notifier).state = [...items];
+          ref.read(scrapeReviewItemsProvider.notifier).state =
+              List.of(ref.read(scrapeReviewItemsProvider));
           ref.invalidate(allGamesProvider);
           ref.invalidate(favoriteGamesProvider);
           ref.invalidate(playedGamesProvider);
@@ -1117,7 +1158,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
       if (path.equals(entry.game.path, item.game.path) &&
           (entry.recoveryRequired ||
               (!entry.applied &&
-                  entry.canKeep &&
+                  entry.hasCandidate &&
                   entry.decision != ScrapeReviewDecision.discard))) {
         item.review = entry;
         return;

@@ -13,7 +13,7 @@ class DatabaseHelper {
   static Future<Database>? _databaseFuture;
   static Future<void>? _maintenance;
   static final Object _maintenanceZone = Object();
-  static const int _databaseVersion = 13;
+  static const int _databaseVersion = 14;
   static int get schemaVersion => _databaseVersion;
 
   static Future<String> getDataDir() => AppPaths.rootDir;
@@ -210,6 +210,13 @@ class DatabaseHelper {
             .execute('ALTER TABLE games ADD COLUMN cleared_backup_path TEXT');
       }
     }
+    if (oldVersion < 14) {
+      for (final column in ['custom_title', 'scraped_title']) {
+        if (!await _columnExists(db, 'games', column)) {
+          await db.execute('ALTER TABLE games ADD COLUMN $column TEXT');
+        }
+      }
+    }
     AppLogger.instance.info('Database', '升级完成: $oldVersion -> $newVersion');
   }
 
@@ -249,6 +256,8 @@ class DatabaseHelper {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         path TEXT UNIQUE NOT NULL,
         title TEXT,
+        custom_title TEXT,
+        scraped_title TEXT,
         version TEXT,
         intro TEXT,
         features TEXT,

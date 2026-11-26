@@ -24,6 +24,7 @@ import '../../../core/utils/cleared_game_path_utils.dart';
 import '../../../core/utils/game_data_paths.dart';
 import 'multi_select_controller.dart';
 import 'folder_move_progress_dialog.dart';
+import 'game_path_dialog.dart';
 import 'picture_motion.dart';
 import 'result_location.dart';
 import 'rating_input.dart';
@@ -1711,6 +1712,11 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                               color: AppTheme.getCardTitleColor(context)),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis),
+                      if (game.pathMissing)
+                        const Text('路径失效',
+                            style: TextStyle(
+                                color: AppTheme.warningColor,
+                                fontSize: GlassConstants.fontSmall)),
                       if (game.tags.isNotEmpty) ...[
                         const SizedBox(height: GlassConstants.spacingTight),
                         Wrap(
@@ -2107,6 +2113,13 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           height: AppTypography.labelHeight,
                           color: AppTheme.getCardTitleColor(context)),
                     ),
+                    if (game.pathMissing)
+                      const Text('路径失效',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              color: AppTheme.warningColor,
+                              fontSize: GlassConstants.fontSmall)),
                   ],
                 ),
               ),
@@ -2452,6 +2465,12 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
       {VoidCallback? onEdit}) async {
     final isBackupOnly = await _isBackupOnly(game);
     if (!context.mounted) return;
+    final storedPath = game.isCleared && game.id != null
+        ? await ref.read(gameRepositoryProvider).getStoredGamePath(game.id!) ??
+            game.path
+        : game.path;
+    final relocate = !await Directory(storedPath).exists();
+    if (!context.mounted) return;
     final isMultiSelect = _multiSelectController.isMultiSelectMode;
 
     // 获取菜单配置
@@ -2486,10 +2505,11 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           child: ListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.drive_file_move,
+              leading: Icon(
+                  relocate ? Icons.folder_open_outlined : Icons.drive_file_move,
                   size: GlassConstants.iconAction,
                   color: AppTheme.getPrimaryColor(context)),
-              title: const Text('移动文件夹')));
+              title: Text(relocate ? '重新定位' : '移动文件夹')));
     }
 
     if (widget.contextMenuMode == ContextMenuMode.played &&
@@ -2659,7 +2679,11 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           }
           break;
         case 'move_folder':
-          await _moveGameFolder(game);
+          if (relocate) {
+            await _relocateGame(game, storedPath);
+          } else {
+            await _moveGameFolder(game, storedPath);
+          }
           break;
         case 'favorite':
           final newFav = !game.isFavorite;
@@ -3166,14 +3190,33 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     }
   }
 
-  Future<void> _moveGameFolder(Game game) async {
+  Future<void> _relocateGame(Game game, String storedPath) async {
+    final destination =
+        await showRelocateGameDialog(context, currentPath: storedPath);
+    if (destination == null || !mounted) return;
+    try {
+      await ref.read(gameMoveServiceProvider).relocateGame(
+          gameId: game.id!, oldPath: storedPath, newPath: destination);
+      if (!mounted) return;
+      _refreshAllProviders();
+      AppTheme.showGlassToast(context, message: '游戏文件夹已重新关联');
+    } catch (error) {
+      if (mounted)
+        AppTheme.showGlassToast(context,
+            message: '重新定位失败：$error',
+            iconColor: AppTheme.errorColor,
+            maxLines: null);
+    }
+  }
+
+  Future<void> _moveGameFolder(Game game, String storedPath) async {
     final targetDir = await FilePicker.getDirectoryPath(
       dialogTitle: '选择移动目标文件夹',
-      initialDirectory: path.dirname(game.path),
+      initialDirectory: path.dirname(storedPath),
     );
     if (targetDir == null || !mounted) return;
 
-    final folderName = path.basename(game.path);
+    final folderName = path.basename(storedPath);
     final newPath = path.join(targetDir, folderName);
 
     final confirmed = await showGlassDialog<bool>(
@@ -3188,7 +3231,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
             children: [
               Text('确认移动文件夹', style: AppTypography.dialogTitle(context)),
               const SizedBox(height: GlassConstants.spacingMedium),
-              Text('原路径: ${game.path}',
+              Text('原路径: $storedPath',
                   style: TextStyle(
                       color: AppTheme.getTextSecondary(context),
                       fontSize: GlassConstants.fontBody)),
@@ -3230,7 +3273,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
         task: (onProgress, shouldCancel) =>
             moveService.moveGameFolderCrossDrive(
           gameId: game.id!,
-          oldPath: game.path,
+          oldPath: storedPath,
           newPath: newPath,
           onProgress: onProgress,
           shouldCancel: shouldCancel,

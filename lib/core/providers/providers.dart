@@ -214,10 +214,16 @@ final clearedGamesProvider = FutureProvider<List<Game>>((ref) async {
       for (final game in allGames) _normalizedPathKey(game.path): game,
     };
 
-    void putPreferredResult(String key, Game game) {
+    void putPreferredResult(Game game, [String? directoryTitle]) {
+      final title = game.customTitle ??
+          removeVersionFromTitle(
+              directoryTitle ?? game.title ?? path.basename(game.path));
+      final key = title.isEmpty
+          ? 'game:${game.id ?? _normalizedPathKey(game.path)}'
+          : title.toLowerCase();
       final existing = result[key];
       if (existing == null || _dataWeight(game) > _dataWeight(existing)) {
-        result[key] = game;
+        result[key] = game.copyWith(title: title);
       }
     }
 
@@ -244,9 +250,7 @@ final clearedGamesProvider = FutureProvider<List<Game>>((ref) async {
         );
         if (localGame == null) continue;
 
-        final normalizedTitle = removeVersionFromTitle(localGame.title ?? '');
-        final key = normalizedTitle.toLowerCase();
-        putPreferredResult(key, localGame.copyWith(title: normalizedTitle));
+        putPreferredResult(localGame);
       }
     }
 
@@ -269,12 +273,7 @@ final clearedGamesProvider = FutureProvider<List<Game>>((ref) async {
         } catch (e) {
           debugPrint('[LOCAL] metadata read error: $e');
         }
-        final normalizedTitle = removeVersionFromTitle(title);
-        // debugPrint('[LOCAL] final title: $title -> normalized: $normalizedTitle');
-        putPreferredResult(
-          normalizedTitle.toLowerCase(),
-          game.copyWith(title: normalizedTitle),
-        );
+        putPreferredResult(game, title);
       }
     }
 
@@ -322,13 +321,7 @@ final clearedGamesProvider = FutureProvider<List<Game>>((ref) async {
               game,
             );
             if (backupGame != null) {
-              final normalizedTitle =
-                  removeVersionFromTitle(backupGame.title ?? '');
-              final key = normalizedTitle.toLowerCase();
-              putPreferredResult(
-                key,
-                backupGame.copyWith(title: normalizedTitle),
-              );
+              putPreferredResult(backupGame);
             }
           }
         }
@@ -363,13 +356,7 @@ final clearedGamesProvider = FutureProvider<List<Game>>((ref) async {
               existingDbGame,
             );
             if (backupGame != null) {
-              final normalizedTitle =
-                  removeVersionFromTitle(backupGame.title ?? '');
-              final key = normalizedTitle.toLowerCase();
-              putPreferredResult(
-                key,
-                backupGame.copyWith(title: normalizedTitle),
-              );
+              putPreferredResult(backupGame);
             }
           }
         }
@@ -413,13 +400,7 @@ final clearedGamesProvider = FutureProvider<List<Game>>((ref) async {
               game,
             );
             if (backupGame != null) {
-              final normalizedTitle =
-                  removeVersionFromTitle(backupGame.title ?? '');
-              final key = normalizedTitle.toLowerCase();
-              putPreferredResult(
-                key,
-                backupGame.copyWith(title: normalizedTitle),
-              );
+              putPreferredResult(backupGame);
             }
           }
         }
@@ -454,13 +435,7 @@ final clearedGamesProvider = FutureProvider<List<Game>>((ref) async {
               existingDbGame,
             );
             if (backupGame != null) {
-              final normalizedTitle =
-                  removeVersionFromTitle(backupGame.title ?? '');
-              final key = normalizedTitle.toLowerCase();
-              putPreferredResult(
-                key,
-                backupGame.copyWith(title: normalizedTitle),
-              );
+              putPreferredResult(backupGame);
             }
           }
         }
@@ -469,13 +444,7 @@ final clearedGamesProvider = FutureProvider<List<Game>>((ref) async {
 
     // 即使通关目录和 Backup 都已不存在，也保留数据库中的元数据记录。
     for (final game in allClearedGames) {
-      final normalizedTitle = removeVersionFromTitle(
-        game.title ?? path.basename(game.path),
-      );
-      final key = normalizedTitle.isNotEmpty
-          ? normalizedTitle.toLowerCase()
-          : 'game:${game.id ?? _normalizedPathKey(game.path)}';
-      putPreferredResult(key, game.copyWith(title: normalizedTitle));
+      putPreferredResult(game);
     }
 
     return result.values.toList();
@@ -559,6 +528,11 @@ Future<Game?> _resolveDbGameForDirectory({
     }
   }
 
+  if (exact?.customTitle != null) {
+    candidates.removeWhere((candidate) =>
+        candidate.game.customTitle != null &&
+        candidate.game.customTitle != exact!.customTitle);
+  }
   if (candidates.isEmpty) return null;
   final selected = _selectLinkedGameCandidate(candidates, exact);
   final best = selected.game;
@@ -642,8 +616,11 @@ _LinkedGameCandidate _selectLinkedGameCandidate(
 }
 
 Game _mergeLinkedGameData(Game primary, Game fallback) {
+  final customTitle = _preferText(primary.customTitle, fallback.customTitle);
   return primary.copyWith(
-    title: _preferText(primary.title, fallback.title),
+    title: customTitle ?? _preferText(primary.title, fallback.title),
+    customTitle: customTitle,
+    scrapedTitle: _preferText(primary.scrapedTitle, fallback.scrapedTitle),
     version: _preferText(primary.version, fallback.version),
     intro: _preferText(primary.intro, fallback.intro),
     features: _preferText(primary.features, fallback.features),
@@ -946,12 +923,18 @@ Future<Game?> _loadGameFromDirectory(
     imagePaths.sort();
   }
 
+  final customTitle =
+      existingDbGame?.customTitle ?? metadata?['custom_title'] as String?;
   final game = Game(
     id: existingDbGame?.id,
     path: gameDir.path,
-    title: (metadata?['title'] as String?) ??
+    title: customTitle ??
+        (metadata?['title'] as String?) ??
         existingDbGame?.title ??
         fallbackTitle,
+    customTitle: customTitle,
+    scrapedTitle:
+        existingDbGame?.scrapedTitle ?? metadata?['scraped_title'] as String?,
     version: (metadata?['version'] as String?) ?? existingDbGame?.version,
     intro: (metadata?['intro'] as String?) ?? existingDbGame?.intro,
     features: (metadata?['features'] as String?) ?? existingDbGame?.features,

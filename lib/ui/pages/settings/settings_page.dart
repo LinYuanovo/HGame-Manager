@@ -44,8 +44,10 @@ import '../../widgets/cloudflare_browser_dialog.dart';
 import '../../widgets/app_update_dialog.dart';
 import '../../widgets/app_dropdown.dart';
 import 'metadata_translation_settings.dart';
+import 'settings_switch_tile.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/selection_surface.dart';
+import '../../../core/providers/scrape_review_provider.dart';
 
 final _settingsSectionProvider = StateProvider<int>((ref) => 0);
 final _settingsStorageProvider =
@@ -104,6 +106,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   List<WebDavFile>? _backupFiles;
   List<Map<String, String>> _xpathConfigs = [];
   bool _noImageMode = false;
+  bool _scrapeReviewEnabled = true;
   bool _keepPlayedInGames = false;
   bool _favoriteFirst = false;
   int _selectedSidebarIndex = 0;
@@ -167,7 +170,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     _SidebarCategory(
       label: '刮削',
       icon: Icons.description_outlined,
-      items: ['元信息自动翻译', '论坛自定义域名', 'Cookie设置', '自定义解析器'],
+      items: ['刮削后确认结果', '元信息自动翻译', '论坛自定义域名', 'Cookie设置', '自定义解析器'],
     ),
     _SidebarCategory(
       label: '网络',
@@ -212,6 +215,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   void _loadSettings() {
+    _scrapeReviewEnabled = ref.read(scrapeReviewEnabledProvider);
     final prefs = ref.read(sharedPreferencesProvider);
     _translationConfig = MetadataTranslationConfig.fromSettings(prefs);
     final proxyMode = prefs.getString('proxy_mode') ?? 'none';
@@ -568,6 +572,21 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         return _buildBlacklistSection();
       case '刮削行为管理':
         return _buildScrapeModeConfigSection();
+      case '刮削后确认结果':
+        return _buildSection(
+          title: '刮削后确认结果',
+          icon: Icons.fact_check_outlined,
+          children: [
+            SettingsSwitchTile(
+              key: const ValueKey('scrape-review-enabled'),
+              title: '保存前核对刮削结果',
+              description: '开启后可核对资料并修改游戏名称；关闭后自动保存成功结果。保存设置后对下一次刮削生效。',
+              value: _scrapeReviewEnabled,
+              onChanged: (value) =>
+                  setState(() => _scrapeReviewEnabled = value),
+            ),
+          ],
+        );
       case '重命名规则管理':
         return _buildRenameManagerSection();
       case '攻略浮窗快捷键':
@@ -659,16 +678,17 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                   color: AppTheme.getPrimaryColor(context),
                   size: GlassConstants.iconControl),
               const SizedBox(width: GlassConstants.spacingInline),
-              Text(
+              Expanded(
+                  child: Text(
                 title,
                 style: TextStyle(
                   color: AppTheme.getTextPrimary(context),
                   fontSize: GlassConstants.fontBodyLarge,
                   fontWeight: AppTypography.semibold,
                 ),
-              ),
+              )),
               if (trailing != null) ...[
-                const Spacer(),
+                const SizedBox(width: GlassConstants.spacingSmall),
                 trailing,
               ],
             ],
@@ -1189,37 +1209,15 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '双击启动游戏',
       icon: Icons.touch_app_outlined,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('双击游戏卡片直接启动游戏',
-                      style: TextStyle(
-                          fontSize: GlassConstants.fontBody,
-                          color: AppTheme.getTextPrimary(context))),
-                  const SizedBox(height: GlassConstants.spacingTiny),
-                  Text(
-                    '开启后双击游戏列表中的游戏将直接启动',
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontCaption,
-                        color: AppTheme.getTextSecondary(context)
-                            .withValues(alpha: 0.6)),
-                  ),
-                ],
-              ),
-            ),
-            Switch(
-              value: ref.watch(doubleClickLaunchProvider),
-              onChanged: (value) async {
-                ref.read(doubleClickLaunchProvider.notifier).state = value;
-                final prefs = ref.read(sharedPreferencesProvider);
-                await prefs.setBool('double_click_launch', value);
-              },
-              activeColor: AppTheme.getPrimaryColor(context),
-            ),
-          ],
+        SettingsSwitchTile(
+          title: '双击游戏卡片直接启动游戏',
+          description: '开启后双击游戏列表中的游戏将直接启动',
+          value: ref.watch(doubleClickLaunchProvider),
+          onChanged: (value) async {
+            ref.read(doubleClickLaunchProvider.notifier).state = value;
+            final prefs = ref.read(sharedPreferencesProvider);
+            await prefs.setBool('double_click_launch', value);
+          },
         ),
       ],
     );
@@ -1230,39 +1228,17 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '注册全局攻略浮窗快捷键',
       icon: Icons.keyboard_outlined,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('全局启用攻略浮窗快捷键',
-                      style: TextStyle(
-                          fontSize: GlassConstants.fontBody,
-                          color: AppTheme.getTextPrimary(context))),
-                  const SizedBox(height: GlassConstants.spacingTiny),
-                  Text(
-                    '开启后，浮窗快捷键（默认 CTRL+1 开关、CTRL+2 置顶、CTRL+↑/↓ 滚动）在游戏或其他软件中同样生效；若与其他软件快捷键冲突可关闭。修改按键组合在 管理 → 攻略浮窗快捷键',
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontCaption,
-                        color: AppTheme.getTextSecondary(context)
-                            .withValues(alpha: 0.6)),
-                  ),
-                ],
-              ),
-            ),
-            Switch(
-              value: _guideHotkeysEnabled,
-              onChanged: (value) async {
-                setState(() => _guideHotkeysEnabled = value);
-                final prefs = ref.read(sharedPreferencesProvider);
-                await prefs.setBool(
-                    GuideWindowService.hotkeysEnabledKey, value);
-                await ref.read(guideWindowServiceProvider).registerHotkeys();
-              },
-              activeColor: AppTheme.getPrimaryColor(context),
-            ),
-          ],
+        SettingsSwitchTile(
+          title: '全局启用攻略浮窗快捷键',
+          description:
+              '开启后，浮窗快捷键（默认 CTRL+1 开关、CTRL+2 置顶、CTRL+↑/↓ 滚动）在游戏或其他软件中同样生效；若与其他软件快捷键冲突可关闭。修改按键组合在 管理 → 攻略浮窗快捷键',
+          value: _guideHotkeysEnabled,
+          onChanged: (value) async {
+            setState(() => _guideHotkeysEnabled = value);
+            final prefs = ref.read(sharedPreferencesProvider);
+            await prefs.setBool(GuideWindowService.hotkeysEnabledKey, value);
+            await ref.read(guideWindowServiceProvider).registerHotkeys();
+          },
         ),
       ],
     );
@@ -1273,59 +1249,35 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '已玩游戏保留库中',
       icon: Icons.library_books_outlined,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('已玩游戏保留在游戏库中',
-                      style: TextStyle(
-                          fontSize: GlassConstants.fontControl,
-                          fontWeight: AppTypography.medium,
-                          color: AppTheme.getTextPrimary(context))),
-                  const SizedBox(height: GlassConstants.spacingTiny),
-                  Text(
-                    '开启后，玩过的游戏同时在"游戏"页面和"已玩"页面显示，并在游戏左上角标记"玩过"',
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontSmall,
-                        color: AppTheme.getTextSecondary(context)
-                            .withValues(alpha: 0.7)),
-                  ),
-                ],
-              ),
-            ),
-            Switch(
-              value: _keepPlayedInGames,
-              onChanged: (value) async {
-                setState(() => _keepPlayedInGames = value);
-                final prefs = ref.read(sharedPreferencesProvider);
-                await prefs.setBool(AppSettings.keepPlayedInGamesKey, value);
-                ref.invalidate(allGamesProvider);
+        SettingsSwitchTile(
+          title: '已玩游戏保留在游戏库中',
+          description: '开启后，玩过的游戏同时在"游戏"页面和"已玩"页面显示，并在游戏左上角标记"玩过"',
+          value: _keepPlayedInGames,
+          onChanged: (value) async {
+            setState(() => _keepPlayedInGames = value);
+            final prefs = ref.read(sharedPreferencesProvider);
+            await prefs.setBool(AppSettings.keepPlayedInGamesKey, value);
+            ref.invalidate(allGamesProvider);
 
-                // 如果关闭"已玩保留库中"，检查游戏页面的排序模式
-                if (!value) {
-                  final gameSortMode =
-                      prefs.getString('game_list_sort_mode_games');
-                  if (gameSortMode != null) {
-                    final sortMode = SortMode.values.firstWhere(
-                      (m) => m.name == gameSortMode,
-                      orElse: () => SortMode.addedTimeDesc,
-                    );
-                    // 如果当前排序是游玩时间或游玩时长，重置为添加时间
-                    if (sortMode == SortMode.lastPlayedTimeDesc ||
-                        sortMode == SortMode.lastPlayedTimeAsc ||
-                        sortMode == SortMode.playDurationDesc ||
-                        sortMode == SortMode.playDurationAsc) {
-                      await prefs.setString('game_list_sort_mode_games',
-                          SortMode.addedTimeDesc.name);
-                    }
-                  }
+            // 如果关闭"已玩保留库中"，检查游戏页面的排序模式
+            if (!value) {
+              final gameSortMode = prefs.getString('game_list_sort_mode_games');
+              if (gameSortMode != null) {
+                final sortMode = SortMode.values.firstWhere(
+                  (m) => m.name == gameSortMode,
+                  orElse: () => SortMode.addedTimeDesc,
+                );
+                // 如果当前排序是游玩时间或游玩时长，重置为添加时间
+                if (sortMode == SortMode.lastPlayedTimeDesc ||
+                    sortMode == SortMode.lastPlayedTimeAsc ||
+                    sortMode == SortMode.playDurationDesc ||
+                    sortMode == SortMode.playDurationAsc) {
+                  await prefs.setString(
+                      'game_list_sort_mode_games', SortMode.addedTimeDesc.name);
                 }
-              },
-              activeColor: AppTheme.getPrimaryColor(context),
-            ),
-          ],
+              }
+            }
+          },
         ),
       ],
     );
@@ -1336,38 +1288,15 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '收藏游戏优先排序',
       icon: Icons.favorite_border,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('收藏游戏优先显示',
-                      style: TextStyle(
-                          fontSize: GlassConstants.fontControl,
-                          fontWeight: AppTypography.medium,
-                          color: AppTheme.getTextPrimary(context))),
-                  const SizedBox(height: GlassConstants.spacingTiny),
-                  Text(
-                    '开启后，收藏的游戏会优先排在列表顶部',
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontSmall,
-                        color: AppTheme.getTextSecondary(context)
-                            .withValues(alpha: 0.7)),
-                  ),
-                ],
-              ),
-            ),
-            Switch(
-              value: _favoriteFirst,
-              onChanged: (value) async {
-                setState(() => _favoriteFirst = value);
-                final prefs = ref.read(sharedPreferencesProvider);
-                await prefs.setBool(AppSettings.favoriteFirstKey, value);
-              },
-              activeColor: AppTheme.getPrimaryColor(context),
-            ),
-          ],
+        SettingsSwitchTile(
+          title: '收藏游戏优先显示',
+          description: '开启后，收藏的游戏会优先排在列表顶部',
+          value: _favoriteFirst,
+          onChanged: (value) async {
+            setState(() => _favoriteFirst = value);
+            final prefs = ref.read(sharedPreferencesProvider);
+            await prefs.setBool(AppSettings.favoriteFirstKey, value);
+          },
         ),
       ],
     );
@@ -2107,39 +2036,16 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '无图模式',
       icon: Icons.image_not_supported_outlined,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('开启无图模式',
-                      style: TextStyle(
-                          fontSize: GlassConstants.fontControl,
-                          fontWeight: AppTypography.medium,
-                          color: AppTheme.getTextPrimary(context))),
-                  const SizedBox(height: GlassConstants.spacingTiny),
-                  Text(
-                    '开启后，游戏列表中的海报图片将不再显示，但详情页仍可正常查看图片',
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontSmall,
-                        color: AppTheme.getTextSecondary(context)
-                            .withValues(alpha: 0.7)),
-                  ),
-                ],
-              ),
-            ),
-            Switch(
-              value: _noImageMode,
-              onChanged: (value) async {
-                setState(() => _noImageMode = value);
-                final prefs = ref.read(sharedPreferencesProvider);
-                await prefs.setBool(AppSettings.noImageModeKey, value);
-                ref.read(noImageModeProvider.notifier).state = value;
-              },
-              activeColor: AppTheme.getPrimaryColor(context),
-            ),
-          ],
+        SettingsSwitchTile(
+          title: '开启无图模式',
+          description: '开启后，游戏列表中的海报图片将不再显示，但详情页仍可正常查看图片',
+          value: _noImageMode,
+          onChanged: (value) async {
+            setState(() => _noImageMode = value);
+            final prefs = ref.read(sharedPreferencesProvider);
+            await prefs.setBool(AppSettings.noImageModeKey, value);
+            ref.read(noImageModeProvider.notifier).state = value;
+          },
         ),
       ],
     );
@@ -2150,19 +2056,9 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '封面画质',
       icon: Icons.photo_size_select_large_outlined,
       children: [
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text('节省封面内存',
-              style: TextStyle(
-                  fontSize: GlassConstants.fontControl,
-                  color: AppTheme.getTextPrimary(context))),
-          subtitle: Text(
-            '默认关闭，使用原图清晰度。开启后降低列表和海报封面的分辨率，减少内存占用。切换立即生效，原图片文件保持不变。',
-            style: TextStyle(
-                fontSize: GlassConstants.fontSmall,
-                color: AppTheme.getTextSecondary(context)),
-          ),
-          activeThumbColor: AppTheme.getPrimaryColor(context),
+        SettingsSwitchTile(
+          title: '节省封面内存',
+          description: '默认关闭，使用原图清晰度。开启后降低列表和海报封面的分辨率，减少内存占用。切换立即生效，原图片文件保持不变。',
           value: ref.watch(coverMemorySavingProvider),
           onChanged: (value) async {
             final prefs = ref.read(sharedPreferencesProvider);
@@ -2180,19 +2076,9 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '减弱动效',
       icon: Icons.motion_photos_off_outlined,
       children: [
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text('减弱界面动效',
-              style: TextStyle(
-                  fontSize: GlassConstants.fontControl,
-                  color: AppTheme.getTextPrimary(context))),
-          subtitle: Text(
-            '关闭弹窗、页面和图片的过渡动画。',
-            style: TextStyle(
-                fontSize: GlassConstants.fontSmall,
-                color: AppTheme.getTextSecondary(context)),
-          ),
-          activeThumbColor: AppTheme.getPrimaryColor(context),
+        SettingsSwitchTile(
+          title: '减弱界面动效',
+          description: '关闭弹窗、页面和图片的过渡动画。',
           value: ref.watch(reduceMotionProvider),
           onChanged: (value) async {
             ref.read(reduceMotionProvider.notifier).state = value;
@@ -3063,33 +2949,15 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '自动更新',
       icon: Icons.update,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '自动检查更新',
-                    style: labelStyle,
-                  ),
-                  const SizedBox(height: GlassConstants.spacingTiny),
-                  Text(
-                    '启动软件时按设定频率检查新版本',
-                    style: secondaryStyle,
-                  ),
-                ],
-              ),
-            ),
-            Switch(
-              value: _autoUpdateEnabled,
-              onChanged: (value) async {
-                setState(() => _autoUpdateEnabled = value);
-                final prefs = ref.read(sharedPreferencesProvider);
-                await prefs.setBool(AppSettings.autoUpdateEnabledKey, value);
-              },
-            ),
-          ],
+        SettingsSwitchTile(
+          title: '自动检查更新',
+          description: '启动软件时按设定频率检查新版本',
+          value: _autoUpdateEnabled,
+          onChanged: (value) async {
+            setState(() => _autoUpdateEnabled = value);
+            final prefs = ref.read(sharedPreferencesProvider);
+            await prefs.setBool(AppSettings.autoUpdateEnabledKey, value);
+          },
         ),
         const SizedBox(height: GlassConstants.spacingMedium),
         Row(
@@ -3603,7 +3471,10 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     await prefs.setDouble('detail_font_size', _detailFontSize);
     await prefs.setBool(AppSettings.noImageModeKey, _noImageMode);
     await prefs.setBool(AppSettings.keepPlayedInGamesKey, _keepPlayedInGames);
+    await prefs.setBool(
+        AppSettings.scrapeReviewEnabledKey, _scrapeReviewEnabled);
     await prefs.flush();
+    ref.invalidate(scrapeReviewEnabledProvider);
 
     if (!mounted) return true;
 
@@ -3726,28 +3597,16 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '备份图片',
       icon: Icons.image_outlined,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '开启后会将游戏图片加入本地和 WebDAV 备份，可能导致备份包很大。云端仅上传新增或变化的图片。',
-                style: TextStyle(
-                  color: AppTheme.getTextSecondary(context),
-                  fontSize: GlassConstants.fontSmall,
-                ),
-              ),
-            ),
-            Switch(
-              value: _backupImages,
-              activeThumbColor: AppTheme.getPrimaryColor(context),
-              onChanged: (value) async {
-                setState(() => _backupImages = value);
-                final prefs = ref.read(sharedPreferencesProvider);
-                await prefs.setBool(AppSettings.backupImagesKey, value);
-                await prefs.flush();
-              },
-            ),
-          ],
+        SettingsSwitchTile(
+          title: '备份时包含游戏图片',
+          description: '本地和 WebDAV 备份包可能因此变大。云端仅上传新增或变化的图片。',
+          value: _backupImages,
+          onChanged: (value) async {
+            setState(() => _backupImages = value);
+            final prefs = ref.read(sharedPreferencesProvider);
+            await prefs.setBool(AppSettings.backupImagesKey, value);
+            await prefs.flush();
+          },
         ),
       ],
     );

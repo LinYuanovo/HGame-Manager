@@ -1,11 +1,16 @@
+import 'dart:ui' show SemanticsValidationResult;
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:path/path.dart' as path;
 
 import '../../../core/models/models.dart';
 import '../../../core/models/scrape_review_item.dart';
+import '../../../core/providers/providers.dart';
+import '../../../core/providers/scrape_review_provider.dart';
 import '../../../core/repositories/game_repository.dart';
 import '../../../core/repositories/tag_repository.dart';
 import '../../../core/services/scrape_review_service.dart';
@@ -13,6 +18,7 @@ import '../../../core/utils/proxy_client.dart';
 import '../../../scraper/parse_utils.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/scraped_image_cleanup_dialog.dart';
+import '../settings/settings_page.dart';
 
 Future<void> showScrapeReviewDialog({
   required BuildContext context,
@@ -22,22 +28,147 @@ Future<void> showScrapeReviewDialog({
   required GameRepository repository,
   required TagRepository tagRepository,
   VoidCallback? onChanged,
+  bool confirmationRequired = true,
+  void Function(int current, int total)? onProgress,
 }) async {
-  if (items.isEmpty) return;
+  if (items.isEmpty || !context.mounted) return;
+  final service =
+      ScrapeReviewService(repository: repository, tagRepository: tagRepository);
+  final singleEntry =
+      mode != ScrapeMode.scraperCenter && mode != ScrapeMode.batchAdd;
+  if (!confirmationRequired) {
+    final awaiting = items.where((item) =>
+        !item.applied && item.decision != ScrapeReviewDecision.discard);
+    final automatic = awaiting
+        .where((item) => !item.wasPresented && !item.recoveryRequired)
+        .toList();
+    final manual = awaiting
+        .where((item) => item.wasPresented || item.recoveryRequired)
+        .toList();
+    if (automatic.isNotEmpty) {
+      AppTheme.showGlassToast(context,
+          message: '正在保存刮削结果',
+          icon: Icons.save_outlined,
+          iconColor: AppTheme.getPrimaryColor(context));
+      await service.applyPending(automatic, configs,
+          shouldCancel: () => !context.mounted,
+          onChanged: onChanged,
+          onProgress: onProgress,
+          confirmImageCleanup: (item, count) => confirmScrapedImageCleanup(
+              context: context,
+              gameTitle: item.displayTitle,
+              imageCount: count));
+      if (!context.mounted) return;
+      final failed = automatic.where((item) => !item.applied).toList();
+      if (!singleEntry) {
+        AppTheme.showGlassToast(context,
+            message: [
+              '已保存 ${automatic.where((item) => item.applied).length} 项${failed.isEmpty ? '' : '，${failed.length} 项失败'}',
+              if (failed.isNotEmpty)
+                '${failed.first.displayTitle.isEmpty ? path.basename(failed.first.game.path) : failed.first.displayTitle}：${failed.first.applyError ?? failed.first.fetchError ?? failed.first.status}',
+              if (automatic.any((item) => item.notices.isNotEmpty) ||
+                  failed.length > 1)
+                '请在刮削结果中查看各项详情。',
+            ].join('\n'),
+            duration: const Duration(seconds: 8),
+            iconColor: failed.isEmpty &&
+                    !automatic.any((item) => item.notices.isNotEmpty)
+                ? AppTheme.successColor
+                : AppTheme.warningColor);
+      }
+    }
+    if (manual.isEmpty) return;
+    items = manual;
+  }
+  final container = ProviderScope.containerOf(context, listen: false);
+  for (final item in items) {
+    item.wasPresented = true;
+  }
+  final showHint =
+      container.read(scrapeReviewSessionProvider).takeSettingsHint();
+  final single = items.length == 1 && singleEntry;
+  if (single && items.single.decision == ScrapeReviewDecision.pending) {
+    items.single.decision = ScrapeReviewDecision.keep;
+  }
   await showAppDialog<void>(
     context: context,
     barrierDismissible: false,
     barrierColor: AppTheme.getDialogBarrierColor(context),
-    builder: (context) => ScrapeReviewDialog(
-      items: items,
-      configs: configs,
-      service: ScrapeReviewService(
-        repository: repository,
-        tagRepository: tagRepository,
-      ),
-      onChanged: onChanged,
-    ),
+    builder: (context) => Consumer(
+        builder: (context, ref, _) => ScrapeReviewDialog(
+              items: items,
+              configs: configs,
+              service: service,
+              singleItemMode: single,
+              showSettingsHint: showHint,
+              onOpenSettings: () =>
+                  showSettingsDialog(context, ref, targetItem: '刮削后确认结果'),
+              onChanged: onChanged,
+            )),
   );
+}
+
+Future<Game?> reviewSingleScrapeResult({
+  required BuildContext context,
+  required WidgetRef ref,
+  required Game game,
+  required GameInfo gameInfo,
+  required ScrapeMode mode,
+  required bool confirmationRequired,
+  List<String>? notices,
+  void Function(int current, int total)? onProgress,
+}) async {
+  if (!context.mounted) return null;
+  final pending = ref.read(scrapeReviewItemsProvider);
+  final samePath =
+      pending.where((item) => path.equals(item.game.path, game.path));
+  final item = samePath.where((entry) => entry.recoveryRequired).firstOrNull ??
+      samePath
+          .where((entry) =>
+              entry.wasPresented &&
+              entry.game.id == game.id &&
+              entry.mode == mode &&
+              entry.candidate?.sourceUrl == gameInfo.sourceUrl &&
+              !entry.applied &&
+              entry.decision != ScrapeReviewDecision.discard)
+          .firstOrNull ??
+      ScrapeReviewItem(game: game, candidate: gameInfo, mode: mode);
+  // 已进入确认流程的候选保留当时的选择，设置修改只作用于新任务。
+  ref.read(scrapeReviewItemsProvider.notifier).state = [
+    ...pending.where((entry) =>
+        entry != item &&
+        (!path.equals(entry.game.path, game.path) ||
+            (entry.wasPresented &&
+                !entry.applied &&
+                entry.decision != ScrapeReviewDecision.discard))),
+    item,
+  ];
+  await showScrapeReviewDialog(
+      context: context,
+      items: [item],
+      mode: mode,
+      configs: ref.read(scrapeModeConfigsProvider),
+      repository: ref.read(gameRepositoryProvider),
+      tagRepository: ref.read(tagRepositoryProvider),
+      confirmationRequired: confirmationRequired,
+      onProgress: onProgress,
+      onChanged: () {
+        if (!context.mounted) return;
+        ref.read(scrapeReviewItemsProvider.notifier).state =
+            List.of(ref.read(scrapeReviewItemsProvider));
+        ref.invalidate(allGamesProvider);
+        ref.invalidate(favoriteGamesProvider);
+        ref.invalidate(playedGamesProvider);
+        ref.invalidate(clearedGamesProvider);
+        ref.invalidate(gamesByTagProvider);
+        ref.invalidate(allTagsProvider);
+        ref.invalidate(allSeriesProvider);
+      });
+  notices?.addAll(item.notices);
+  if (!item.applied && !item.wasPresented && context.mounted) {
+    throw StateError(item.applyError ?? item.fetchError ?? item.status);
+  }
+  return item.applied ? item.game : null;
 }
 
 class ScrapeReviewDialog extends StatefulWidget {
@@ -45,6 +176,9 @@ class ScrapeReviewDialog extends StatefulWidget {
   final ScrapeModeConfigs configs;
   final ScrapeReviewService service;
   final VoidCallback? onChanged;
+  final bool singleItemMode;
+  final bool showSettingsHint;
+  final Future<void> Function()? onOpenSettings;
 
   const ScrapeReviewDialog({
     super.key,
@@ -52,6 +186,9 @@ class ScrapeReviewDialog extends StatefulWidget {
     required this.configs,
     required this.service,
     this.onChanged,
+    this.singleItemMode = false,
+    this.showSettingsHint = false,
+    this.onOpenSettings,
   });
 
   @override
@@ -61,6 +198,7 @@ class ScrapeReviewDialog extends StatefulWidget {
 class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
   final _selected = <ScrapeReviewItem>{};
   final _destination = TextEditingController();
+  final _titles = <ScrapeReviewItem, TextEditingController>{};
   int _activeIndex = 0;
   bool _busy = false;
   bool _pickingFolder = false;
@@ -68,6 +206,7 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
   String? _feedback;
   String? _progress;
   String? _destinationError;
+  VoidCallback? _dismissHint;
 
   double get _controlHeight =>
       LayoutConstants.controlHeight +
@@ -85,8 +224,32 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
       .length;
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.showSettingsHint && widget.onOpenSettings != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _dismissHint = AppTheme.showGlassToast(context,
+            message: '可在设置中关闭刮削结果确认，后续刮削将自动保存。',
+            icon: Icons.info_outline,
+            iconColor: AppTheme.getPrimaryColor(context),
+            duration: const Duration(seconds: 8),
+            maxLines: null,
+            actionLabel: '前往设置', onAction: () {
+          if (mounted && !_locked && ModalRoute.of(context)?.isCurrent == true)
+            widget.onOpenSettings!();
+        });
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    _dismissHint?.call();
     _destination.dispose();
+    for (final controller in _titles.values) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
@@ -104,7 +267,7 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
       item.decision = decision;
       item.applyError = null;
     }
-    _changed();
+    setState(() {});
   }
 
   void _decideActive(ScrapeReviewDecision decision) {
@@ -157,6 +320,9 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
           failed++;
         }
         _changed();
+      }
+      if (mounted && widget.singleItemMode && saved == 1 && failed == 0) {
+        Navigator.of(context).pop();
       }
     } finally {
       if (mounted) {
@@ -252,8 +418,12 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
           elevation: 0,
           insetPadding: const EdgeInsets.all(GlassConstants.spacingLarge),
           child: GlassContainer(
-            width: LayoutConstants.reviewDialogWidth,
-            height: LayoutConstants.reviewDialogHeight,
+            width: widget.singleItemMode
+                ? LayoutConstants.batchImportDialogWidth
+                : LayoutConstants.reviewDialogWidth,
+            height: widget.singleItemMode
+                ? LayoutConstants.batchImportDialogHeight
+                : LayoutConstants.reviewDialogHeight,
             color: AppTheme.getSurfaceColor(context),
             padding: const EdgeInsets.all(GlassConstants.spacingLarge),
             child: Column(
@@ -263,29 +433,36 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
                   children: [
                     Expanded(
                       child: Text('确认刮削结果',
-                          style: TextStyle(
-                            color: AppTheme.getTextPrimary(context),
-                            fontSize: GlassConstants.fontHeading,
-                            fontWeight: AppTypography.bold,
-                          )),
+                          style: AppTypography.dialogTitle(context)),
+                    ),
+                    IconButton(
+                      tooltip: '刮削确认设置',
+                      onPressed: _locked ? null : widget.onOpenSettings,
+                      icon: const Icon(Icons.settings_outlined,
+                          size: GlassConstants.iconControl),
                     ),
                     IconButton(
                       tooltip: '关闭，稍后继续确认',
                       onPressed: _locked ? null : () => Navigator.pop(context),
-                      icon: const Icon(Icons.close),
+                      icon: const Icon(Icons.close,
+                          size: GlassConstants.iconControl),
                     ),
                   ],
                 ),
-                Text('逐项核对后标记保留或放弃，再保存已保留的结果。放弃将保留游戏原有资料。',
+                Text(
+                    widget.singleItemMode
+                        ? '核对资料和游戏名称后保存。'
+                        : '逐项核对后标记保留或放弃，再保存已保留的结果。放弃将保留游戏原有资料。',
                     style: TextStyle(
                       color: AppTheme.getTextSecondary(context),
                       fontSize: GlassConstants.fontBody,
                     )),
                 const SizedBox(height: GlassConstants.spacingSmall),
-                _buildSelectionTools(),
+                if (!widget.singleItemMode) _buildSelectionTools(),
                 const SizedBox(height: GlassConstants.spacingSmall),
                 Expanded(
                   child: LayoutBuilder(builder: (context, constraints) {
+                    if (widget.singleItemMode) return _buildPreview();
                     if (constraints.maxWidth >=
                         LayoutConstants.reviewSplitWidth) {
                       return Row(
@@ -311,7 +488,7 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
                 ),
                 const SizedBox(height: GlassConstants.spacingSmall),
                 if (_progress != null) ...[
-                  const LinearProgressIndicator(),
+                  const AppLinearProgress(),
                   const SizedBox(height: GlassConstants.spacingSmall),
                   Text(_progress!,
                       style: TextStyle(
@@ -334,9 +511,10 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
                     onChanged: _locked
                         ? null
                         : (value) => setState(() => _organize = value ?? false),
-                    title: const Text('保存后按现有刮削设置重命名、整理目录'),
+                    title: Text('保存后按现有刮削设置重命名、整理目录',
+                        style: AppTypography.control(context)),
                   ),
-                _buildMoveForm(),
+                if (!widget.singleItemMode) _buildMoveForm(),
                 const SizedBox(height: GlassConstants.spacingSmall),
                 Wrap(
                   alignment: WrapAlignment.end,
@@ -344,24 +522,28 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
                   spacing: GlassConstants.spacingSmall,
                   runSpacing: GlassConstants.spacingSmall,
                   children: [
-                    Text(
-                        '${widget.items.length} 项 · '
-                        '已保存 ${widget.items.where((item) => item.applied).length} 项 · '
-                        '待保存 $_saveCount 项',
-                        style: TextStyle(
-                          color: AppTheme.getTextSecondary(context),
-                          fontSize: GlassConstants.fontBody,
-                        )),
-                    TextButton(
+                    if (!widget.singleItemMode)
+                      Text(
+                          '${widget.items.length} 项 · '
+                          '已保存 ${widget.items.where((item) => item.applied).length} 项 · '
+                          '待保存 $_saveCount 项',
+                          style: TextStyle(
+                            color: AppTheme.getTextSecondary(context),
+                            fontSize: GlassConstants.fontBody,
+                          )),
+                    OutlinedButton(
+                      style: AppButtonStyles.outline(
+                          color: AppTheme.getTextSecondary(context)),
                       onPressed: _locked ? null : () => Navigator.pop(context),
                       child: const Text('稍后继续'),
                     ),
-                    FilledButton.icon(
+                    ElevatedButton.icon(
                       key: const ValueKey('save-reviewed-results'),
                       onPressed: _locked || _saveCount == 0 ? null : _save,
                       icon: const Icon(Icons.save_outlined,
                           size: GlassConstants.iconAction),
-                      label: Text('保存已保留（$_saveCount）'),
+                      label: Text(
+                          widget.singleItemMode ? '保存' : '保存已保留（$_saveCount）'),
                     ),
                   ],
                 ),
@@ -467,8 +649,12 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
               item.originalGame.title ?? path.basename(item.originalGame.path),
               maxLines: 2,
               overflow: TextOverflow.ellipsis),
-          subtitle: Text(item.candidate?.title ?? item.fetchError ?? '未取得候选资料',
-              maxLines: 2, overflow: TextOverflow.ellipsis),
+          subtitle: Text(
+              item.candidate != null
+                  ? item.displayTitle
+                  : item.fetchError ?? '未取得候选资料',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis),
           trailing: Text(item.status,
               style: TextStyle(
                 fontSize: GlassConstants.fontSmall,
@@ -494,40 +680,46 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            IconButton(
-              tooltip: '上一项',
-              onPressed: _locked || _activeIndex == 0
-                  ? null
-                  : () => setState(() => _activeIndex--),
-              icon: const Icon(Icons.chevron_left),
-            ),
-            Expanded(
-                child: Text(
-                    '${_activeIndex + 1}/${widget.items.length} · ${item.status}',
-                    textAlign: TextAlign.center)),
-            IconButton(
-              tooltip: '下一项',
-              onPressed: _locked || _activeIndex == widget.items.length - 1
-                  ? null
-                  : () => setState(() => _activeIndex++),
-              icon: const Icon(Icons.chevron_right),
-            ),
-          ],
-        ),
+        if (!widget.singleItemMode)
+          Row(
+            children: [
+              IconButton(
+                tooltip: '上一项',
+                onPressed: _locked || _activeIndex == 0
+                    ? null
+                    : () => setState(() => _activeIndex--),
+                icon: const Icon(Icons.chevron_left),
+              ),
+              Expanded(
+                  child: Text(
+                      '${_activeIndex + 1}/${widget.items.length} · ${item.status}',
+                      textAlign: TextAlign.center)),
+              IconButton(
+                tooltip: '下一项',
+                onPressed: _locked || _activeIndex == widget.items.length - 1
+                    ? null
+                    : () => setState(() => _activeIndex++),
+                icon: const Icon(Icons.chevron_right),
+              ),
+            ],
+          ),
         Expanded(
           child: SingleChildScrollView(
             key: ValueKey('review-preview-$_activeIndex'),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _detail(
-                    '原游戏',
-                    item.originalGame.title ??
-                        path.basename(item.originalGame.path)),
-                _detail('当前目录', item.game.path),
+                if (!widget.singleItemMode)
+                  _detail(
+                      '原游戏',
+                      item.originalGame.title ??
+                          path.basename(item.originalGame.path)),
                 _detail('候选标题', info?.title ?? '未取得'),
+                if (info != null) ...[
+                  _buildTitleEditor(item),
+                  const SizedBox(height: GlassConstants.spacingSmall),
+                ],
+                _detail('当前目录', item.game.path),
                 _detail('来源', info?.sourceUrl ?? item.game.sourceUrl ?? ''),
                 if (info?.maker != null) _detail('厂商', info!.maker!),
                 if (info != null)
@@ -602,40 +794,110 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
           ),
         ),
         const SizedBox(height: GlassConstants.spacingSmall),
-        Wrap(
-          alignment: WrapAlignment.end,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: GlassConstants.spacingSmall,
-          runSpacing: GlassConstants.spacingSmall,
-          children: [
-            if (!item.applied && item.decision != ScrapeReviewDecision.pending)
-              TextButton(
-                onPressed: _locked
+        if (!widget.singleItemMode)
+          Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: GlassConstants.spacingSmall,
+            runSpacing: GlassConstants.spacingSmall,
+            children: [
+              if (!item.applied &&
+                  item.decision != ScrapeReviewDecision.pending)
+                TextButton(
+                  onPressed: _locked
+                      ? null
+                      : () => _decide([item], ScrapeReviewDecision.pending),
+                  child: const Text('重新判断'),
+                ),
+              OutlinedButton(
+                key: const ValueKey('discard-review-item'),
+                onPressed: _locked || item.applied || item.recoveryRequired
                     ? null
-                    : () => _decide([item], ScrapeReviewDecision.pending),
-                child: const Text('重新判断'),
+                    : () => _decideActive(ScrapeReviewDecision.discard),
+                child: const Text('放弃此项'),
               ),
-            OutlinedButton(
-              key: const ValueKey('discard-review-item'),
-              onPressed: _locked || item.applied || item.recoveryRequired
-                  ? null
-                  : () => _decideActive(ScrapeReviewDecision.discard),
-              child: const Text('放弃此项'),
-            ),
-            FilledButton(
-              key: const ValueKey('keep-review-item'),
-              onPressed: _locked ||
-                      item.applied ||
-                      !item.canKeep ||
-                      item.recoveryRequired
-                  ? null
-                  : () => _decideActive(ScrapeReviewDecision.keep),
-              child: const Text('保留此项'),
-            ),
-          ],
-        ),
+              FilledButton(
+                key: const ValueKey('keep-review-item'),
+                onPressed: _locked ||
+                        item.applied ||
+                        !item.canKeep ||
+                        item.recoveryRequired
+                    ? null
+                    : () => _decideActive(ScrapeReviewDecision.keep),
+                child: const Text('保留此项'),
+              ),
+            ],
+          ),
       ],
     );
+  }
+
+  Widget _buildTitleEditor(ScrapeReviewItem item) {
+    final enabled = !_locked && !item.applied && !item.recoveryRequired;
+    final controller = _titles.putIfAbsent(
+        item, () => TextEditingController(text: item.displayTitle));
+    final invalid = item.displayTitle.trim().isEmpty;
+    final hint = invalid
+        ? '游戏名称不能为空'
+        : item.customTitle == null
+            ? '可修改为自己的名称'
+            : '手动名称将在重刮和翻译时保留';
+    final hintStyle = AppTypography.supporting(context);
+    const errorBorder = OutlineInputBorder(
+        borderRadius:
+            BorderRadius.all(Radius.circular(GlassConstants.radiusMedium)),
+        borderSide: BorderSide(color: AppTheme.errorColor));
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      SizedBox(
+          height: _controlHeight,
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Expanded(
+                child: Semantics(
+                    validationResult: invalid
+                        ? SemanticsValidationResult.invalid
+                        : SemanticsValidationResult.none,
+                    child: TextField(
+                      key: const ValueKey('review-game-title'),
+                      controller: controller,
+                      contextMenuBuilder: buildAppEditableTextContextMenu,
+                      enabled: enabled,
+                      style: AppTypography.control(context),
+                      textAlignVertical: TextAlignVertical.center,
+                      decoration: InputDecoration(
+                          labelText: '游戏名称',
+                          labelStyle: AppTypography.control(context).copyWith(
+                              color: invalid
+                                  ? AppTheme.errorColor
+                                  : AppTheme.getTextSecondary(context)),
+                          enabledBorder: invalid ? errorBorder : null,
+                          focusedBorder: invalid ? errorBorder : null),
+                      onChanged: (value) =>
+                          setState(() => item.editTitle(value)),
+                    ))),
+            const SizedBox(width: GlassConstants.spacingCompact),
+            OutlinedButton.icon(
+              style: AppButtonStyles.inputAction,
+              onPressed: !enabled || item.customTitle == null
+                  ? null
+                  : () => setState(() {
+                        item.restoreTitle();
+                        controller.text = item.displayTitle;
+                      }),
+              icon: const Icon(Icons.restore, size: GlassConstants.iconAction),
+              label: const Text('恢复使用抓取名称'),
+            ),
+          ])),
+      Padding(
+          padding: const EdgeInsets.only(
+              left: GlassConstants.spacingMedium,
+              top: GlassConstants.spacingTiny),
+          child: Semantics(
+              liveRegion: invalid,
+              child: Text(hint,
+                  style: invalid
+                      ? hintStyle.copyWith(color: AppTheme.errorColor)
+                      : hintStyle))),
+    ]);
   }
 
   Widget _detail(String label, String value) {
@@ -675,11 +937,12 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
         key: const ValueKey('review-move-destination'),
         controller: _destination,
         enabled: !_locked,
-        style: const TextStyle(fontSize: GlassConstants.fontControl),
+        style: AppTypography.control(context),
         textAlignVertical: TextAlignVertical.center,
         decoration: InputDecoration(
           labelText: '移动所选游戏到文件夹',
-          labelStyle: const TextStyle(fontSize: GlassConstants.fontControl),
+          labelStyle: AppTypography.control(context)
+              .copyWith(color: AppTheme.getTextSecondary(context)),
           isDense: true,
           contentPadding: const EdgeInsets.symmetric(
               horizontal: GlassConstants.spacingMedium,
@@ -805,10 +1068,12 @@ class _ReviewImageState extends State<_ReviewImage> {
         builder: (context, snapshot) {
           if (snapshot.hasError) return _error();
           if (!snapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
+            return const AppSkeleton(
+                layout: SkeletonLayout.image, label: '正在加载候选图片');
           }
           return Image.memory(snapshot.data!,
               fit: BoxFit.contain,
+              frameBuilder: appImageFrameBuilder,
               semanticLabel: '候选图片 ${widget.index + 1}',
               errorBuilder: (context, error, stackTrace) => _error());
         },

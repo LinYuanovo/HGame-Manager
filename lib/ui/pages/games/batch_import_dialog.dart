@@ -210,6 +210,7 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
     final container = ProviderScope.containerOf(context, listen: false);
 
     setState(() => _importing = true);
+    final confirmationRequired = container.read(scrapeReviewEnabledProvider);
 
     int successCount = 0;
     int failCount = 0;
@@ -265,7 +266,8 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
     }
     if (mounted) {
       widget.onImportComplete();
-      if (_reviewItems.isNotEmpty) await _confirmScrapeResults();
+      if (_reviewItems.isNotEmpty)
+        await _confirmScrapeResults(confirmationRequired: confirmationRequired);
     }
   }
 
@@ -274,7 +276,7 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
         return item.selected &&
             item.source != _BatchScrapeSource.none &&
             review != null &&
-            !review.canKeep &&
+            !review.hasCandidate &&
             !review.applied &&
             !review.recoveryRequired;
       }).toList();
@@ -283,6 +285,7 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
     final failedItems = _failedScrapeItems;
     if (_importing || _reviewOpen || failedItems.isEmpty) return;
     final container = ProviderScope.containerOf(context, listen: false);
+    final confirmationRequired = container.read(scrapeReviewEnabledProvider);
     setState(() {
       _importing = true;
       for (final item in failedItems) {
@@ -304,11 +307,11 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
               item.selected &&
               ((item.source == _BatchScrapeSource.none &&
                       item.status.startsWith('失败:')) ||
-                  (item.reviewItem != null && !item.reviewItem!.canKeep)))
+                  (item.reviewItem != null && !item.reviewItem!.hasCandidate)))
           .length;
       _updateReviewStatuses();
     });
-    await _confirmScrapeResults();
+    await _confirmScrapeResults(confirmationRequired: confirmationRequired);
   }
 
   Future<void> _processQueue(
@@ -399,7 +402,7 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
     for (final review in container.read(scrapeReviewItemsProvider)) {
       if (path.equals(review.game.path, gamePath) &&
           (review.recoveryRequired ||
-              (review.canKeep &&
+              (review.hasCandidate &&
                   !review.applied &&
                   review.decision != ScrapeReviewDecision.discard))) {
         return review;
@@ -424,7 +427,7 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
     ];
   }
 
-  Future<void> _confirmScrapeResults() async {
+  Future<void> _confirmScrapeResults({bool confirmationRequired = true}) async {
     if (_importing || _reviewOpen) return;
     setState(() => _reviewOpen = true);
     try {
@@ -438,6 +441,7 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
         configs: configs,
         repository: container.read(gameRepositoryProvider),
         tagRepository: container.read(tagRepositoryProvider),
+        confirmationRequired: confirmationRequired,
         onChanged: () {
           container.read(scrapeReviewItemsProvider.notifier).state =
               List.of(container.read(scrapeReviewItemsProvider));
@@ -502,7 +506,11 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
     }
     return Game(
       path: folderPath,
-      title: metadata['title'] as String? ?? path.basename(folderPath),
+      title: metadata['custom_title'] as String? ??
+          metadata['title'] as String? ??
+          path.basename(folderPath),
+      customTitle: metadata['custom_title'] as String?,
+      scrapedTitle: metadata['scraped_title'] as String?,
       version: metadata['version'] as String?,
       intro: metadata['intro'] as String?,
       features: metadata['features'] as String?,
@@ -554,6 +562,8 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
         .migrateGameDirectory(folderPath);
 
     String? title;
+    String? customTitle;
+    String? scrapedTitle;
     String? version;
     String? intro;
     String? sourceUrl;
@@ -564,6 +574,8 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
         final content = await metadataFile.readAsString();
         final map = jsonDecode(content) as Map<String, dynamic>;
         title = map['title'] as String?;
+        customTitle = map['custom_title'] as String?;
+        scrapedTitle = map['scraped_title'] as String?;
         version = map['version'] as String?;
         intro = map['intro'] as String?;
         sourceUrl = map['source_url'] as String?;
@@ -584,7 +596,9 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
 
     final game = Game(
       path: folderPath,
-      title: title ?? path.basename(folderPath),
+      customTitle: customTitle,
+      scrapedTitle: scrapedTitle,
+      title: customTitle ?? title ?? path.basename(folderPath),
       version: version,
       intro: intro,
       sourceUrl: sourceUrl,

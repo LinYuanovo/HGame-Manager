@@ -6,6 +6,7 @@ import '../../../core/models/metadata_translation_config.dart';
 import '../../../core/services/metadata_translation_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_dropdown.dart';
+import 'settings_switch_tile.dart';
 
 class MetadataTranslationSettings extends StatefulWidget {
   final MetadataTranslationConfig config;
@@ -161,23 +162,16 @@ class _MetadataTranslationSettingsState
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        SwitchListTile(
+        SettingsSwitchTile(
           key: const ValueKey('metadata-translation-enabled'),
-          contentPadding: EdgeInsets.zero,
-          title: Text('刮削后自动翻译为简体中文',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    fontSize: GlassConstants.fontControl,
-                    color: AppTheme.getTextPrimary(context),
-                  )),
+          title: '刮削后自动翻译为简体中文',
+          description: '翻译标题、简介、特点、更新日志和标签，保留原文供详情页切换查看。',
           value: widget.config.enabled,
           onChanged: (value) => _change(enabled: value),
         ),
-        Text('翻译标题、简介、特点、更新日志和标签，保留原文供详情页切换查看。', style: secondary),
         AnimatedSize(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : GlassConstants.animFast,
-          curve: GlassConstants.animCurve,
+          duration: AppMotion.duration(context, AppMotion.fast),
+          curve: AppMotion.curve,
           alignment: Alignment.topLeft,
           child: widget.config.enabled
               ? Column(
@@ -205,7 +199,7 @@ class _MetadataTranslationSettingsState
                         widget.config.provider == 'llm'
                             ? '正式翻译时，LLM 不可用会尝试 Google；全部失败时保留原文。'
                             : 'Google 翻译无需密钥，使用应用的网络代理设置。',
-                        style: secondary),
+                        style: AppTypography.settingHint(context)),
                     if (widget.config.provider == 'llm') ...[
                       _field(_baseUrl, '接口地址',
                           hint: 'https://服务地址/v1 或完整 chat/completions 地址'),
@@ -217,7 +211,7 @@ class _MetadataTranslationSettingsState
                     ],
                     const SizedBox(height: GlassConstants.spacingMedium),
                     Text('启用后会将游戏文字发送到翻译服务。修改后点击设置页底部“保存”生效。',
-                        style: secondary),
+                        style: AppTypography.settingHint(context)),
                     const SizedBox(height: GlassConstants.spacingSmall),
                     Align(
                       alignment: Alignment.centerLeft,

@@ -87,7 +87,14 @@ class MetadataTranslationService {
     void Function(String message)? onNotice,
   }) async {
     if (!config.enabled || originalFrom(metadata) != null) return metadata;
-    final document = _TranslationDocument(metadata);
+    final customTitle = metadata['custom_title'] as String?;
+    final automaticMetadata = customTitle == null
+        ? metadata
+        : {
+            ...metadata,
+            'title': metadata['scraped_title'],
+          };
+    final document = _TranslationDocument(automaticMetadata);
     if (document.texts.isEmpty) return metadata;
 
     var provider = config.provider;
@@ -115,8 +122,15 @@ class MetadataTranslationService {
     }
 
     final result = document.apply(translated);
+    if (metadata.containsKey('scraped_title')) {
+      result['scraped_title'] = result['title'];
+    }
+    if (customTitle != null) result['title'] = customTitle;
     result[metadataKey] = {
-      'original': Map<String, dynamic>.from(metadata)..remove(metadataKey),
+      'original': Map<String, dynamic>.from(automaticMetadata)
+        ..remove('custom_title')
+        ..remove('scraped_title')
+        ..remove(metadataKey),
       'provider': provider,
       'target_language': 'zh-CN',
       'translated_at': DateTime.now().toIso8601String(),
