@@ -1,6 +1,6 @@
 # HGame-Manager 界面与操作链交接
 
-**接手位置：K01–K05、K08–K14 已本地提交。下一项是 K15 攻略浮窗配图恢复。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
+**接手位置：K01–K05、K08–K15 已本地提交。K06 等待刮削离页策略 D3；K07 的任务结束处理已提交，用户退出策略仍待 D4。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
 
 ## 工作区与最短接手路径
 
@@ -49,7 +49,7 @@
 | K12 | 已本地提交 `da0b2d5` | [评论预览组件](../../test/ui/widgets/review_preview_button_test.dart)与[Windows 真实详情](../../integration_test/review_preview_windows_test.dart)覆盖停留、键盘、窄窗、主题、复制与保存回读。 |
 | K13 | 已本地提交 | [共享网格](../../test/ui/widgets/app_reorder_grid_test.dart)、[分类偏好](../../test/ui/pages/categories/categories_reorder_test.dart)与[Windows 图库和分类](../../integration_test/reorder_windows_test.dart)分别验证插入线位置、提交次数、封面身份及实际回读。 |
 | K14 | 已本地提交，保留同工具互斥 | [按钮、双击、右键与键盘专项](../../test/ui/pages/tools/tool_launch_test.dart)、[Windows 进程回归](../../integration_test/tool_launch_windows_test.dart)。 |
-| K15 | 待实施 | 本地/远程图失效、修复/重试后正文和位置保持，子窗关闭不影响主窗 |
+| K15 | 已本地提交 | [图片状态](../../test/ui/windows/guide_inline_image_test.dart)、[文件与回环请求](../../integration_test/guide_inline_image_windows_test.dart)、[主窗调用真实子窗](../../test/native/guide_window_smoke.dart)分层验收。 |
 
 ### 2026-11-26 首轮独立验收
 
@@ -118,6 +118,16 @@
 | 修改前 | 修改后 |
 | --- | --- |
 | ![原工具卡](../validation/images/k14-tools-before.png) | ![带启动按钮的工具卡](../validation/images/k14-tools-after.png) |
+
+### 第八轮：攻略浮窗配图
+
+工具启动（`d793ab3`）之后，配图加载失败只占用原图的位置。Windows 测试使用临时目录和回环图片服务：文件缺失、文件损坏后在原路径修复、503 后手动重试，以及切换游戏后旧响应迟到均已验证。正常图片仍按自身比例显示，并沿用原预览入口。深色窗口在同一尺寸和同一段正文下实测如下。
+
+| 修改前 | 修改后 |
+| --- | --- |
+| ![原先直接略过配图](../validation/images/k15-guide-before.png) | ![缺失配图在原位置提示并提供重试](../validation/images/k15-guide-after.png) |
+
+独立候选通过 13 项图片状态和攻略搜索组件回归、3 项 Windows 图片回归。另以 `flutter build windows --debug --no-pub -t test/native/guide_window_smoke.dart` 构建双引擎用例：将 `HGM_GUIDE_SMOKE_DIR` 指向系统临时目录中以 `hgm-guide-smoke-` 开头的新目录，运行生成的 EXE，检查该目录的 `result.json`。主窗创建子窗、切换两份攻略后仍为同一窗口，两个滚动比例分别约为 0.086、0.172；首次图、次图、再访首图共请求三次。置顶状态、预设透明度 0.9 和字号 19 均保留，关闭子窗后主窗仍响应。该用例禁用系统全局热键注册；未验证实体键盘的系统热键冲突、多屏 DPI 或读屏器。
 
 ## 验证指引
 

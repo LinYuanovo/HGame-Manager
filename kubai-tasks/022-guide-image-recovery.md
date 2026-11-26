@@ -2,7 +2,9 @@
 
 目标：在攻略里读到两段文字之间的图时，能分辨原稿没有图，还是图没有载入。[计划](../docs/reviews/kubai-ui-implementation-plan-2026-11-26.md) · [Kubai 022](https://vibedesign.tips/022-empty-states/)。
 
-**依据。** [独立攻略窗口的图片组件](../lib/ui/windows/guide_window.dart#L712)在本地文件不存在时返回零尺寸，本地解码失败和远程加载失败也直接收起。父窗的攻略获取已有过时响应保护；二者不能互相代验。
+**修改前。** 本地文件缺失、解码失败和远程加载失败都直接收起图片；父窗的攻略获取已有过时响应保护，但不能证明子窗图片也受保护。
+
+**交付。** [攻略浮窗](../lib/ui/windows/guide_window.dart)保留原有正常图片布局和预览入口，[内联配图](../lib/ui/windows/guide_inline_image.dart)在对应图位提示恢复操作。[Windows 专项](../integration_test/guide_inline_image_windows_test.dart)检查同路径修复、回环请求次数、切换游戏及旧图迟到。
 
 **实施顺序。** 仅失败图位显示小尺寸说明：本地缺失提示到详情检查配图，文件修复后可重新读取；暂时性网络失败可就地重试。保留正文、阅读顺序、滚动位置和焦点；访问失败不反复自动请求。详情图片查看器、确认窗的候选图已有各自失败表现，抽查一致性，不把整页替换成错误。
 

@@ -188,7 +188,7 @@ build/windows/x64/runner/Release/hgame_manager.exe
 - **信息存储**：网盘链接、解压码按钮双击复制
 - **编辑模式**：可编辑版本号、标签、下载地址、解压码等
 - **检查更新**：根据已有版本号检查更新
-- **攻略浮窗**：独立窗口查看攻略，支持置顶、调整字号和全局快捷键
+- **攻略浮窗**：独立窗口查看攻略，支持置顶、调整字号和全局快捷键；缺失或损坏的配图在原位置提示，可单独重新加载
 
 ![游戏详情页面](https://raw.githubusercontent.com/LinYuanovo/pic_bed/refs/heads/main/HGame-Manager/game_detail_page.png)
 

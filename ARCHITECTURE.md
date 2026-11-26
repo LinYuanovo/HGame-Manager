@@ -489,6 +489,7 @@ enum NavRoute {
   - 置顶：默认 CTRL+2
   - 上滑/下滑：默认 CTRL+↑/↓（步长 300px）
 - 主窗口通过 `WindowController.invokeMethod` 转发 updateContent/scroll/togglePin/closeWindow/focus；子窗口关闭时回调 `guideWindowClosed`
+- `GuideInlineImage` 按游戏、图位和路径识别请求。可读取的图保留原比例和预览入口；失败仅影响该图位，用户重试时清除相应图片缓存，切换游戏后丢弃旧请求结果。
 
 ## UI 组件
 
