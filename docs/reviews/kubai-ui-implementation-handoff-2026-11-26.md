@@ -1,6 +1,6 @@
 # HGame-Manager 界面与操作链交接
 
-**接手位置：K01–K05、K08、K09/K10 已本地提交；第四批为 K11。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
+**接手位置：K01–K05、K08–K11 已本地提交；第五批 K12 已在工作区实施。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
 
 ## 工作区与最短接手路径
 
@@ -45,8 +45,8 @@
 | K08 | 已本地提交 `3d4cfa2` | [游戏及复用列表](../../test/ui/widgets/library_search_states_test.dart)、[分类](../../test/ui/pages/categories/categories_search_states_test.dart)、[攻略](../../test/ui/pages/games/guide_search_loading_test.dart)、[刮削清单](../../test/ui/pages/scraper/scraper_scan_states_test.dart)均有经实际控件触发的回归；详情见第二轮验收。 |
 | K09 | 已本地提交 `93f9d8c` | [退出守卫](../../test/ui/widgets/draft_exit_guard_test.dart)验证遮罩、Esc、返回及嵌套关窗；[详情](../../integration_test/detail_draft_windows_test.dart)与[图库](../../integration_test/gallery_draft_windows_test.dart)比对真实 SQLite、临时游戏目录和元数据。 |
 | K10 | 已本地提交 `93f9d8c` | [设置表单](../../test/ui/pages/settings/settings_commit_draft_test.dart)区分即时与待保存项、校验首错、失败重试；[Windows 设置](../../integration_test/settings_draft_windows_test.dart)验证关窗保稿、重开配置与回环代理测试。见六组[设置说明](../guide/settings.md)。 |
-| K11 | 第四批工作区已实施 | [操作提示专项](../../test/ui/widgets/glass_toast_test.dart)与[Windows 主题和键盘验收](../../integration_test/feedback_style_windows_test.dart)；列表和详情保留就地结果，存档快照过期时先重新读取。 |
-| K12 | 待实施 | 悬停、离开宽限、键盘与 Esc 回焦、单击完整评论/双击复制、减弱动效 |
+| K11 | 已本地提交 `756f306` | [操作提示专项](../../test/ui/widgets/glass_toast_test.dart)与[Windows 主题和键盘验收](../../integration_test/feedback_style_windows_test.dart)；列表和详情保留就地结果，存档快照过期时先重新读取。 |
+| K12 | 已实施并通过专项；未提交 | [评论预览组件](../../test/ui/widgets/review_preview_button_test.dart)与[Windows 真实详情](../../integration_test/review_preview_windows_test.dart)覆盖停留、键盘、窄窗、主题、复制与保存回读。 |
 | K13 | 待实施 | 图库草稿与分类落盘各验拖出/Esc、键盘、首尾；封面身份、隐藏项、嵌套裁切 |
 | K14 | 待实施；多实例策略 D5 待确认 | 无害工具实际启动次数、可达动作、已运行与失败可区分 |
 | K15 | 待实施 | 本地/远程图失效、修复/重试后正文和位置保持，子窗关闭不影响主窗 |
@@ -80,7 +80,20 @@
 - **提示与输入焦点。** [共享队列](../../lib/ui/theme/glass_toast.dart)在同一浮层只显示一条：短状态取最新值，操作提示按顺序展示。鼠标停留或按钮有焦点时暂停；键盘可执行、关闭并回到触发控件。父路由退出会清理未执行的操作，弹窗关闭后产生的普通成功提示仍可见。玻璃表面、按钮、图标、字号和动效复用项目主题；显式错误色不会再默认为成功对勾。
 - **恢复路径。** 列表保留所属页面的重试入口；单游戏存档刷新失败时保留旧列表，限制单项和批量写操作，重试成功才恢复。详情保存失败保稿；真实 SQLite 已提交、随后回读失败时切回浏览态并提示核对，不引导重复提交。目录搬移或还原可能部分写入时提示先核对。LLM 测试不回显远端正文；代理改动模式、地址或测试目标后，旧结果不当成新配置的结果。
 - **专项验收。** `flutter test --no-pub --concurrency=1` 串行 12 个文件、**85 项通过**，含[提示队列](../../test/ui/widgets/glass_toast_test.dart)、[列表错误](../../test/ui/widgets/load_error_context_test.dart)、[存档及失败重试](../../test/ui/widgets/app_loading_test.dart)、翻译、代理、WebDAV、刮削确认及草稿相关回归。Windows 分文件运行 `flutter test --no-pub -d windows`，**22 项通过**：浅／深色、放大文字、键盘与真实弹窗操作 [4 项](../../integration_test/feedback_style_windows_test.dart)，详情／落盘／读回故障 [15 项](../../integration_test/detail_draft_windows_test.dart)，设置／真实主窗关闭／延迟回环代理 [1 项](../../integration_test/settings_draft_windows_test.dart)，[刮削确认浅深色回归](../../integration_test/scrape_review_windows_test.dart) 2 项。未把开发过程中的重跑计入总数。
-- **边界与接手。** K11 仅在工作区。差分基线树 `8deee48583d4b46d69b2f3273d3e8184df8b4357` 保留本批之前的其他改动；下一次提交按本批增量审查，不全量暂存。25 个本批 Dart 文件通过 3.11.5 格式复检，定向分析无错误、3 条既有警告。本轮没有做全仓提示逐一改写、真人读屏、多屏 DPI、真实账号和整库灾难恢复。下一项是 [K12 评论悬停预览](../../kubai-tasks/025-review-hover.md)；D3、D4、D5 继续保留原决策边界。
+- **独立提交验收。** `756f306` 的父提交为 `93f9d8c`，共 33 个文件。独立候选树另验 85 项组件／服务、Windows 反馈 4 项、设置 1 项及详情 15 项；候选文档站构建通过。保留了该分支既有的代理默认测试地址，未混入其他工作区的设置布局与文档。定向分析无错误、3 条既有警告。未验真人读屏、多屏 DPI、真实账号或整库灾难恢复。
+
+### 2026-11-27 第五轮：K12 评论预览
+
+- **交互。** 单个按钮同时支持悬停、键盘、查看全文和复制；停留 800 ms 显示、移出有 350 ms 宽限。指针可以移到卡片继续阅读，Esc 只关当前预览。按钮滚出实际可见区或详情被其他弹窗覆盖时不留下悬浮层。减弱动效保留停留判断，不迫使用户等待入场动画。
+- **写入。** 详情评论窗使用项目玻璃表面与共享控件。只有数据库确认写入才更新详情；SQLite 写入失败时保留输入并允许重试。删除后移除评论入口。剪贴板失败不提示复制成功。
+- **Windows 实测。** [详情专项](../../integration_test/review_preview_windows_test.dart)验证浅、深色 × 常用窗口 1400×900 与窄窗口 1200×700（窄窗 1.5 倍文字），以及截断的十行内容、真实 SQLite 失败后重试和删除、模拟剪贴板失败后复制；共 7 项。下图来自同一合成样例、同一窗口尺寸和区域，分别渲染修改前与修改后，而非设计稿。
+
+| 修改前：窗口顶部 | 修改后：评论按钮旁 |
+| --- | --- |
+| ![修改前的评论预览](../validation/images/k12-review-before.png) | ![修改后的评论预览](../validation/images/k12-review-after.png) |
+
+- **回归与静态检查。** 评论预览、共享提示、草稿退出、媒体与主题动效共 5 个文件、45 项组件检查通过；另有 15 项 Windows 详情草稿／媒体回归通过，连同上述 7 项评论专项共 22 项 Windows 检查。截图采集不计入通过数。5 个改动 Dart 文件通过 3.11.5 格式复检；定向分析无错误，详情页保留 2 条既有警告。文档站构建通过。
+- **接手。** K12 的工作区差分基线树为 `bdac3f93b254b739edc70b7432700fadd8a2a6eb`。下一项 [K13 图库与分类拖排](../../kubai-tasks/005-reorder.md)仍需分别验证草稿和立即保存的不同边界。未测试真人读屏、实际跨屏 DPI 或个人剪贴板内容；D3、D4、D5 未作新决定。
 
 ## 验证指引
 

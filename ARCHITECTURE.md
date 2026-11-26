@@ -497,6 +497,7 @@ enum NavRoute {
 - `GlassChip` - 标签芯片
 - `GlassAppBar` - 毛玻璃应用栏
 - `GlassSearchBar` - 搜索栏
+- `ReviewPreviewButton` - 详情评论入口。预览通过 `OverlayPortal` 相对按钮布局，避开窗口边缘；停留和移出宽限独立于进场动效。关闭预览、路由失活或组件卸载会释放计时器，评论保存或删除成功后同步当前详情记录。
 - `GlassTabBar` - 标签栏
 - `showGlassDialog` - 对话框函数
 

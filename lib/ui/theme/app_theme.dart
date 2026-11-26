@@ -25,6 +25,8 @@ class LayoutConstants {
   static const double reviewDialogHeight = 820;
   static const double reviewSplitWidth = 880;
   static const double reviewImageHeight = 160;
+  static const double reviewPreviewWidth = 320;
+  static const int reviewPreviewMaxLines = 8;
   static const double compactFormDialogWidth = 440;
   static const double galleryDialogWidthFraction = .5;
   static const double galleryDialogHeightFraction = .7;
@@ -130,6 +132,8 @@ class GlassConstants {
   static const Duration animSlow = AppMotion.slow;
   static const Duration toastStatusDuration = Duration(seconds: 2);
   static const Duration toastActionDuration = Duration(seconds: 8);
+  static const Duration reviewPreviewOpenDelay = Duration(milliseconds: 800);
+  static const Duration reviewPreviewCloseDelay = Duration(milliseconds: 350);
   static const Duration toastDetailDuration = Duration(seconds: 8);
 
   // 动画曲线

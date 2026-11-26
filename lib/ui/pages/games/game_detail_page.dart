@@ -48,6 +48,7 @@ import '../../../core/utils/media_reference_parser.dart';
 import '../../widgets/image_manager_dialog.dart';
 import '../../widgets/picture_motion.dart';
 import '../../widgets/rating_input.dart';
+import '../../widgets/review_preview_button.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/tag_input_dialog.dart';
 import '../../widgets/cloudflare_browser_dialog.dart';
@@ -2638,17 +2639,11 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                             }
                           }),
                         ),
-                        if (_currentGame.review != null &&
-                            _currentGame.review!.isNotEmpty)
-                          _HoverReviewButton(
+                        if (_currentGame.review?.trim().isNotEmpty == true)
+                          ReviewPreviewButton(
                             review: _currentGame.review!,
                             onTap: () => _showReviewDetail(context),
-                            onDoubleTap: () {
-                              Clipboard.setData(
-                                  ClipboardData(text: _currentGame.review!));
-                              AppTheme.showGlassToast(context,
-                                  message: '已复制评论内容');
-                            },
+                            onDoubleTap: _copyReview,
                           ),
                       ],
                     ],
@@ -5432,213 +5427,46 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     return '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
   }
 
+  Future<void> _copyReview() async {
+    final review = _currentGame.review;
+    if (review == null) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: review));
+      if (mounted) AppTheme.showGlassToast(context, message: '已复制评论内容');
+    } on PlatformException {
+      if (mounted)
+        AppTheme.showGlassToast(context,
+            message: '评论未复制，请检查剪贴板后重试',
+            icon: Icons.error_outline,
+            iconColor: AppTheme.errorColor);
+    }
+  }
+
   void _showReviewDetail(BuildContext context) {
-    showAppDialog(
+    showGlassDialog<void>(
       context: context,
-      builder: (dialogContext) => _DetailReviewDialog(
+      child: _DetailReviewDialog(
         game: _currentGame,
-        onSave: (rating, review) async {
-          try {
-            final repo = ref.read(gameRepositoryProvider);
-            var gameId = _currentGame.id;
-            if (gameId == null) {
-              debugPrint(
-                  '[Review] Game has no id, inserting into DB: ${_currentGame.path}');
-              gameId = await repo.insertGame(_currentGame);
-              debugPrint('[Review] Inserted game with id: $gameId');
-            }
-            await repo.updateRatingReview(
-                gameId, rating, review.isEmpty ? null : review);
-            debugPrint(
-                '[Review] Updated rating=$rating, review=${review.isEmpty ? "null" : review} for game id=$gameId');
-            if (mounted) {
-              _refreshAllProviders();
-              AppTheme.showGlassToast(context, message: '评论已保存');
-            }
-          } catch (e, stackTrace) {
-            AppLogger.instance
-                .error('GameDetail', '评论保存失败', e.runtimeType, stackTrace);
-            if (mounted) {
-              AppTheme.showGlassToast(
-                context,
-                message: '评论未保存，请稍后重试',
-                icon: Icons.error_outline,
-                iconColor: AppTheme.errorColor,
-              );
-            }
-          }
-        },
-        onDelete: () async {
-          try {
-            final repo = ref.read(gameRepositoryProvider);
-            var gameId = _currentGame.id;
-            if (gameId == null) {
-              debugPrint(
-                  '[Review] Game has no id, inserting into DB: ${_currentGame.path}');
-              gameId = await repo.insertGame(_currentGame);
-              debugPrint('[Review] Inserted game with id: $gameId');
-            }
-            await repo.deleteRatingReview(gameId);
-            debugPrint('[Review] Deleted rating/review for game id=$gameId');
-            if (mounted) {
-              _refreshAllProviders();
-              AppTheme.showGlassToast(context, message: '评论已删除');
-            }
-          } catch (e, stackTrace) {
-            AppLogger.instance
-                .error('GameDetail', '评论删除失败', e.runtimeType, stackTrace);
-            if (mounted) {
-              AppTheme.showGlassToast(
-                context,
-                message: '评论未删除，请稍后重试',
-                icon: Icons.error_outline,
-                iconColor: AppTheme.errorColor,
-              );
-            }
-          }
-        },
+        onSubmit: _commitReview,
       ),
     );
   }
-}
 
-class _HoverReviewButton extends StatefulWidget {
-  final String review;
-  final VoidCallback onTap;
-  final VoidCallback onDoubleTap;
-
-  const _HoverReviewButton({
-    required this.review,
-    required this.onTap,
-    required this.onDoubleTap,
-  });
-
-  @override
-  State<_HoverReviewButton> createState() => _HoverReviewButtonState();
-}
-
-class _HoverReviewButtonState extends State<_HoverReviewButton> {
-  OverlayEntry? _overlayEntry;
-
-  void _showOverlay() {
-    if (_overlayEntry != null) return;
-    final overlay = Overlay.maybeOf(context);
-    if (overlay == null) return;
-
-    final screenWidth = MediaQuery.of(context).size.width;
-
-    _overlayEntry = OverlayEntry(
-      builder: (context) => Positioned(
-        top: 80,
-        left: (screenWidth - 320) / 2,
-        child: IgnorePointer(
-          child: Material(
-            color: Colors.transparent,
-            child: Container(
-              width: 320,
-              padding: const EdgeInsets.symmetric(
-                  horizontal: GlassConstants.spacingControl,
-                  vertical: GlassConstants.spacingInline),
-              decoration: BoxDecoration(
-                color: AppTheme.getSurfaceColor(context),
-                borderRadius:
-                    BorderRadius.circular(GlassConstants.radiusControl),
-                border: Border.all(
-                    color: AppTheme.getBorderColor(context)
-                        .withValues(alpha: 0.3)),
-                boxShadow: [
-                  BoxShadow(
-                      color: AppTheme.getShadowColor(context),
-                      blurRadius: 12,
-                      offset: const Offset(0, 2)),
-                ],
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.comment,
-                          size: GlassConstants.iconCompact,
-                          color: AppTheme.errorColor),
-                      SizedBox(width: GlassConstants.spacingTight),
-                      Text('评论预览',
-                          style: TextStyle(
-                              fontSize: GlassConstants.fontSmall,
-                              fontWeight: AppTypography.semibold,
-                              color: AppTheme.getTextSecondary(context))),
-                    ],
-                  ),
-                  const SizedBox(height: GlassConstants.spacingSmall),
-                  Text(
-                    widget.review,
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontBody,
-                        height: AppTypography.bodyHeight,
-                        color: AppTheme.getDetailTextPrimary(context)),
-                    maxLines: 8,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    overlay.insert(_overlayEntry!);
-  }
-
-  void _removeOverlay() {
-    _overlayEntry?.remove();
-    _overlayEntry = null;
-  }
-
-  @override
-  void dispose() {
-    _removeOverlay();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      onEnter: (_) {
-        if (mounted) _showOverlay();
-      },
-      onExit: (_) {
-        _removeOverlay();
-      },
-      child: GestureDetector(
-        onTap: widget.onTap,
-        onDoubleTap: widget.onDoubleTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(
-              horizontal: GlassConstants.spacingSmall,
-              vertical: GlassConstants.spacingTiny),
-          decoration: BoxDecoration(
-            color: AppTheme.errorColor.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(GlassConstants.radiusCompact),
-            border:
-                Border.all(color: AppTheme.errorColor.withValues(alpha: 0.3)),
-          ),
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.comment,
-                  size: GlassConstants.iconCompact, color: AppTheme.errorColor),
-              SizedBox(width: GlassConstants.spacingTiny),
-              Text('评论',
-                  style: TextStyle(
-                      fontSize: GlassConstants.fontSmall,
-                      color: AppTheme.errorColor,
-                      fontWeight: AppTypography.medium)),
-            ],
-          ),
-        ),
-      ),
-    );
+  Future<void> _commitReview(double? rating, String review) async {
+    final repo = ref.read(gameRepositoryProvider);
+    final gameId = _currentGame.id ?? await repo.insertGame(_currentGame);
+    final text = rating != null && review.trim().isNotEmpty ? review : null;
+    if (rating == null) {
+      await repo.deleteRatingReview(gameId);
+    } else {
+      await repo.updateRatingReview(gameId, rating, text);
+    }
+    if (!mounted) return;
+    setState(() => _currentGame =
+        _currentGame.copyWith(id: gameId, rating: rating ?? 0.0, review: text));
+    _refreshAllProviders();
+    AppTheme.showGlassToast(context,
+        message: rating == null ? '评论已删除' : '评论已保存');
   }
 }
 
@@ -5708,11 +5536,9 @@ class _InfoRow extends StatelessWidget {
 
 class _DetailReviewDialog extends StatefulWidget {
   final Game game;
-  final void Function(double rating, String review) onSave;
-  final VoidCallback onDelete;
+  final Future<void> Function(double? rating, String review) onSubmit;
 
-  const _DetailReviewDialog(
-      {required this.game, required this.onSave, required this.onDelete});
+  const _DetailReviewDialog({required this.game, required this.onSubmit});
 
   @override
   State<_DetailReviewDialog> createState() => _DetailReviewDialogState();
@@ -5721,6 +5547,8 @@ class _DetailReviewDialog extends StatefulWidget {
 class _DetailReviewDialogState extends State<_DetailReviewDialog> {
   late double _rating;
   late TextEditingController _reviewController;
+  bool _busy = false;
+  String? _error;
 
   @override
   void initState() {
@@ -5735,146 +5563,140 @@ class _DetailReviewDialogState extends State<_DetailReviewDialog> {
     super.dispose();
   }
 
+  Future<void> _submit({bool delete = false}) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.onSubmit(delete ? null : _rating, _reviewController.text);
+      if (mounted) Navigator.of(context).pop();
+    } catch (error, stackTrace) {
+      AppLogger.instance
+          .error('GameDetail', '写入评论失败', error.runtimeType, stackTrace);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = delete ? '评论未删除，请稍后重试' : '评论未保存，请稍后重试';
+        });
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: AppTheme.getSurfaceColor(context),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(GlassConstants.radiusLarge),
-      ),
-      child: Container(
-        width: 400,
-        padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    return PopScope(
+        canPop: !_busy,
+        child: SizedBox(
+          width: LayoutConstants.compactFormDialogWidth,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(GlassConstants.spacingLarge),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(Icons.comment,
-                    color: AppTheme.errorColor,
-                    size: GlassConstants.iconControl),
-                const SizedBox(width: GlassConstants.spacingSmall),
-                Expanded(
-                  child: Text(
-                    widget.game.title ?? '未命名游戏',
-                    style: AppTypography.dialogTitle(context),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                IconButton(
-                  icon:
-                      const Icon(Icons.close, size: GlassConstants.iconControl),
-                  onPressed: () => Navigator.of(context).pop(),
-                ),
-              ],
-            ),
-            const SizedBox(height: GlassConstants.spacingComfortable),
-            Text('评分',
-                style: TextStyle(
-                    fontSize: GlassConstants.fontControl,
-                    fontWeight: AppTypography.semibold,
-                    color: AppTheme.getDetailTextPrimary(context))),
-            const SizedBox(height: GlassConstants.spacingSmall),
-            RatingInput(
-                value: _rating,
-                onChanged: (value) => setState(() => _rating = value)),
-            if (_rating > 0)
-              Padding(
-                padding: const EdgeInsets.only(top: GlassConstants.spacingTiny),
-                child: Text(
-                  _rating == _rating.roundToDouble()
-                      ? '${_rating.toInt()} / 5'
-                      : '$_rating / 5',
-                  style: TextStyle(
-                      fontSize: GlassConstants.fontSmall,
-                      color: AppTheme.getTextSecondary(context)),
-                ),
-              ),
-            const SizedBox(height: GlassConstants.spacingComfortable),
-            Text('评论',
-                style: TextStyle(
-                    fontSize: GlassConstants.fontControl,
-                    fontWeight: AppTypography.semibold,
-                    color: AppTheme.getDetailTextPrimary(context))),
-            const SizedBox(height: GlassConstants.spacingSmall),
-            TextField(
-              contextMenuBuilder: buildAppEditableTextContextMenu,
-              controller: _reviewController,
-              autofocus: true,
-              maxLines: 5,
-              style: TextStyle(
-                  fontSize: GlassConstants.fontControl,
-                  color: AppTheme.getDetailTextPrimary(context)),
-              decoration: InputDecoration(
-                hintText: '写下你的评论...',
-                hintStyle: TextStyle(
-                    color: AppTheme.getTextSecondary(context)
-                        .withValues(alpha: 0.5)),
-                filled: true,
-                fillColor: AppTheme.getInputFillColor(context),
-                border: OutlineInputBorder(
-                  borderRadius:
-                      BorderRadius.circular(GlassConstants.radiusSmall),
-                  borderSide:
-                      BorderSide(color: AppTheme.getBorderColor(context)),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius:
-                      BorderRadius.circular(GlassConstants.radiusSmall),
-                  borderSide:
-                      BorderSide(color: AppTheme.getBorderColor(context)),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius:
-                      BorderRadius.circular(GlassConstants.radiusSmall),
-                  borderSide:
-                      BorderSide(color: AppTheme.getPrimaryColor(context)),
-                ),
-                contentPadding:
-                    const EdgeInsets.all(GlassConstants.spacingCompact),
-              ),
-            ),
-            const SizedBox(height: GlassConstants.spacingLarge),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                TextButton.icon(
-                  onPressed: () {
-                    widget.onDelete();
-                    Navigator.of(context).pop();
-                  },
-                  icon: const Icon(Icons.delete_outline,
-                      size: GlassConstants.iconSmall,
-                      color: AppTheme.errorColor),
-                  label: const Text('删除',
-                      style: TextStyle(color: AppTheme.errorColor)),
-                ),
                 Row(
                   children: [
-                    TextButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: Text('取消',
-                          style: TextStyle(
-                              color: AppTheme.getTextSecondary(context))),
+                    Icon(Icons.comment_outlined,
+                        color: AppTheme.getPrimaryColor(context),
+                        size: GlassConstants.iconControl),
+                    const SizedBox(width: GlassConstants.spacingSmall),
+                    Expanded(
+                      child: Text(
+                        widget.game.title ?? '未命名游戏',
+                        style: AppTypography.dialogTitle(context),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    const SizedBox(width: GlassConstants.spacingCompact),
-                    ElevatedButton(
-                      onPressed: () {
-                        widget.onSave(_rating, _reviewController.text);
-                        Navigator.of(context).pop();
-                      },
-                      child: const Text('保存'),
+                    IconButton(
+                      icon: const Icon(Icons.close,
+                          size: GlassConstants.iconControl),
+                      tooltip: '关闭评论',
+                      onPressed:
+                          _busy ? null : () => Navigator.of(context).pop(),
                     ),
                   ],
                 ),
+                const SizedBox(height: GlassConstants.spacingComfortable),
+                Text('评分',
+                    style: TextStyle(
+                        fontSize: GlassConstants.fontControl,
+                        fontWeight: AppTypography.semibold,
+                        color: AppTheme.getDetailTextPrimary(context))),
+                const SizedBox(height: GlassConstants.spacingSmall),
+                RatingInput(
+                    value: _rating,
+                    onChanged: (value) {
+                      if (!_busy) setState(() => _rating = value);
+                    }),
+                if (_rating > 0)
+                  Padding(
+                    padding:
+                        const EdgeInsets.only(top: GlassConstants.spacingTiny),
+                    child: Text(
+                      _rating == _rating.roundToDouble()
+                          ? '${_rating.toInt()} / 5'
+                          : '$_rating / 5',
+                      style: TextStyle(
+                          fontSize: GlassConstants.fontSmall,
+                          color: AppTheme.getTextSecondary(context)),
+                    ),
+                  ),
+                const SizedBox(height: GlassConstants.spacingComfortable),
+                Text('评论',
+                    style: TextStyle(
+                        fontSize: GlassConstants.fontControl,
+                        fontWeight: AppTypography.semibold,
+                        color: AppTheme.getDetailTextPrimary(context))),
+                const SizedBox(height: GlassConstants.spacingSmall),
+                TextField(
+                  contextMenuBuilder: buildAppEditableTextContextMenu,
+                  controller: _reviewController,
+                  autofocus: true,
+                  readOnly: _busy,
+                  maxLines: 5,
+                  style: AppTypography.control(context),
+                  decoration:
+                      InputDecoration(hintText: '写下你的评论...', errorText: _error),
+                ),
+                const SizedBox(height: GlassConstants.spacingLarge),
+                Align(
+                    alignment: Alignment.centerRight,
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: GlassConstants.spacingSmall,
+                      runSpacing: GlassConstants.spacingSmall,
+                      children: [
+                        TextButton.icon(
+                          style: AppButtonStyles.muted(context),
+                          onPressed: _busy ? null : () => _submit(delete: true),
+                          icon: const Icon(Icons.delete_outline,
+                              size: GlassConstants.iconSmall,
+                              color: AppTheme.errorColor),
+                          label: const Text('删除',
+                              style: TextStyle(color: AppTheme.errorColor)),
+                        ),
+                        OutlinedButton(
+                          style: AppButtonStyles.outline(
+                              color: AppTheme.getTextSecondary(context)),
+                          onPressed:
+                              _busy ? null : () => Navigator.of(context).pop(),
+                          child: const Text('取消'),
+                        ),
+                        ElevatedButton(
+                          style: AppButtonStyles.solid(
+                              color: AppTheme.getPrimaryColor(context)),
+                          onPressed: _busy ? null : _submit,
+                          child: Text(_busy ? '处理中…' : '保存'),
+                        ),
+                      ],
+                    )),
               ],
             ),
-          ],
-        ),
-      ),
-    );
+          ),
+        ));
   }
 }
 
