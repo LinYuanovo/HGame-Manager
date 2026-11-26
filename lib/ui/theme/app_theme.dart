@@ -42,6 +42,9 @@ class LayoutConstants {
   static const double formCompactWidth = 640;
   static const double singleImportDialogHeight = 450;
   static const double gameListToolbarCompactWidth = 1000;
+  static const double toolCardWidth = 196;
+  static const double toolCardHeight = 190;
+  static const double toolCardFailureHeight = 240;
   static const double batchImportDialogWidth = 860;
   static const double batchImportDialogHeight = 600;
   static const double batchImportSourceWidth = 104;

@@ -2,7 +2,9 @@
 
 目标：知道如何启动，以及为什么再次操作没有效果，失败后能在同一张卡处理。[计划与 D5](../docs/reviews/kubai-ui-implementation-plan-2026-11-26.md#决策与保守边界) · [Kubai 017](https://vibedesign.tips/017-loading-states/)。
 
-**依据。** [工具卡](../lib/ui/pages/tools/tools_page.dart#L175)双击或右键「启动该工具」可启动；不是没有启动入口。[运行逻辑](../lib/ui/pages/tools/tools_page.dart#L262)以身份去重并 `await Process.run`，集合变化没有在卡面展示；[失败行](../lib/ui/pages/tools/tools_page.dart#L150)则已有定位。`Process.run` 的等待可能持续到工具退出，不等于一直处于“正在启动”。
+**修改前。** 工具卡只能双击或右键启动，页面私有集合去重，`Process.run` 的等待可能持续到工具退出，但集合变化不呈现在卡面。
+
+**交付。** [工具卡](../lib/ui/pages/tools/tools_page.dart)通过按钮、键盘、双击或右键触发同一[进程服务](../lib/core/services/tool_launch_service.dart)，区分未能启动与进程非零退出；[测试入口](../integration_test/tool_launch_windows_test.dart)使用独立临时工具验证实际进程。仍保留同一记录互斥，未改变 D5 策略。
 
 **实施顺序。** 在原卡提供能看见或以键盘发现的启动动作，双击与右键调同一入口。D5 未变前保留当前单工具去重。若要分别展示「正在启动」和「运行中」，先取得相应的进程事件；不要用一个旋转图标覆盖整个外部进程生命周期。路径失效或无法启动时，卡片保留，给用户可执行的修复/重试入口；移除记录仅移除库中的工具条目。
 

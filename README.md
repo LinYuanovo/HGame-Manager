@@ -219,7 +219,7 @@ build/windows/x64/runner/Release/hgame_manager.exe
 
 ### 🔧 工具导入
 
-- **导入工具**：导入常用软件可双击快速启动
+- **导入工具**：按钮、键盘或双击可启动工具；卡片显示运行状态、退出码，启动失败可就地重试
 - **转区启动**：导入'[LEProc.exe](https://github.com/xupefei/Locale-Emulator/releases)'后可以联动转区启动游戏
 
 ![导入工具](https://raw.githubusercontent.com/LinYuanovo/pic_bed/refs/heads/main/HGame-Manager/import_tools.png)

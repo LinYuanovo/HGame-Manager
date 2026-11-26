@@ -1,6 +1,6 @@
 # HGame-Manager 界面与操作链交接
 
-**接手位置：K01–K05、K08–K13 已本地提交。下一项是 K14 工具启动反馈。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
+**接手位置：K01–K05、K08–K14 已本地提交。下一项是 K15 攻略浮窗配图恢复。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
 
 ## 工作区与最短接手路径
 
@@ -48,7 +48,7 @@
 | K11 | 已本地提交 `756f306` | [操作提示专项](../../test/ui/widgets/glass_toast_test.dart)与[Windows 主题和键盘验收](../../integration_test/feedback_style_windows_test.dart)；列表和详情保留就地结果，存档快照过期时先重新读取。 |
 | K12 | 已本地提交 `da0b2d5` | [评论预览组件](../../test/ui/widgets/review_preview_button_test.dart)与[Windows 真实详情](../../integration_test/review_preview_windows_test.dart)覆盖停留、键盘、窄窗、主题、复制与保存回读。 |
 | K13 | 已本地提交 | [共享网格](../../test/ui/widgets/app_reorder_grid_test.dart)、[分类偏好](../../test/ui/pages/categories/categories_reorder_test.dart)与[Windows 图库和分类](../../integration_test/reorder_windows_test.dart)分别验证插入线位置、提交次数、封面身份及实际回读。 |
-| K14 | 待实施；多实例策略 D5 待确认 | 无害工具实际启动次数、可达动作、已运行与失败可区分 |
+| K14 | 已本地提交，保留同工具互斥 | [按钮、双击、右键与键盘专项](../../test/ui/pages/tools/tool_launch_test.dart)、[Windows 进程回归](../../integration_test/tool_launch_windows_test.dart)。 |
 | K15 | 待实施 | 本地/远程图失效、修复/重试后正文和位置保持，子窗关闭不影响主窗 |
 
 ### 2026-11-26 首轮独立验收
@@ -110,6 +110,14 @@
 - **原生回读。** 图库与分类专项 7 项通过。图库在临时目录和 SQLite 中检查连续重排、放弃、按键移位、删除后的封面、从 40 张图中滚到最后一张后换位；分类用 SQLite 标签和临时设置文件，写盘后卸载页面、新开配置回读。另有图库草稿 10 项、[图片与返回定位链](../../integration_test/fluxdo_motion_flow_test.dart) 2 项通过；连同设置手柄 3 项，共 **22 项 Windows 检查通过**。截图采集与重复运行不计入功能测试数。
 - **组件与静态检查。** `flutter test --no-pub --concurrency=1` 串行运行 7 个相关文件，49 项通过。覆盖目标格几何位置、原位／拖出／Esc／指针取消零提交、分类键盘与右键写入次数、焦点、草稿退出、原有动效与搜索／删除。13 个 Dart 文件通过 3.11.5 格式检查；定向分析无错误或警告。使用指南的 VitePress 构建通过，内部任务卡、计划及交接的相对文件链接另行检查。
 - **接手边界。** 起始工作区树为 `9d36daa316ea1a32f9163d244629255ce044b33e`，下次提交按本批文件增量独立验收，保留其他会话既有改动。未验真人读屏、多指同时拖动、跨屏 DPI 或超大图库性能。[K14](../../kubai-tasks/017-tool-launch.md)可在保留同工具互斥的前提下补反馈；D3、D4、D5 仍待产品决定。
+
+### 第七轮：工具启动
+
+工具启动按钮在工具卡内常驻，卡面的双击与右键沿用同一入口。进程实际创建后才显示运行中；无法启动可修正路径，非零退出显示真实退出码。按工具标识跟踪，旧任务退出不会改写新状态。独立提交候选通过 9 项组件／错误回归，以及 1 项 Windows 真实进程用例。后者在含空格的临时目录核对启动次数、去重、退出码 23、缺失文件修复后重试、切页返回和键盘再次启动。浅深色与 1.5／2 倍文字由组件专项覆盖；系统 ACL 拒绝仅用替身注入。
+
+| 修改前 | 修改后 |
+| --- | --- |
+| ![原工具卡](../validation/images/k14-tools-before.png) | ![带启动按钮的工具卡](../validation/images/k14-tools-after.png) |
 
 ## 验证指引
 
