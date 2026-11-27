@@ -39,7 +39,11 @@ class ScraperLibraryScanResult {
 }
 
 class ScraperPage extends ConsumerStatefulWidget {
-  const ScraperPage({super.key, this.scanLibrary});
+  const ScraperPage(
+      {super.key, this.scanLibrary, this.active = true, this.onShowResults});
+
+  final bool active;
+  final VoidCallback? onShowResults;
 
   @visibleForTesting
   final Future<ScraperLibraryScanResult> Function(
@@ -99,10 +103,54 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
   bool _scanFailed = false;
   bool _missingLibrary = false;
   bool _lastScanIncludedScraped = false;
+  Completer<void>? _foregroundWait;
+  VoidCallback? _pendingNotice;
+  VoidCallback? _dismissNotice;
+
+  bool get _canPresent =>
+      mounted && widget.active && (ModalRoute.isCurrentOf(context) ?? true);
+
+  void _notifyResult(String message, {bool warning = false}) {
+    if (!mounted) return;
+    if (ModalRoute.isCurrentOf(context) == false) {
+      _pendingNotice = () => _notifyResult(message, warning: warning);
+      return;
+    }
+    _dismissNotice?.call();
+    _dismissNotice = AppTheme.showGlassToast(context,
+        message: message,
+        iconColor: warning ? AppTheme.warningColor : AppTheme.successColor,
+        actionLabel: '查看结果',
+        onAction: widget.onShowResults);
+  }
+
+  Future<bool> _waitForForeground(String reason) async {
+    while (mounted && !_cancelRequested && !_canPresent) {
+      if (_foregroundWait == null) {
+        _foregroundWait = Completer<void>();
+        _notifyResult(reason, warning: true);
+      }
+      await _foregroundWait!.future;
+    }
+    return mounted && !_cancelRequested;
+  }
+
+  void _resumeForegroundWait() {
+    _foregroundWait?.complete();
+    _foregroundWait = null;
+  }
+
+  @override
+  void didUpdateWidget(covariant ScraperPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) _scheduleLogScrollToBottom();
+  }
 
   @override
   void dispose() {
     _cancelRequested = true;
+    _resumeForegroundWait();
+    _pendingNotice = null;
     _logScrollController.dispose();
     _taskScrollController.dispose();
     _failureEmphasis?.cancel();
@@ -111,6 +159,19 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (ModalRoute.isCurrentOf(context) != false && _pendingNotice != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final notify = _pendingNotice;
+        _pendingNotice = null;
+        notify?.call();
+      });
+    }
+    if (_canPresent && _foregroundWait != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _canPresent) _resumeForegroundWait();
+      });
+    }
     return Row(
       children: [
         _buildControlPanel(),
@@ -993,6 +1054,11 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
         _processStatus = '空闲';
         _isProcessing = false;
       });
+      if (!_canPresent) {
+        _notifyResult(
+            '${_cancelRequested ? '扫描已停止' : '扫描结束'}，发现 ${gamesToScrape.length} 项${scanFailed ? '，部分目录读取失败' : ''}',
+            warning: scanFailed);
+      }
     } catch (e) {
       _addLog('扫描失败: $e');
       if (mounted) {
@@ -1002,6 +1068,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
           _hasScanned = true;
           _scanFailed = true;
         });
+        if (!_canPresent) _notifyResult('扫描失败，请查看日志', warning: true);
       }
     }
   }
@@ -1145,10 +1212,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
             });
           }
         }
-        if (mounted && !_cancelRequested)
-          await _openReview(
-              confirmationRequired: confirmationRequired,
-              reviewItems: currentBatch());
+        await _finishBatch(confirmationRequired);
         return;
       }
       _addLog('已有待确认结果，请先完成本批确认');
@@ -1192,11 +1256,13 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
       if (!mounted) return;
       _addLog(_cancelRequested
           ? '========== 抓取已停止 =========='
-          : '========== 抓取完成，请确认结果 ==========');
+          : '========== 抓取完成 ==========');
       _addLog(
           '总计: ${_gameItems.length}, 已获取: ${_stats.success}, 失败: ${_stats.failed}');
     } catch (e) {
       _addLog('刮削出错: $e');
+      if (mounted) _notifyResult('刮削出错，请查看日志', warning: true);
+      return;
     } finally {
       if (mounted) {
         setState(() {
@@ -1205,10 +1271,43 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
         });
       }
     }
-    if (mounted && !_cancelRequested)
+    await _finishBatch(confirmationRequired);
+  }
+
+  Future<void> _finishBatch(bool confirmationRequired) async {
+    if (!mounted) return;
+    final items = _gameItems
+        .map((item) => item.review)
+        .whereType<ScrapeReviewItem>()
+        .toList();
+    if (!_cancelRequested) {
       await _openReview(
-          confirmationRequired: confirmationRequired,
-          reviewItems: currentBatch());
+          confirmationRequired: confirmationRequired, reviewItems: items);
+    }
+    if (!mounted || (_canPresent && !_cancelRequested)) return;
+    final failed = items
+        .where((item) =>
+            !item.hasCandidate ||
+            item.applyError != null ||
+            item.recoveryRequired)
+        .length;
+    final saved = items.where((item) => item.applied).length;
+    final pending = items
+        .where((item) =>
+            item.hasCandidate &&
+            !item.applied &&
+            item.applyError == null &&
+            !item.recoveryRequired &&
+            item.decision != ScrapeReviewDecision.discard)
+        .length;
+    _notifyResult(
+        [
+          _cancelRequested ? '刮削已停止' : '刮削完成',
+          if (pending > 0) '$pending 项待确认',
+          if (saved > 0) '已保存 $saved 项',
+          if (failed > 0) '$failed 项失败',
+        ].join('，'),
+        warning: failed > 0 || _cancelRequested);
   }
 
   Future<void> _openReview(
@@ -1228,6 +1327,8 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
         repository: ref.read(gameRepositoryProvider),
         tagRepository: ref.read(tagRepositoryProvider),
         confirmationRequired: confirmationRequired,
+        canPresent: () => _canPresent,
+        beforeImageCleanup: () => _waitForForeground('刮削需要确认旧配图，请返回处理'),
         onChanged: () {
           if (!mounted) return;
           ref.read(scrapeReviewItemsProvider.notifier).state =
@@ -1280,7 +1381,9 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
     bool Function(String html)? isHtmlReady,
   }) {
     final task = _browserFallbackTail.then((_) async {
-      if (!mounted || _cancelRequested) return null;
+      if (!await _waitForForeground('刮削需要打开站点验证，请返回处理') || !mounted) {
+        return null;
+      }
       return resolveCloudflareBrowserPage(
         context: context,
         url: url,
@@ -1490,6 +1593,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
 
   void _cancelProcess() {
     _cancelRequested = true;
+    _resumeForegroundWait();
     ref.read(scanCancelProvider.notifier).state = true;
     setState(() {
       _processStatus = '正在停止';
@@ -1574,7 +1678,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
   }
 
   void _scheduleLogScrollToBottom() {
-    if (_logScrollScheduled || !_followLog) return;
+    if (!widget.active || _logScrollScheduled || !_followLog) return;
     _logScrollScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _logScrollScheduled = false;

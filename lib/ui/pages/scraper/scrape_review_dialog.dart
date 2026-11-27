@@ -29,6 +29,8 @@ Future<void> showScrapeReviewDialog({
   required TagRepository tagRepository,
   VoidCallback? onChanged,
   bool confirmationRequired = true,
+  bool Function()? canPresent,
+  Future<bool> Function()? beforeImageCleanup,
   void Function(int current, int total)? onProgress,
 }) async {
   if (items.isEmpty || !context.mounted) return;
@@ -46,21 +48,29 @@ Future<void> showScrapeReviewDialog({
         .where((item) => item.wasPresented || item.recoveryRequired)
         .toList();
     if (automatic.isNotEmpty) {
-      AppTheme.showGlassToast(context,
-          message: '正在保存刮削结果',
-          icon: Icons.save_outlined,
-          iconColor: AppTheme.getPrimaryColor(context));
+      if (canPresent?.call() ?? true) {
+        AppTheme.showGlassToast(context,
+            message: '正在保存刮削结果',
+            icon: Icons.save_outlined,
+            iconColor: AppTheme.getPrimaryColor(context));
+      }
       await service.applyPending(automatic, configs,
           shouldCancel: () => !context.mounted,
           onChanged: onChanged,
           onProgress: onProgress,
-          confirmImageCleanup: (item, count) => confirmScrapedImageCleanup(
-              context: context,
-              gameTitle: item.displayTitle,
-              imageCount: count));
+          confirmImageCleanup: (item, count) async {
+            if (beforeImageCleanup != null && !await beforeImageCleanup()) {
+              throw StateError('已停止处理旧配图');
+            }
+            if (!context.mounted) throw StateError('刮削页面已关闭');
+            return confirmScrapedImageCleanup(
+                context: context,
+                gameTitle: item.displayTitle,
+                imageCount: count);
+          });
       if (!context.mounted) return;
       final failed = automatic.where((item) => !item.applied).toList();
-      if (!singleEntry) {
+      if (!singleEntry && (canPresent?.call() ?? true)) {
         AppTheme.showGlassToast(context,
             message: [
               '已保存 ${automatic.where((item) => item.applied).length} 项${failed.isEmpty ? '' : '，${failed.length} 项失败'}',
@@ -80,10 +90,11 @@ Future<void> showScrapeReviewDialog({
     if (manual.isEmpty) return;
     items = manual;
   }
-  final container = ProviderScope.containerOf(context, listen: false);
   for (final item in items) {
     item.wasPresented = true;
   }
+  if (!(canPresent?.call() ?? true)) return;
+  final container = ProviderScope.containerOf(context, listen: false);
   final showHint =
       container.read(scrapeReviewSessionProvider).takeSettingsHint();
   final single = items.length == 1 && singleEntry;

@@ -114,6 +114,7 @@ class AppRouter extends StatefulWidget {
 
 class _AppRouterState extends State<AppRouter> {
   bool _isForward = true;
+  bool _visitedScraper = false;
 
   @override
   void initState() {
@@ -138,13 +139,36 @@ class _AppRouterState extends State<AppRouter> {
 
   @override
   Widget build(BuildContext context) {
-    final page = NavRoute.fromIndex(widget.selectedIndex).buildPage();
-    return AppContentSwitcher(
-      direction: _isForward ? 1 : -1,
-      child: KeyedSubtree(
-        key: ValueKey(widget.selectedIndex),
-        child: page,
-      ),
+    final route = NavRoute.fromIndex(widget.selectedIndex);
+    final scraping = route == NavRoute.scraper;
+    _visitedScraper |= scraping;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (_visitedScraper)
+          Offstage(
+            offstage: !scraping,
+            child: ExcludeFocus(
+              excluding: !scraping,
+              child: TickerMode(
+                enabled: scraping,
+                child: ScraperPage(
+                  active: scraping,
+                  onShowResults: () =>
+                      ProviderScope.containerOf(context, listen: false)
+                          .read(selectedNavIndexProvider.notifier)
+                          .state = NavRoute.scraper.navIndex,
+                ),
+              ),
+            ),
+          ),
+        if (!scraping)
+          AppContentSwitcher(
+            direction: _isForward ? 1 : -1,
+            child: KeyedSubtree(
+                key: ValueKey(widget.selectedIndex), child: route.buildPage()),
+          ),
+      ],
     );
   }
 }

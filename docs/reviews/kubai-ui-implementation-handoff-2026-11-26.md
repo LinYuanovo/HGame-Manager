@@ -1,6 +1,6 @@
 # HGame-Manager 界面与操作链交接
 
-**接手位置：K01–K05、K08–K15 已本地提交。K06 等待刮削离页策略 D3；K07 的任务结束处理已提交，用户退出策略仍待 D4。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
+**接手位置：K01–K05、K08–K15 已本地提交。D3 已确认切页继续；K07 的任务结束处理已提交。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
 
 ## 工作区与最短接手路径
 
@@ -40,7 +40,7 @@
 | K03 | 已实施并通过专项 | [真实 HTTP 列表](../../test/services/webdav_listing_test.dart)验证三种 PROPFIND、207/401/403/503、超时及并发建目录；[界面](../../test/ui/pages/games/webdav_listing_ui_test.dart)核对失败、重试、同配置旧列表以及账号/游戏切换时的迟到响应。[Windows 上传](../../integration_test/webdav_upload_preflight_windows_test.dart)：不可用和同名均为零 PUT，真实空目录才上传，服务端收到的字节相同；原生下载四项回归通过。 |
 | K04 | 已实施并通过页面与 Windows 专项 | [真实目录与 SQLite](../../integration_test/cleared_scan_windows_test.dart)：普通与自定义通关位置各写一项，仅备份不写，普通库 `Backup` 子目录只在已玩页扫描，已有路径不再探测。定位并修正升级与页面读取两处把普通 `Backup` 错标通关的规则；不擅自撤销历史已标记记录。另测[页面选择、刷新、迟到写入和卸载](../../test/ui/pages/played/save_path_scan_test.dart)。 |
 | K05 | 已实施并通过 Windows 8 项 | [详情页实际保存、回环 HTTP 与 SQLite](../../integration_test/detail_rescrape_after_save_windows_test.dart)：立即使用新 URL 抓当前 ID 一次，确认/自动保存均生效；忙时不重入。稍后、未改、清空和保存失败均零请求；抓取失败保留资料，手动再试成功，手动名称未被覆盖。 |
-| K06 | 等 D3 决策再改行为 | 真实路由往返、在途请求、队列及候选对账，前台停止或后台继续均按所选契约 |
+| K06 | 切页继续；返回保留原批次，后台完成可点「查看结果」 | 只保留本次运行内的刮削页；主动停止和退出应用是独立边界。 |
 | K07 | 已修正任务结束时误关其他弹窗；交互退出策略待 D4 | 自动、恢复及手动更新使用同一[进度生命周期](../../lib/ui/widgets/app_update_dialog.dart)。[路由专项](../../test/ui/widgets/app_update_progress_route_test.dart)验证进度已被覆盖时的成功、失败和立即完成；未运行真实安装器。 |
 | K08 | 已本地提交 `3d4cfa2` | [游戏及复用列表](../../test/ui/widgets/library_search_states_test.dart)、[分类](../../test/ui/pages/categories/categories_search_states_test.dart)、[攻略](../../test/ui/pages/games/guide_search_loading_test.dart)、[刮削清单](../../test/ui/pages/scraper/scraper_scan_states_test.dart)均有经实际控件触发的回归；详情见第二轮验收。 |
 | K09 | 已本地提交 `93f9d8c` | [退出守卫](../../test/ui/widgets/draft_exit_guard_test.dart)验证遮罩、Esc、返回及嵌套关窗；[详情](../../integration_test/detail_draft_windows_test.dart)与[图库](../../integration_test/gallery_draft_windows_test.dart)比对真实 SQLite、临时游戏目录和元数据。 |
@@ -144,6 +144,12 @@
 | 目录、还原与使用说明 | `flutter test --concurrency=1 test/services/folder_transfer_service_test.dart test/services/game_move_service_test.dart test/ui/widgets/folder_move_progress_dialog_test.dart`。单游戏与整库的保护/失败注入按 V03 单独验。使用指南更新后执行 `npm run docs:build`；网页交互用 `playwright-cli`。 |
 
 组件测试使用替身与虚构数据；真实文件读写/系统窗口用 `integration_test` 和独立临时目录/数据库。网络验证在回环地址运行，实际收到的请求数也是断言；不要把 Widget 默认 HTTP 返回值当服务端证据。执行跨卷、权限失败、恢复或安装之前先核对目标是隔离目录/一次性环境，禁止对使用中的库、存档或当前安装做破坏性试验。不要为此任务运行整套测试。
+
+### K06 · 跨页刮削验收（2026-11-27）
+
+隔离候选上，扫描、审核和动效组件回归 **22 项**通过。[Windows 跨页测试](../../integration_test/scraper_background_windows_test.dart)分别验证人工确认、自动保存和主动停止：前三个回环请求等待切页后才释放，继续时服务器收到第四个不同请求，停止时只收到三个；数据库与元数据均按实际保存模式回读。另有 1 项 Windows 失败定位与日志跟随回归，共 **4 项原生测试**。覆盖普通应用内导航；未验证第三方站点的真人验证、跨进程恢复或系统通知。
+
+[游戏库收到通知](../validation/images/k06-library-notice.png) · [点击后返回同一批次与日志](../validation/images/k06-scraper-queue.png)。截图来自同一 Windows 窗口、同一批虚构游戏。
 
 ## 资料索引
 
