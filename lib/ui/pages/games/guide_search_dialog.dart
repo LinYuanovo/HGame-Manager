@@ -11,6 +11,7 @@ import '../../../core/utils/game_data_paths.dart';
 import '../../../core/utils/proxy_client.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_dropdown.dart';
+import '../../widgets/app_control_row.dart';
 
 enum GuideSource { pilipili, fan2d }
 
@@ -443,11 +444,11 @@ class _GuideSearchDialogState extends ConsumerState<GuideSearchDialog> {
       padding: const EdgeInsets.symmetric(
           horizontal: GlassConstants.spacingLarge,
           vertical: GlassConstants.spacingCompact),
-      child: Row(
+      child: AppControlRow(
         children: [
           AppDropdown<GuideSource>(
             value: _selectedSource,
-            height: 40,
+            height: AppControlMetrics.height(context),
             isDense: true,
             items: const [
               DropdownMenuItem(
@@ -467,10 +468,11 @@ class _GuideSearchDialogState extends ConsumerState<GuideSearchDialog> {
           const SizedBox(width: GlassConstants.spacingCompact),
           Expanded(
             child: SizedBox(
-              height: 40,
+              height: AppControlMetrics.height(context),
               child: TextField(
                 readOnly: _isBusy,
                 controller: _searchController,
+                textAlignVertical: TextAlignVertical.center,
                 style: TextStyle(
                     fontSize: GlassConstants.fontControl,
                     color: AppTheme.getDetailTextPrimary(context)),
@@ -480,7 +482,8 @@ class _GuideSearchDialogState extends ConsumerState<GuideSearchDialog> {
                       color: AppTheme.getTextSecondary(context)
                           .withValues(alpha: 0.5)),
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: GlassConstants.spacingCompact, vertical: 0),
+                      horizontal: GlassConstants.spacingCompact,
+                      vertical: GlassConstants.spacingSmall),
                   border: OutlineInputBorder(
                       borderRadius:
                           BorderRadius.circular(GlassConstants.radiusCompact),
@@ -506,13 +509,13 @@ class _GuideSearchDialogState extends ConsumerState<GuideSearchDialog> {
           ),
           const SizedBox(width: GlassConstants.spacingCompact),
           SizedBox(
-            height: 40,
+            height: AppControlMetrics.height(context),
             child: ElevatedButton.icon(
               onPressed: _isBusy ? null : _search,
               icon: _isSearching
                   ? const SizedBox(
-                      width: 16,
-                      height: 16,
+                      width: GlassConstants.iconAction,
+                      height: GlassConstants.iconAction,
                       child: AppProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.search, size: GlassConstants.iconAction),
               label: const Text('搜索'),

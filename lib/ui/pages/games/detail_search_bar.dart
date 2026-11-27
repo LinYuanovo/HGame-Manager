@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/app_control_row.dart';
 import 'content_search_engine.dart';
 
 class DetailSearchBar extends StatefulWidget {
@@ -80,7 +81,8 @@ class _DetailSearchBarState extends State<DetailSearchBar> {
           bottom: BorderSide(color: AppTheme.getBorderColor(context)),
         ),
       ),
-      child: Row(
+      child: AppControlRow(
+        compact: true,
         children: [
           Icon(Icons.search,
               size: GlassConstants.iconControl,
@@ -90,6 +92,7 @@ class _DetailSearchBarState extends State<DetailSearchBar> {
             child: TextField(
               contextMenuBuilder: buildAppEditableTextContextMenu,
               controller: widget.controller,
+              textAlignVertical: TextAlignVertical.center,
               focusNode: _focusNode,
               style: TextStyle(
                   fontSize: GlassConstants.fontControl,
@@ -107,19 +110,21 @@ class _DetailSearchBarState extends State<DetailSearchBar> {
             ),
           ),
           if (widget.matches.isNotEmpty)
-            Text(
+            Center(
+                child: Text(
               '${widget.currentMatchIndex + 1}/${widget.matches.length}',
               style: TextStyle(
                   fontSize: GlassConstants.fontSmall,
                   color: AppTheme.getTextSecondary(context)),
-            )
+            ))
           else if (widget.hasSearched)
-            const Text(
+            const Center(
+                child: Text(
               '无匹配',
               style: TextStyle(
                   fontSize: GlassConstants.fontSmall,
                   color: AppTheme.warningColor),
-            ),
+            )),
           const SizedBox(width: GlassConstants.spacingSmall),
           _buildActionButton(
             icon: Icons.keyboard_arrow_up,

@@ -208,10 +208,7 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
   String? _destinationError;
   VoidCallback? _dismissHint;
 
-  double get _controlHeight =>
-      LayoutConstants.controlHeight +
-      MediaQuery.textScalerOf(context).scale(GlassConstants.fontControl) -
-      GlassConstants.fontControl;
+  double get _controlHeight => AppControlMetrics.height(context);
 
   ScrapeReviewItem get _active => widget.items[_activeIndex];
   bool get _locked => _busy || _pickingFolder;

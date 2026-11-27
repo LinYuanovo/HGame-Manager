@@ -106,6 +106,16 @@ void main() {
           .ancestor(of: find.text('暂无备份'), matching: find.byType(DecoratedBox))
           .first);
       final bounds = <Rect>[];
+      final pathLabel =
+          tester.renderObject<RenderParagraph>(find.text('未设置存档路径'));
+      final pathText = pathLabel
+          .getBoxesForSelection(
+              const TextSelection(baseOffset: 0, extentOffset: 1))
+          .first
+          .toRect();
+      expect(pathLabel.localToGlobal(pathText.center).dy,
+          closeTo(tester.getCenter(find.text('编辑')).dy, 2),
+          reason: '路径文字和编辑按钮应垂直居中');
       void checkLabel(String label) {
         final finder = find.text(label);
         final text = tester.renderObject<RenderParagraph>(finder);
@@ -119,8 +129,9 @@ void main() {
             TextSelection(baseOffset: 0, extentOffset: label.length))) {
           if (!(Offset.zero & text.size)
               .inflate(1)
-              .contains(box.toRect().bottomRight))
+              .contains(box.toRect().bottomRight)) {
             issues.add('$width/$scale 文字超出边界：$label');
+          }
         }
       }
 
@@ -152,6 +163,7 @@ void main() {
       for (final label in ['选择', '保存', '取消']) {
         checkLabel(label);
       }
+      if (width == 640 && scale == 1.5) await capture('save-edit', dialog);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
     }

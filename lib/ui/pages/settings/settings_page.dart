@@ -43,6 +43,7 @@ import '../../../core/models/theme_mode.dart';
 import '../../widgets/cloudflare_browser_dialog.dart';
 import '../../widgets/app_update_dialog.dart';
 import '../../widgets/app_dropdown.dart';
+import '../../widgets/app_control_row.dart';
 import 'metadata_translation_settings.dart';
 import 'settings_switch_tile.dart';
 import '../../widgets/result_location.dart';
@@ -838,7 +839,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                       ),
                       const SizedBox(width: GlassConstants.spacingSmall),
                       SizedBox(
-                        height: 28,
+                        height:
+                            AppControlMetrics.height(context, compact: true),
                         child: OutlinedButton(
                           onPressed: () => _selectSortedPath(idx),
                           style: AppButtonStyles.outline(),
@@ -850,7 +852,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                       if (sortedPath.isNotEmpty) ...[
                         const SizedBox(width: GlassConstants.spacingTiny),
                         SizedBox(
-                          height: 28,
+                          height:
+                              AppControlMetrics.height(context, compact: true),
                           child: OutlinedButton(
                             onPressed: () {
                               setState(() => _sortedPaths.remove(libPath));
@@ -909,7 +912,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                       ),
                       const SizedBox(width: GlassConstants.spacingSmall),
                       SizedBox(
-                        height: 28,
+                        height:
+                            AppControlMetrics.height(context, compact: true),
                         child: OutlinedButton(
                           onPressed: () => _selectClearedPath(idx),
                           style: AppButtonStyles.outline(),
@@ -921,7 +925,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                       if (clearedPath.isNotEmpty) ...[
                         const SizedBox(width: GlassConstants.spacingTiny),
                         SizedBox(
-                          height: 28,
+                          height:
+                              AppControlMetrics.height(context, compact: true),
                           child: OutlinedButton(
                             onPressed: () {
                               setState(() => _clearedPaths.remove(libPath));
@@ -1400,76 +1405,74 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   Widget _buildProxySection() {
+    final modes = Wrap(
+      spacing: GlassConstants.spacingSmall,
+      runSpacing: GlassConstants.spacingSmall,
+      children: [
+        for (final mode in const {
+          'none': '不使用代理',
+          'system': '使用系统代理',
+          'custom': '自定义代理'
+        }.entries)
+          SizedBox(
+              height: AppControlMetrics.height(context),
+              child: GlassChip(
+                  label: mode.value,
+                  isSelected: _proxyMode == mode.key,
+                  onTap: () => setState(() => _proxyMode = mode.key))),
+      ],
+    );
+    final testControls = AppControlRow(
+      children: [
+        Expanded(
+            child: TextField(
+          key: const ValueKey('proxy-test-address'),
+          controller: _proxyTestUrlController,
+          textAlignVertical: TextAlignVertical.center,
+          style: AppTypography.control(context),
+          decoration:
+              const InputDecoration(hintText: '默认: Google（www.google.com）'),
+        )),
+        const SizedBox(width: GlassConstants.spacingSmall),
+        ElevatedButton.icon(
+          key: const ValueKey('proxy-test-button'),
+          onPressed: _isTestingProxy ? null : _testProxy,
+          icon: _isTestingProxy
+              ? SizedBox.square(
+                  dimension: GlassConstants.iconAction,
+                  child: AppProgressIndicator(
+                      strokeWidth: GlassConstants.spacingMicro,
+                      color: AppTheme.getTextColorOnPrimary(context)))
+              : const Icon(Icons.network_check,
+                  size: GlassConstants.iconAction),
+          label: const Text('测试连接'),
+        ),
+      ],
+    );
     return _buildSection(
       title: '网络代理设置',
       icon: Icons.language,
       children: [
-        Row(
-          children: [
-            GlassChip(
-              label: '不使用代理',
-              isSelected: _proxyMode == 'none',
-              onTap: () => setState(() => _proxyMode = 'none'),
-            ),
-            const SizedBox(width: GlassConstants.spacingSmall),
-            GlassChip(
-              label: '使用系统代理',
-              isSelected: _proxyMode == 'system',
-              onTap: () => setState(() => _proxyMode = 'system'),
-            ),
-            const SizedBox(width: GlassConstants.spacingSmall),
-            GlassChip(
-              label: '自定义代理',
-              isSelected: _proxyMode == 'custom',
-              onTap: () => setState(() => _proxyMode = 'custom'),
-            ),
+        LayoutBuilder(builder: (context, constraints) {
+          final scale = MediaQuery.textScalerOf(context)
+                  .scale(GlassConstants.fontControl) /
+              GlassConstants.fontControl;
+          if (constraints.maxWidth <
+              LayoutConstants.gameListToolbarCompactWidth * scale) {
+            return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  modes,
+                  const SizedBox(height: GlassConstants.spacingSmall),
+                  testControls,
+                ]);
+          }
+          return Row(children: [
+            modes,
             const SizedBox(width: GlassConstants.spacingCompact),
-            Expanded(
-              child: TextField(
-                controller: _proxyTestUrlController,
-                decoration: InputDecoration(
-                  hintText: '默认: feixueacg.org',
-                  hintStyle: TextStyle(
-                      fontSize: GlassConstants.fontSmall,
-                      color: AppTheme.getTextSecondary(context)
-                          .withValues(alpha: 0.5)),
-                  contentPadding: const EdgeInsets.symmetric(
-                      horizontal: GlassConstants.spacingCompact,
-                      vertical: GlassConstants.spacingSmall),
-                  border: OutlineInputBorder(
-                    borderRadius:
-                        BorderRadius.circular(GlassConstants.radiusCompact),
-                    borderSide: BorderSide(
-                        color: AppTheme.getBorderColor(context)
-                            .withValues(alpha: 0.3)),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius:
-                        BorderRadius.circular(GlassConstants.radiusCompact),
-                    borderSide: BorderSide(
-                        color: AppTheme.getBorderColor(context)
-                            .withValues(alpha: 0.3)),
-                  ),
-                  isDense: true,
-                ),
-                style: const TextStyle(fontSize: GlassConstants.fontBody),
-              ),
-            ),
-            const SizedBox(width: GlassConstants.spacingSmall),
-            ElevatedButton.icon(
-              onPressed: _isTestingProxy ? null : _testProxy,
-              icon: _isTestingProxy
-                  ? SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: AppProgressIndicator(
-                          strokeWidth: 2,
-                          color: AppTheme.getTextColorOnPrimary(context)))
-                  : Icon(Icons.network_check, size: GlassConstants.iconAction),
-              label: const Text('测试连接'),
-            ),
-          ],
-        ),
+            Expanded(child: testControls),
+          ]);
+        }),
         if (_proxyTestResult != null)
           Padding(
             padding: const EdgeInsets.only(top: GlassConstants.spacingSmall),
@@ -1574,14 +1577,14 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                 fontSize: GlassConstants.fontBody,
                 fontWeight: AppTypography.medium)),
         const SizedBox(height: GlassConstants.spacingTight),
-        Row(
+        AppControlRow(
           children: [
             Expanded(
               child: TextField(
+                key: const ValueKey('domain-2dfan-input'),
                 controller: _domain2dfanController,
-                style: TextStyle(
-                    fontSize: GlassConstants.fontSmall,
-                    color: AppTheme.getTextPrimary(context)),
+                textAlignVertical: TextAlignVertical.center,
+                style: AppTypography.control(context),
                 decoration: InputDecoration(
                   hintText: '默认: 留空自动检测',
                   hintStyle: TextStyle(
@@ -1604,19 +1607,20 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                               .withValues(alpha: 0.2))),
                   contentPadding: const EdgeInsets.symmetric(
                       horizontal: GlassConstants.spacingMedium,
-                      vertical: GlassConstants.spacingInline),
+                      vertical: GlassConstants.spacingSmall),
                 ),
               ),
             ),
             const SizedBox(width: GlassConstants.spacingSmall),
             SizedBox(
-              height: 40,
+              height: AppControlMetrics.height(context),
               child: ElevatedButton.icon(
+                key: const ValueKey('domain-2dfan-detect'),
                 onPressed: _isDetecting2dfanDomain ? null : _detect2dfanDomain,
                 icon: _isDetecting2dfanDomain
                     ? SizedBox(
-                        width: 14,
-                        height: 14,
+                        width: GlassConstants.iconSmall,
+                        height: GlassConstants.iconSmall,
                         child: AppProgressIndicator(
                             strokeWidth: 2,
                             color: AppTheme.getPrimaryColor(context)))
@@ -2105,9 +2109,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                 fontSize: GlassConstants.fontBody),
           ),
           action: AppDropdown<String>(
-            value: _selectedFont.isEmpty ? null : _selectedFont,
+            value: _selectedFont,
             isExpanded: true,
-            hint: const Text('默认 (${AppTypography.family})'),
             textStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
                   color: AppTheme.getTextPrimary(context),
                   fontSize: GlassConstants.fontControl,
@@ -2147,80 +2150,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
           ),
         ),
         const SizedBox(height: GlassConstants.spacingMedium),
-        Row(
-          children: [
-            Text(
-              '字号',
-              style: TextStyle(
-                  color: AppTheme.getTextSecondary(context),
-                  fontSize: GlassConstants.fontBody),
-            ),
-            const SizedBox(width: GlassConstants.spacingMedium),
-            Container(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: GlassConstants.spacingCompact,
-                  vertical: GlassConstants.spacingTight),
-              decoration: BoxDecoration(
-                color:
-                    AppTheme.getPrimaryColor(context).withValues(alpha: 0.15),
-                borderRadius:
-                    BorderRadius.circular(GlassConstants.radiusCompact),
-              ),
-              child: Text(
-                '${_fontSize.toStringAsFixed(1)} px',
-                style: TextStyle(
-                  color: AppTheme.getPrimaryColor(context),
-                  fontSize: GlassConstants.fontControl,
-                  fontWeight: AppTypography.semibold,
-                ),
-              ),
-            ),
-            const SizedBox(width: GlassConstants.spacingMedium),
-            Expanded(
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.remove,
-                        size: GlassConstants.iconAction),
-                    onPressed: () {
-                      if (_fontSize > 10.0) {
-                        setState(() => _fontSize -= 0.5);
-                      }
-                    },
-                    color: AppTheme.getTextSecondary(context),
-                    tooltip: '减小字号',
-                  ),
-                  Expanded(
-                    child: Slider(
-                      value: _fontSize,
-                      min: 10.0,
-                      max: 24.0,
-                      divisions: 28,
-                      label: '${_fontSize.toStringAsFixed(1)} px',
-                      onChanged: (value) {
-                        setState(() => _fontSize = value);
-                      },
-                      activeColor: AppTheme.getPrimaryColor(context),
-                      inactiveColor: AppTheme.getTextSecondary(context)
-                          .withValues(alpha: 0.2),
-                    ),
-                  ),
-                  IconButton(
-                    icon:
-                        const Icon(Icons.add, size: GlassConstants.iconAction),
-                    onPressed: () {
-                      if (_fontSize < 24.0) {
-                        setState(() => _fontSize += 0.5);
-                      }
-                    },
-                    color: AppTheme.getTextSecondary(context),
-                    tooltip: '增大字号',
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+        _buildFontSizeControl(
+            '字号', _fontSize, (value) => setState(() => _fontSize = value)),
         const SizedBox(height: GlassConstants.spacingSmall),
         Container(
           padding: const EdgeInsets.symmetric(
@@ -2240,80 +2171,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
           ),
         ),
         const SizedBox(height: GlassConstants.spacingMedium),
-        Row(
-          children: [
-            Text(
-              '详情页文章字号',
-              style: TextStyle(
-                  color: AppTheme.getTextSecondary(context),
-                  fontSize: GlassConstants.fontBody),
-            ),
-            const SizedBox(width: GlassConstants.spacingMedium),
-            Container(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: GlassConstants.spacingCompact,
-                  vertical: GlassConstants.spacingTight),
-              decoration: BoxDecoration(
-                color:
-                    AppTheme.getPrimaryColor(context).withValues(alpha: 0.15),
-                borderRadius:
-                    BorderRadius.circular(GlassConstants.radiusCompact),
-              ),
-              child: Text(
-                '${_detailFontSize.toStringAsFixed(1)} px',
-                style: TextStyle(
-                  color: AppTheme.getPrimaryColor(context),
-                  fontSize: GlassConstants.fontControl,
-                  fontWeight: AppTypography.semibold,
-                ),
-              ),
-            ),
-            const SizedBox(width: GlassConstants.spacingMedium),
-            Expanded(
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.remove,
-                        size: GlassConstants.iconAction),
-                    onPressed: () {
-                      if (_detailFontSize > 10.0) {
-                        setState(() => _detailFontSize -= 0.5);
-                      }
-                    },
-                    color: AppTheme.getTextSecondary(context),
-                    tooltip: '减小字号',
-                  ),
-                  Expanded(
-                    child: Slider(
-                      value: _detailFontSize,
-                      min: 10.0,
-                      max: 24.0,
-                      divisions: 28,
-                      label: '${_detailFontSize.toStringAsFixed(1)} px',
-                      onChanged: (value) {
-                        setState(() => _detailFontSize = value);
-                      },
-                      activeColor: AppTheme.getPrimaryColor(context),
-                      inactiveColor: AppTheme.getTextSecondary(context)
-                          .withValues(alpha: 0.2),
-                    ),
-                  ),
-                  IconButton(
-                    icon:
-                        const Icon(Icons.add, size: GlassConstants.iconAction),
-                    onPressed: () {
-                      if (_detailFontSize < 24.0) {
-                        setState(() => _detailFontSize += 0.5);
-                      }
-                    },
-                    color: AppTheme.getTextSecondary(context),
-                    tooltip: '增大字号',
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+        _buildFontSizeControl('详情页文章字号', _detailFontSize,
+            (value) => setState(() => _detailFontSize = value)),
         const SizedBox(height: GlassConstants.spacingSmall),
         Container(
           padding: const EdgeInsets.symmetric(
@@ -2341,6 +2200,74 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         ),
       ],
     );
+  }
+
+  Widget _buildFontSizeControl(
+      String title, double value, ValueChanged<double> change) {
+    final primary = AppTheme.getPrimaryColor(context);
+    final secondary = AppTheme.getTextSecondary(context);
+    final label = '${value.toStringAsFixed(1)} px';
+    final caption = Wrap(
+      spacing: GlassConstants.spacingMedium,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(title,
+            style:
+                TextStyle(color: secondary, fontSize: GlassConstants.fontBody)),
+        Container(
+          padding: const EdgeInsets.symmetric(
+              horizontal: GlassConstants.spacingCompact,
+              vertical: GlassConstants.spacingTight),
+          decoration: BoxDecoration(
+              color: primary.withValues(alpha: 0.15),
+              borderRadius:
+                  BorderRadius.circular(GlassConstants.radiusCompact)),
+          child: Text(label,
+              style: AppTypography.control(context).copyWith(
+                  color: primary, fontWeight: AppTypography.semibold)),
+        ),
+      ],
+    );
+    final controls = Row(children: [
+      IconButton(
+          tooltip: '减小字号',
+          color: secondary,
+          icon: const Icon(Icons.remove, size: GlassConstants.iconAction),
+          onPressed:
+              value > 10 ? () => change((value - 0.5).clamp(10, 24)) : null),
+      Expanded(
+          child: Slider(
+              value: value,
+              min: 10,
+              max: 24,
+              divisions: 28,
+              label: label,
+              onChanged: change,
+              activeColor: primary,
+              inactiveColor: secondary.withValues(alpha: 0.2))),
+      IconButton(
+          tooltip: '增大字号',
+          color: secondary,
+          icon: const Icon(Icons.add, size: GlassConstants.iconAction),
+          onPressed:
+              value < 24 ? () => change((value + 0.5).clamp(10, 24)) : null),
+    ]);
+    return LayoutBuilder(builder: (context, constraints) {
+      final scale =
+          MediaQuery.textScalerOf(context).scale(GlassConstants.fontControl) /
+              GlassConstants.fontControl;
+      if (constraints.maxWidth < LayoutConstants.formCompactWidth * scale) {
+        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          caption,
+          controls,
+        ]);
+      }
+      return Row(children: [
+        caption,
+        const SizedBox(width: GlassConstants.spacingMedium),
+        Expanded(child: controls)
+      ]);
+    });
   }
 
   List<DropdownMenuItem<String>> _getCustomFontItems() {
@@ -2773,32 +2700,12 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                     fontSize: GlassConstants.fontControl,
                     fontFamily: _selectedFont.isEmpty ? null : _selectedFont,
                   ),
-              menuMaxHeight: 200,
-              items: AppThemeMode.values.map((mode) {
-                return DropdownMenuItem(
-                  value: mode,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: GlassConstants.spacingCompact,
-                        vertical: GlassConstants.spacingInline),
-                    decoration: BoxDecoration(
-                      borderRadius:
-                          BorderRadius.circular(GlassConstants.radiusSmall),
-                      color: currentMode == mode
-                          ? AppTheme.getPrimaryColor(context)
-                              .withValues(alpha: 0.1)
-                          : Colors.transparent,
-                    ),
-                    child: Text(
-                      mode.label,
-                      style: TextStyle(
-                        fontSize: GlassConstants.fontControl,
-                        color: AppTheme.getTextPrimary(context),
-                      ),
-                    ),
-                  ),
-                );
-              }).toList(),
+              items: AppThemeMode.values
+                  .map((mode) => DropdownMenuItem(
+                        value: mode,
+                        child: Text(mode.label),
+                      ))
+                  .toList(),
               onChanged: (mode) {
                 if (mode != null) {
                   ref.read(themeModeProvider.notifier).setMode(mode);
@@ -3405,8 +3312,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       }
       displayLabel = testUrl;
     } else {
-      testUrl = 'https://feixueacg.org/';
-      displayLabel = 'feixueacg.org';
+      testUrl = 'https://www.google.com/';
+      displayLabel = 'Google（www.google.com）';
     }
 
     setState(() {

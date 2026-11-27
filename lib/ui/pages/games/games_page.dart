@@ -20,6 +20,7 @@ import '../../../core/services/game_data_migration_service.dart';
 import '../../../core/services/steam_service.dart';
 import '../../../scraper/parse_utils.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/app_control_row.dart';
 import '../../widgets/game_list_widget.dart';
 import '../categories/tag_games_page.dart';
 import 'batch_import_dialog.dart';
@@ -718,10 +719,11 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
                     const SizedBox(height: GlassConstants.spacingSmall),
 
                     // Folder picker
-                    Row(
+                    AppControlRow(
                       children: [
                         Expanded(
                           child: Container(
+                            alignment: Alignment.centerLeft,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: GlassConstants.spacingCompact,
                                 vertical: GlassConstants.spacingInline),
@@ -759,10 +761,11 @@ class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
 
                     // ID input - hidden when no scrape
                     if (_source != ImportSource.none) ...[
-                      Row(
+                      AppControlRow(
                         children: [
                           Expanded(
                             child: TextField(
+                              textAlignVertical: TextAlignVertical.center,
                               controller: _idController,
                               focusNode: _queryFocus,
                               onSubmitted: (_) => _searchGame(),

@@ -739,21 +739,21 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           ),
         ),
         const SizedBox(width: GlassConstants.spacingTiny),
-        Container(
-          width: 36,
-          height: 28,
-          alignment: Alignment.center,
+        SizedBox(
+          width: LayoutConstants.columnCountFieldWidth,
           child: TextField(
             controller: _columnCountController,
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
             textAlign: TextAlign.center,
+            textAlignVertical: TextAlignVertical.center,
             style: TextStyle(
-                fontSize: GlassConstants.fontBody,
+                fontSize: GlassConstants.fontControl,
                 color: AppTheme.getTextPrimary(context),
                 fontWeight: AppTypography.semibold),
             decoration: InputDecoration(
-              contentPadding: EdgeInsets.zero,
+              contentPadding: const EdgeInsets.symmetric(
+                  vertical: GlassConstants.spacingTiny),
               filled: true,
               fillColor:
                   AppTheme.getBackgroundColor(context).withValues(alpha: 0.3),
@@ -1122,11 +1122,11 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              SizedBox(
-                width: 14,
-                height: 14,
+              SizedBox.square(
+                dimension: GlassConstants.iconCompact,
                 child: AppProgressIndicator(
-                    strokeWidth: 2, color: AppTheme.getPrimaryColor(context)),
+                    strokeWidth: GlassConstants.spacingMicro,
+                    color: AppTheme.getPrimaryColor(context)),
               ),
               const SizedBox(width: GlassConstants.spacingTight),
               Text(widget.scanProgress,
@@ -1245,6 +1245,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                   : null),
           const SizedBox(width: GlassConstants.spacingSmall),
           Container(
+            height: AppControlMetrics.height(context, compact: true),
             padding: const EdgeInsets.symmetric(
                 horizontal: GlassConstants.spacingCompact,
                 vertical: GlassConstants.spacingTight),
@@ -1252,11 +1253,13 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
               color: AppTheme.getPrimaryColor(context).withValues(alpha: 0.15),
               borderRadius: BorderRadius.circular(GlassConstants.radiusCompact),
             ),
-            child: Text('${_currentPage + 1} / $totalPages',
-                style: TextStyle(
-                    fontSize: GlassConstants.fontBody,
-                    fontWeight: AppTypography.medium,
-                    color: AppTheme.getPrimaryColor(context))),
+            child: Center(
+                widthFactor: 1,
+                child: Text('${_currentPage + 1} / $totalPages',
+                    style: TextStyle(
+                        fontSize: GlassConstants.fontBody,
+                        fontWeight: AppTypography.medium,
+                        color: AppTheme.getPrimaryColor(context)))),
           ),
           const SizedBox(width: GlassConstants.spacingSmall),
           _buildPageButton(
@@ -1267,11 +1270,12 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           const SizedBox(width: GlassConstants.spacingMedium),
           SizedBox(
             width: 80,
-            height: 30,
+            height: AppControlMetrics.height(context, compact: true),
             child: TextField(
               controller: _pageJumpController,
               keyboardType: TextInputType.number,
               textAlign: TextAlign.center,
+              textAlignVertical: TextAlignVertical.center,
               decoration: InputDecoration(
                 hintText: '页码',
                 hintStyle: TextStyle(
@@ -1279,8 +1283,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                     color: AppTheme.getTextSecondary(context)
                         .withValues(alpha: 0.5)),
                 contentPadding: const EdgeInsets.symmetric(
-                    horizontal: GlassConstants.spacingComfortable,
-                    vertical: GlassConstants.spacingInline),
+                    horizontal: GlassConstants.spacingComfortable, vertical: 0),
                 filled: true,
                 fillColor:
                     AppTheme.getBackgroundColor(context).withValues(alpha: 0.3),
@@ -1301,10 +1304,11 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                       color: AppTheme.getPrimaryColor(context)
                           .withValues(alpha: 0.5)),
                 ),
-                isDense: true,
+                isDense: false,
+                visualDensity: VisualDensity.standard,
               ),
               style: TextStyle(
-                  fontSize: GlassConstants.fontSmall,
+                  fontSize: GlassConstants.fontControl,
                   color: AppTheme.getTextPrimary(context)),
               onSubmitted: (value) {
                 final page = int.tryParse(value);

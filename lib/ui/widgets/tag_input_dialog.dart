@@ -66,9 +66,7 @@ class _TagInputDialogState extends State<TagInputDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final controlHeight = LayoutConstants.controlHeight +
-        MediaQuery.textScalerOf(context).scale(GlassConstants.fontControl) -
-        GlassConstants.fontControl;
+    final controlHeight = AppControlMetrics.height(context);
     final labelStyle = TextStyle(
         fontSize: GlassConstants.fontControl,
         color: AppTheme.getTextPrimary(context));

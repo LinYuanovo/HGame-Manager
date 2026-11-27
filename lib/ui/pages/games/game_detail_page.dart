@@ -801,12 +801,13 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           if (!_isEditing) ...[
             SizedBox(
               width: 320,
-              height: 36,
+              height: AppControlMetrics.height(context),
               child: TextField(
                 contextMenuBuilder: buildAppEditableTextContextMenu,
                 controller: _quickScrapeController,
+                textAlignVertical: TextAlignVertical.center,
                 style: TextStyle(
-                    fontSize: GlassConstants.fontBody,
+                    fontSize: GlassConstants.fontControl,
                     color: AppTheme.getDetailTextPrimary(context)),
                 decoration: InputDecoration(
                   hintText: '输入链接/id/关键词回车刮削',
@@ -817,7 +818,8 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                   contentPadding: const EdgeInsets.symmetric(
                       horizontal: GlassConstants.spacingCompact,
                       vertical: GlassConstants.spacingSmall),
-                  isDense: true,
+                  isDense: false,
+                  visualDensity: VisualDensity.standard,
                   filled: true,
                   fillColor: AppTheme.getGlassFillColor(context),
                   border: OutlineInputBorder(

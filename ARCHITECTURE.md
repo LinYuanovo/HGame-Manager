@@ -488,6 +488,8 @@ enum NavRoute {
 - `GlassAppBar` - 毛玻璃应用栏
 - `GlassSearchBar` - 搜索栏
 - `GlassTabBar` - 标签栏
+- `AppDropdown<T>` - 按选项实际内容定宽的选择菜单；鼠标点击定位，没有点击位置时菜单右边缘对齐选择框右边缘；支持键盘选择、滚动、窗口边界约束及圆角状态反馈
+- `AppControlRow` - 单行表单中输入框、选择框与按钮共用可见高度；紧凑行和普通行由 `AppControlMetrics` 按当前字体与文字缩放计算尺寸
 - `showGlassDialog` - 对话框函数
 
 ### 多选控制器
@@ -501,6 +503,12 @@ enum NavRoute {
 ## 主题配置
 
 UI 使用 `AppTheme` 的动态取色接口和 `GlassConstants` 的字号、图标、间距及圆角档位。固定语义色与媒体遮罩前景也由主题层提供。`test/ui/theme/design_token_usage_test.dart` 检查各页面、共享组件和主错误页面的使用规则；新增视觉值先扩展主题定义，再引用到使用处。
+
+表单的同一操作行以可见表面的上下边缘对齐为准。`AppControlRow` 只约束该行高度，按钮宽度由内容和原有横向内边距决定；普通、紧凑行分别以 `LayoutConstants.controlHeight`（44）和 `compactControlHeight`（36）为基准，`AppControlMetrics.height` 在字体需要时增高。刮削操作区沿用自身的 52 基准。验收测量按钮 `Material` 和输入框 `InputDecorator` 的可见边界。
+
+游戏列表工具栏由 `Wrap` 逐行垂直居中。纯图标按钮使用方形图标和四边等距的主题内边距，搜索框、排序标签及数量控件按各自内容取高。相同布局用于游戏、收藏、已玩和通关列表。
+
+下拉菜单内部使用 `PopupRoute` 与内容固有宽度布局，菜单和选项分别裁切。父页面重建时，选项值、顺序和可用状态不变就保留菜单与键盘焦点，并更新显示内容和回调；选择值或选项结构改变、窗口尺寸改变、来源组件退出时关闭。当前项、悬停和焦点样式由共享主题绘制，焦点随键盘导航滚入可见区域。进场和退场分别使用 `AppMotion.overlayStyle` 对应的时长和曲线，减弱动效时直接切换。
 
 ### 颜色系统
 - 支持浅色和暗色模式，UI 通过 `AppTheme.get…(context)` 读取动态颜色；以下为浅色主题示例，常量定义以 `app_theme.dart` 为准

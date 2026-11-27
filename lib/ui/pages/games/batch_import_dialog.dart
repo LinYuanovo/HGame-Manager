@@ -22,6 +22,7 @@ import '../../../core/services/version_check_service.dart';
 import '../../../scraper/parse_utils.dart';
 import '../scraper/scrape_review_dialog.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/app_control_row.dart';
 import '../../widgets/app_dropdown.dart';
 
 /// 批量添加游戏对话框
@@ -788,10 +789,7 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
   }
 
   double get _controlHeight =>
-      LayoutConstants.controlHeight +
-      (MediaQuery.textScalerOf(context).scale(GlassConstants.fontControl) -
-              GlassConstants.fontControl)
-          .clamp(0.0, double.infinity);
+      AppControlMetrics.height(context, style: _controlTextStyle);
 
   double get _sourceWidth =>
       LayoutConstants.batchImportSourceWidth *
@@ -875,10 +873,11 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
                     color: AppTheme.getTextSecondary(context)),
                 contentPadding: const EdgeInsets.symmetric(
                     horizontal: GlassConstants.spacingCompact,
-                    vertical: GlassConstants.spacingMedium),
+                    vertical: GlassConstants.spacingSmall),
                 border: border,
                 enabledBorder: border,
-                isDense: true,
+                isDense: false,
+                visualDensity: VisualDensity.standard,
               ),
               onChanged: (value) => item.keyword = value,
             ),
@@ -1101,7 +1100,7 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
                       ),
                     )
                   else
-                    Row(
+                    AppControlRow(
                       children: [
                         Expanded(
                           child: Container(
