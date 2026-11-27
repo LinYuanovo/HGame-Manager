@@ -128,8 +128,12 @@ Future<void> _selectVisibleGame(WidgetTester tester, String title) async {
 }
 
 Finder _scanResult(String text) => find.descendant(
-      of: find.byWidgetPredicate((widget) =>
-          widget is Semantics && widget.properties.liveRegion == true),
+      of: find.descendant(
+        of: find.byWidgetPredicate(
+            (widget) => widget is ClearedPage || widget is PlayedPage),
+        matching: find.byWidgetPredicate((widget) =>
+            widget is Semantics && widget.properties.liveRegion == true),
+      ),
       matching: find.textContaining(text),
     );
 
