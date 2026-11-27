@@ -558,6 +558,7 @@ class GlassConstants {
 - 存储位置: `<exe_dir>/hgame_manager_data/settings.json`
 - 替代 SharedPreferences，保持数据本地化
 - 设置表单比较打开时的基线，只把更改过的键交给 `commitValues`。它与去抖自动保存、`flush`、窗口状态保存共用写入队列；先写同目录临时文件并替换原文件，成功才在内存发布表单值。写入失败向调用者报告，其他即时偏好仍保留。
+- 整理目录与通关目录按所属游戏库配对；游戏位于库外目标目录时按最具体路径根反查对应源库，对同等匹配的冲突配置不推测目标。
 
 ### 配置项
 - `cover_memory_saving` - 封面节省内存模式，默认 false 使用原图分辨率；true 按 768px 宽解码，列表与海报共用。

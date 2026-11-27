@@ -133,7 +133,12 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
   Future<bool> _isBackupOnly(Game game) async {
     if (!game.isCleared) return false;
 
-    if (!ClearedGamePathUtils.hasBackupSegment(game.path)) {
+    final configuredClearedPath =
+        await AppSettings.getClearedPathForGame(game.path);
+    final clearedPath = configuredClearedPath.isNotEmpty
+        ? configuredClearedPath
+        : _legacyClearedRoot(game.path);
+    if (!_isClearedBackupPath(game.path, clearedPath)) {
       return !await Directory(game.path).exists();
     }
 
@@ -179,6 +184,11 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     if (!parent.endsWith('/')) parent = '$parent/';
     return child.startsWith(parent);
   }
+
+  bool _isClearedBackupPath(String gamePath, String clearedPath) =>
+      clearedPath.isNotEmpty &&
+      ClearedGamePathUtils.isSameOrChildPath(
+          gamePath, path.join(clearedPath, 'Backup'));
 
   String _legacyClearedRoot(String gamePath) {
     final normalized = gamePath.replaceAll('\\', '/');
@@ -3265,7 +3275,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     final isMoved = gameDirExists &&
         clearedPath.isNotEmpty &&
         _isPathInside(game.path, clearedPath) &&
-        !ClearedGamePathUtils.hasBackupSegment(game.path);
+        !_isClearedBackupPath(game.path, clearedPath);
 
     var sortedPath = '';
     var targetCategory = 'Unclassified';
@@ -3541,11 +3551,6 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
 
   Future<void> _scanSavePathForGame(Game game) async {
     try {
-      // 跳过"仅备份"游戏
-      if (ClearedGamePathUtils.hasBackupSegment(game.path)) {
-        return;
-      }
-
       final repo = ref.read(gameRepositoryProvider);
       final saveService = ref.read(savePathServiceProvider);
 
@@ -3555,9 +3560,18 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           freshGame.savePath!.isNotEmpty) {
         return;
       }
+      if (freshGame?.isCleared == true) {
+        final configuredClearedPath =
+            await AppSettings.getClearedPathForGame(freshGame!.path);
+        final clearedPath = configuredClearedPath.isNotEmpty
+            ? configuredClearedPath
+            : _legacyClearedRoot(freshGame.path);
+        if (_isClearedBackupPath(freshGame.path, clearedPath)) return;
+      }
 
       final savePath =
-          await saveService.scanWithConfidence(game.path, game.title);
+          await saveService.scanWithConfidence(
+              freshGame?.path ?? game.path, freshGame?.title ?? game.title);
       if (savePath != null) {
         await repo.updateSavePath(game.id!, savePath);
         if (mounted) {

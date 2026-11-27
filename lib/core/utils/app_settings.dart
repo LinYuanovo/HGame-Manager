@@ -281,75 +281,136 @@ class AppSettings {
   /// 根据游戏路径查找对应的整理目录
   /// 返回空字符串表示该游戏库未配置整理目录（不移动）
   static Future<String> getSortedPathForGame(String gamePath) async {
-    final prefs = await AppSettings.load();
-    final raw = prefs.getString('sorted_paths') ?? '';
-    if (raw.isEmpty) return '';
-
-    Map<String, String> mapping;
-    try {
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      mapping = decoded.map((k, v) => MapEntry(k, v?.toString() ?? ''));
-    } catch (_) {
-      return '';
-    }
-
-    final normalizedGamePath = gamePath.replaceAll('/', '\\').toLowerCase();
-    for (final entry in mapping.entries) {
-      final libPath = entry.key.replaceAll('/', '\\').toLowerCase();
-      final sortedPath = entry.value;
-      if (sortedPath.isEmpty) continue;
-      if (ClearedGamePathUtils.isSameOrChildPath(normalizedGamePath, libPath)) {
-        return entry.value;
-      }
-    }
-    // 游戏可能已被移到整理目录，检查是否在某个 sorted_path 下
-    for (final entry in mapping.entries) {
-      final sortedPath = entry.value;
-      if (sortedPath.isEmpty) continue;
-      final normalizedSorted = sortedPath.replaceAll('/', '\\').toLowerCase();
-      if (ClearedGamePathUtils.isSameOrChildPath(
-          normalizedGamePath, normalizedSorted)) {
-        return sortedPath;
-      }
-    }
-    return '';
+    return _getMappedPathForGame(gamePath, sorted: true);
   }
 
   /// 根据游戏路径查找对应的通关目录
   /// 返回空字符串表示该游戏库未配置通关目录
   static Future<String> getClearedPathForGame(String gamePath) async {
-    final prefs = await AppSettings.load();
-    final raw = prefs.getString('cleared_paths') ?? '';
-    if (raw.isEmpty) return '';
+    return _getMappedPathForGame(gamePath, sorted: false);
+  }
 
-    Map<String, String> mapping;
+  static Future<String> _getMappedPathForGame(String gamePath,
+      {required bool sorted}) async {
+    final prefs = await AppSettings.load();
+    final sortedPaths = _decodePathMapping(prefs.getString('sorted_paths'));
+    final clearedPaths = _decodePathMapping(prefs.getString('cleared_paths'));
+    final libraries = <String, _LibraryPaths>{};
+
+    void addLibraries(Map<String, String> mappings, {required bool isSorted}) {
+      for (final entry in mappings.entries) {
+        final root = _normalizePath(entry.key);
+        if (root.isEmpty) continue;
+        final library = libraries.putIfAbsent(root, () => _LibraryPaths(root));
+        library.addPath(entry.value, sorted: isSorted);
+      }
+    }
+
+    addLibraries(sortedPaths, isSorted: true);
+    addLibraries(clearedPaths, isSorted: false);
+    for (final libraryPath
+        in _decodeLibraryPaths(prefs.getString('library_path'))) {
+      final root = _normalizePath(libraryPath);
+      if (root.isNotEmpty) {
+        libraries.putIfAbsent(root, () => _LibraryPaths(root));
+      }
+    }
+
+    final directMatches = libraries.values
+        .where((library) =>
+            ClearedGamePathUtils.isSameOrChildPath(gamePath, library.root))
+        .toList();
+    final matchingLibraries = <String, _LibraryPaths>{};
+    if (directMatches.isNotEmpty) {
+      final mostSpecificLength = directMatches
+          .map((library) => _pathDepth(library.root))
+          .reduce((left, right) => left > right ? left : right);
+      for (final library in directMatches) {
+        if (_pathDepth(library.root) == mostSpecificLength) {
+          matchingLibraries[library.root] = library;
+        }
+      }
+    }
+
+    for (final library in libraries.values) {
+      final destinationMatches = [
+        ...library.sortedPaths.values,
+        ...library.clearedPaths.values,
+      ].any((destination) =>
+          destination.isNotEmpty &&
+          ClearedGamePathUtils.isSameOrChildPath(gamePath, destination));
+      if (destinationMatches) {
+        matchingLibraries[library.root] = library;
+      }
+    }
+    return _resolveConsistentPath(matchingLibraries.values, sorted: sorted);
+  }
+
+  static List<String> _decodeLibraryPaths(String? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded.whereType<String>().toList();
+      }
+      if (decoded is String) return [decoded];
+    } catch (_) {}
+    return [raw];
+  }
+
+  static Map<String, String> _decodePathMapping(String? raw) {
+    if (raw == null || raw.isEmpty) return const {};
     try {
       final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      mapping = decoded.map((k, v) => MapEntry(k, v?.toString() ?? ''));
+      return decoded
+          .map((key, value) => MapEntry(key, value?.toString() ?? ''));
     } catch (_) {
-      return '';
+      return const {};
     }
+  }
 
-    final normalizedGamePath = gamePath.replaceAll('/', '\\').toLowerCase();
-    for (final entry in mapping.entries) {
-      final libPath = entry.key.replaceAll('/', '\\').toLowerCase();
-      final clearedPath = entry.value;
-      if (clearedPath.isEmpty) continue;
-      if (ClearedGamePathUtils.isSameOrChildPath(normalizedGamePath, libPath)) {
-        return entry.value;
+  static String _normalizePath(String value) => value
+      .replaceAll('\\', '/')
+      .replaceAll(RegExp(r'/+'), '/')
+      .replaceAll(RegExp(r'/$'), '')
+      .toLowerCase();
+
+  static int _pathDepth(String value) =>
+      _normalizePath(value).split('/').where((part) => part.isNotEmpty).length;
+
+  static String _resolveConsistentPath(Iterable<_LibraryPaths> libraries,
+      {required bool sorted}) {
+    String? selectedPath;
+    String? normalizedPath;
+    for (final library in libraries) {
+      final candidate = library.path(sorted: sorted);
+      if (candidate.isEmpty) return '';
+      final normalizedCandidate = _normalizePath(candidate);
+      if (normalizedPath != null && normalizedPath != normalizedCandidate) {
+        return '';
       }
+      selectedPath ??= candidate;
+      normalizedPath ??= normalizedCandidate;
     }
-    // 游戏可能已在通关目录下，检查是否在某个 cleared_path 下
-    for (final entry in mapping.entries) {
-      final clearedPath = entry.value;
-      if (clearedPath.isEmpty) continue;
-      final normalizedCleared = clearedPath.replaceAll('/', '\\').toLowerCase();
-      if (ClearedGamePathUtils.isSameOrChildPath(
-          normalizedGamePath, normalizedCleared)) {
-        return clearedPath;
-      }
-    }
-    return '';
+    return selectedPath ?? '';
+  }
+}
+
+class _LibraryPaths {
+  final String root;
+  final Map<String, String> sortedPaths = {};
+  final Map<String, String> clearedPaths = {};
+
+  _LibraryPaths(this.root);
+
+  void addPath(String value, {required bool sorted}) {
+    final paths = sorted ? sortedPaths : clearedPaths;
+    paths.putIfAbsent(AppSettings._normalizePath(value), () => value);
+  }
+
+  String path({required bool sorted}) {
+    final paths = sorted ? sortedPaths : clearedPaths;
+    return paths.length == 1 ? paths.values.first : '';
   }
 }
 

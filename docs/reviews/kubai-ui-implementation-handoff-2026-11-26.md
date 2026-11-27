@@ -174,6 +174,8 @@
 - **实机对照。** 同一暗色窗口和同一组合成输入，分别捕获复制中与回滚失败两种状态：[复制前](../validation/images/v02-move-progress-before.png) / [复制后](../validation/images/v02-move-progress-after.png)，[结果前](../validation/images/v02-move-result-before.png) / [结果后](../validation/images/v02-move-result-after.png)。长文件名可换行，详情可滚动，底部操作不随正文滚动。
 - **回滚失败快捷入口。** 只有服务能确认原文件实际位置时，才在「关闭」左侧显示「打开所在文件夹」。点击后保留弹窗；目录不存在或系统无法打开时，提示核对路径。[增加入口前](../validation/images/v02-move-result-after.png) / [增加入口后](../validation/images/v02-move-open-folder.png)。
 - **快捷入口验收。** 20 项服务与组件测试、4 项 Windows 界面测试通过。使用含空格和 `#` 的临时目录核对传给系统的目录 URI 与外部打开模式；系统启动器由替身接收，未实际启动资源管理器。
+- **通关与仅备份路径。** 实测发现普通库内 `Backup` 文件夹会把游戏误判成仅备份，取消通关确认会提示并删除本体与记录；配置通关目录的上级路径也含 `Backup` 时，游戏无法反查原整理目录。修复后按配置的 `通关目录/Backup` 精确识别，仅备份备份仍显示原状态，普通本体取消通关不会删除目录或记录，配置通关目录内游戏按所属库移回整理目录并保留文件与数据库状态。
+- **验证与截图。** 8 项临时配置测试覆盖多库、缺配、前缀边界、共享目标、嵌套路径、源根冲突及跨字段目标歧义；Windows 集成测试以临时 SQLite 和临时目录验证错误分流、取消通关恢复及存档手动扫描。修改前同一窗口将普通 `Backup` 游戏也标为「仅备份」，修改后只有配置通关目录的备份保留该状态：[修改前](../validation/images/v02-backup-path-before.png) · [修改后](../validation/images/v02-backup-path-after.png)。
 
 ## 资料索引
 
