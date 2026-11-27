@@ -2904,7 +2904,6 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     final actionDescription = clearedPath.isEmpty
         ? '不会移动游戏，仅保存通关状态和元数据备份。'
         : '游戏将移动到：\n$clearedPath\n并自动创建备份。';
-    // 确认对话框
     final confirm = await showGlassDialog<bool>(
       context: context,
       child: SizedBox(
@@ -2941,25 +2940,26 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
       ),
     );
 
-    if (confirm != true) return;
+    if (confirm != true || !mounted) return;
 
     try {
       final repo = ref.read(gameRepositoryProvider);
-      var gameId = game.id;
-      if (gameId == null) {
-        gameId = await repo.insertGame(game.copyWith(isCleared: true));
-      }
+      final metadataBackupService =
+          ref.read(clearedMetadataBackupServiceProvider);
 
       if (clearedPath.isEmpty) {
-        await repo.updateClearedStatus(gameId, true);
+        final gameId = game.id ??
+            await repo.insertGame(
+                game.copyWith(isCleared: false, clearedBackupPath: null));
         await _preserveClearedImages(
             game.copyWith(id: gameId, isCleared: true), repo);
         final refreshed = await repo.getGameById(gameId);
-        if (refreshed != null) {
-          await ref
-              .read(clearedMetadataBackupServiceProvider)
-              .refresh(refreshed);
+        if (refreshed == null) {
+          throw StateError('游戏记录已变化，请刷新后重试');
         }
+        await metadataBackupService.refresh(
+            refreshed.copyWith(isCleared: true, clearedBackupPath: null));
+        await repo.updateClearedStatus(gameId, true);
         _refreshAllProviders();
         if (mounted) {
           AppTheme.showGlassToast(context,
@@ -2970,122 +2970,171 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
 
       final gameDir = Directory(game.path);
       if (!await gameDir.exists()) {
-        if (mounted) {
-          AppTheme.showGlassToast(context,
-              message: '游戏目录不存在',
-              icon: Icons.error_outline,
-              iconColor: AppTheme.errorColor);
-        }
-        return;
+        throw const FolderMoveException('游戏目录不存在');
       }
-
-      // 创建通关目录
+      final folderName = path.basename(game.path);
+      final newPath = path.join(clearedPath, folderName);
       final clearedDir = Directory(clearedPath);
-      if (!await clearedDir.exists()) {
-        await clearedDir.create(recursive: true);
-      }
-
-      // 创建Backup目录
-      final backupDir =
-          Directory('$clearedPath${Platform.pathSeparator}Backup');
-      if (!await backupDir.exists()) {
-        await backupDir.create(recursive: true);
-      }
-
-      // 创建游戏备份目录（使用 buildBackupFolderName 生成文件夹名）
+      final backupDir = Directory(path.join(clearedPath, 'Backup'));
       final backupFolderName =
           await FolderRenameService.buildBackupFolderName(game);
-      final gameTitle =
-          backupFolderName ?? game.title ?? path.basename(game.path);
-      final sanitizedTitle = gameTitle.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
-      final backupGameDir = Directory(
-          '${backupDir.path}${Platform.pathSeparator}$sanitizedTitle');
-      if (!await backupGameDir.exists()) {
-        await backupGameDir.create(recursive: true);
+      final sanitizedTitle = (backupFolderName ?? game.title ?? folderName)
+          .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_')
+          .replaceFirst(RegExp(r'[. ]+$'), '');
+      FolderRenameService.validateFolderName(sanitizedTitle);
+      final backupGamePath = path.join(backupDir.path, sanitizedTitle);
+      await _validateClearedMovePaths(gameDir, newPath, backupDir);
+
+      await clearedDir.create(recursive: true);
+      final lockFile = File(path.join(clearedDir.path, '.hgm-cleared.lock'));
+      final lockHandle = await lockFile.open(mode: FileMode.append);
+      try {
+        await lockHandle.lock(FileLock.exclusive);
+      } catch (error) {
+        await lockHandle.close();
+        if (error is FileSystemException) {
+          throw const FolderMoveException('该通关目录正在处理其他操作，请稍后重试');
+        }
+        rethrow;
       }
 
-      await GameDataPaths.ensureDataDir(backupGameDir.path);
+      Directory? uncommittedBackup;
+      late final FolderMoveResult moveResult;
+      String? metadataWarning;
+      try {
+        if (!await gameDir.exists()) {
+          throw const FolderMoveException('游戏目录不存在');
+        }
+        await _validateClearedMovePaths(gameDir, newPath, backupDir);
+        if (await _clearedPathExists(newPath)) {
+          throw FolderMoveException('目标目录已存在: $folderName，请先处理冲突');
+        }
+        final occupied = await repo.getStoredGameByPath(newPath);
+        if (occupied != null && occupied.id != game.id) {
+          throw const FolderMoveException('目标路径已被其他游戏占用，请先处理冲突');
+        }
+        final existingId = game.id;
+        if (existingId != null &&
+            await repo.isClearedBackupPathOwnedByOtherGame(
+              gameId: existingId,
+              backupPath: backupGamePath,
+            )) {
+          throw const FolderMoveException('通关备份目录已关联其他游戏，请调整命名规则后重试');
+        }
+        if (await _clearedPathExists(backupGamePath)) {
+          throw const FolderMoveException('通关备份目录已存在，请检查后重试');
+        }
+        final gameId = existingId ??
+            await repo.insertGame(
+                game.copyWith(isCleared: false, clearedBackupPath: null));
+        if (existingId == null &&
+            await repo.isClearedBackupPathOwnedByOtherGame(
+              gameId: gameId,
+              backupPath: backupGamePath,
+            )) {
+          throw const FolderMoveException('通关备份目录已关联其他游戏，请调整命名规则后重试');
+        }
 
-      // 复制metadata.json到备份
-      final metadataFile = await GameDataPaths.existingMetadataFile(game.path);
-      if (await metadataFile.exists()) {
-        await metadataFile
-            .copy(GameDataPaths.metadataFile(backupGameDir.path).path);
-      }
+        await backupDir.create(recursive: true);
+        final staging = await backupDir.createTemp('.hgm-cleared-');
+        uncommittedBackup = staging;
+        await GameDataPaths.ensureDataDir(staging.path);
 
-      // 复制source_url.txt到备份
-      final sourceUrlFile =
-          await GameDataPaths.existingSourceUrlFile(game.path);
-      if (await sourceUrlFile.exists()) {
-        await sourceUrlFile
-            .copy(GameDataPaths.sourceUrlFile(backupGameDir.path).path);
-      }
+        final metadataFile =
+            await GameDataPaths.existingMetadataFile(game.path);
+        if (await metadataFile.exists()) {
+          await metadataFile
+              .copy(GameDataPaths.metadataFile(staging.path).path);
+        }
 
-      // 复制images目录到备份
-      final imagesDir = await GameDataPaths.existingImagesDir(game.path);
-      final backupImagesDir =
-          await GameDataPaths.ensureImagesDir(backupGameDir.path);
+        final sourceUrlFile =
+            await GameDataPaths.existingSourceUrlFile(game.path);
+        if (await sourceUrlFile.exists()) {
+          await sourceUrlFile
+              .copy(GameDataPaths.sourceUrlFile(staging.path).path);
+        }
 
-      // 复制游戏目录下的images文件夹
-      if (await imagesDir.exists()) {
-        await _copyDirectoryContents(imagesDir, backupImagesDir);
-      }
+        final imagesDir = await GameDataPaths.existingImagesDir(game.path);
+        final backupImagesDir =
+            await GameDataPaths.ensureImagesDir(staging.path);
+        if (await imagesDir.exists()) {
+          await _copyDirectoryContents(imagesDir, backupImagesDir);
+        }
 
-      // 复制game_images目录中用户手动添加的图片
-      final gameImages = await repo.getGameImages(gameId);
-      final imageService = ImageService();
-      final storageDir = await imageService.getImageStorageDir();
-      for (final img in gameImages) {
-        if (img.imagePath.startsWith(storageDir)) {
-          final file = File(img.imagePath);
-          if (await file.exists()) {
-            final fileName = path.basename(img.imagePath);
-            final destPath =
-                '${backupImagesDir.path}${Platform.pathSeparator}$fileName';
-            if (!await File(destPath).exists()) {
-              await file.copy(destPath);
-            }
+        final gameImages = await repo.getGameImages(gameId);
+        final imageService = ImageService();
+        final storageDir = await imageService.getImageStorageDir();
+        for (final image in gameImages) {
+          if (!image.imagePath.startsWith(storageDir)) continue;
+          final file = File(image.imagePath);
+          if (!await file.exists()) continue;
+          final destPath =
+              path.join(backupImagesDir.path, path.basename(image.imagePath));
+          if (!await File(destPath).exists()) await file.copy(destPath);
+        }
+
+        if (await _clearedPathExists(backupGamePath)) {
+          throw const FolderMoveException('通关备份目录已存在，请检查后重试');
+        }
+        uncommittedBackup = await staging.rename(backupGamePath);
+        if (!mounted) return;
+        moveResult =
+            await ref.read(gameMoveServiceProvider).moveGameFolderCrossDrive(
+                  gameId: gameId,
+                  oldPath: game.path,
+                  newPath: newPath,
+                  isCleared: true,
+                  clearedBackupPath: backupGamePath,
+                );
+        uncommittedBackup = null;
+        try {
+          final refreshed = await repo.getGameById(gameId);
+          if (refreshed == null) {
+            throw StateError('游戏记录已变化，请刷新后重试');
+          }
+          await metadataBackupService.refresh(refreshed);
+        } catch (error, stackTrace) {
+          AppLogger.instance
+              .error('GameList', '通关元数据备份更新失败', error, stackTrace);
+          metadataWarning = '已标记"$gameName"为已通关，但全局元数据备份更新失败';
+        }
+      } catch (error) {
+        if (error is FolderMoveException && error.filesMoved) {
+          uncommittedBackup = null;
+        }
+        rethrow;
+      } finally {
+        final cleanupBackup = uncommittedBackup;
+        if (cleanupBackup != null) {
+          try {
+            await cleanupBackup.delete(recursive: true);
+          } catch (cleanupError) {
+            AppLogger.instance.warning(
+                'GameList', '通关备份清理失败：${cleanupBackup.path}，$cleanupError');
           }
         }
-      }
-
-      // 移动游戏目录到Cleared
-      final newPath =
-          '${clearedDir.path}${Platform.pathSeparator}${path.basename(game.path)}';
-      final newDir = Directory(newPath);
-      if (await newDir.exists()) {
-        if (mounted) {
-          AppTheme.showGlassToast(context,
-              message: '目标目录已存在: ${path.basename(game.path)}，请先处理冲突',
-              icon: Icons.error_outline,
-              iconColor: AppTheme.errorColor);
+        try {
+          await lockHandle.close();
+        } catch (cleanupError) {
+          AppLogger.instance.warning(
+              'GameList', '通关操作锁释放失败：${lockFile.path}，$cleanupError');
         }
-        return;
       }
 
-      await ref.read(gameMoveServiceProvider).moveGameFolderCrossDrive(
-            gameId: gameId,
-            oldPath: game.path,
-            newPath: newPath,
-          );
-      await repo.updateClearedStatus(
-        gameId,
-        true,
-        clearedBackupPath: backupGameDir.path,
-      );
-      final refreshed = await repo.getGameById(gameId);
-      if (refreshed != null) {
-        await ref.read(clearedMetadataBackupServiceProvider).refresh(refreshed);
-      }
-
+      if (!mounted) return;
       _refreshGames();
       _refreshCleared();
       _refreshPlayed();
       _refreshFavorites();
 
-      if (mounted) {
-        AppTheme.showGlassToast(context, message: '已标记"$gameName"为已通关');
-      }
+      final warnings = [moveResult.warning, metadataWarning].whereType<String>();
+      AppTheme.showGlassToast(
+        context,
+        message:
+            warnings.isEmpty ? '已标记"$gameName"为已通关' : warnings.join('\n'),
+        iconColor:
+            warnings.isEmpty ? AppTheme.successColor : AppTheme.warningColor,
+      );
     } catch (e, stackTrace) {
       AppLogger.instance.error('GameList', '操作失败', e, stackTrace);
       if (mounted) {
@@ -3094,6 +3143,43 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
       }
+    }
+  }
+
+  Future<bool> _clearedPathExists(String value) async =>
+      await FileSystemEntity.type(value, followLinks: false) !=
+      FileSystemEntityType.notFound;
+
+  Future<String> _resolveClearedPath(String value) async {
+    final absolute = path.normalize(path.absolute(value));
+    if (await _clearedPathExists(absolute)) {
+      return Directory(absolute).resolveSymbolicLinks();
+    }
+    final parent = path.dirname(absolute);
+    if (parent == absolute) return absolute;
+    return path.join(await _resolveClearedPath(parent), path.basename(absolute));
+  }
+
+  Future<void> _validateClearedMovePaths(
+      Directory source, String target, Directory backup) async {
+    bool contains(String child, String parent) =>
+        ClearedGamePathUtils.isSameOrChildPath(child, parent);
+
+    final sourcePath = await source.resolveSymbolicLinks();
+    final targetPath = await _resolveClearedPath(target);
+    final backupPath = await _resolveClearedPath(backup.path);
+    final targetName =
+        path.basename(target).replaceFirst(RegExp(r'[. ]+$'), '').toLowerCase();
+    if (targetName == 'backup' ||
+        contains(targetPath, backupPath) ||
+        contains(backupPath, targetPath)) {
+      throw const FolderMoveException('游戏目标目录不能与通关备份目录重叠');
+    }
+    if (contains(targetPath, sourcePath) ||
+        contains(sourcePath, targetPath) ||
+        contains(backupPath, sourcePath) ||
+        contains(sourcePath, backupPath)) {
+      throw const FolderMoveException('游戏源目录不能与通关目标或备份目录重叠');
     }
   }
 

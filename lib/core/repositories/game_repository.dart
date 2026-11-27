@@ -589,12 +589,26 @@ class GameRepository implements PlayTimeRepository {
     required int gameId,
     required String oldPath,
     required String newPath,
+    bool? isCleared,
+    String? clearedBackupPath,
     Future<void> Function()? beforeCommit,
   }) async {
     final db = await _db;
     await _transactionWithCommitRollback(db, (txn) async {
       await _moveGameRecords(txn,
           gameId: gameId, oldPath: oldPath, newPath: newPath);
+      if (isCleared != null) {
+        final changed = await txn.update(
+          'games',
+          {
+            'is_cleared': isCleared ? 1 : 0,
+            'cleared_backup_path': isCleared ? clearedBackupPath : null,
+          },
+          where: 'id = ?',
+          whereArgs: [gameId],
+        );
+        if (changed != 1) throw StateError('游戏记录已变化，请刷新后重试');
+      }
       await beforeCommit?.call();
     });
     _pathExistsCache.clear();
@@ -763,6 +777,26 @@ class GameRepository implements PlayTimeRepository {
       where: 'id = ?',
       whereArgs: [id],
     );
+  }
+
+  Future<bool> isClearedBackupPathOwnedByOtherGame({
+    required int gameId,
+    required String backupPath,
+  }) async {
+    if (backupPath.isEmpty) return false;
+    final db = await _db;
+    final backupPathKey = GamePathUtils.comparisonKey(backupPath);
+    final games = await db.query(
+      'games',
+      columns: ['cleared_backup_path'],
+      where: 'id != ? AND cleared_backup_path IS NOT NULL',
+      whereArgs: [gameId],
+    );
+    return games.any((game) {
+      final existingPath = game['cleared_backup_path'] as String?;
+      return existingPath != null &&
+          GamePathUtils.comparisonKey(existingPath) == backupPathKey;
+    });
   }
 
   Future<void> migrateLegacyClearedStates(List<String> clearedRoots) async {

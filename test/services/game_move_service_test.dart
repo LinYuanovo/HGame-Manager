@@ -45,6 +45,8 @@ class _FakeGameRepository extends GameRepository {
     required int gameId,
     required String oldPath,
     required String newPath,
+    bool? isCleared,
+    String? clearedBackupPath,
     Future<void> Function()? beforeCommit,
   }) async {
     final current = game!;

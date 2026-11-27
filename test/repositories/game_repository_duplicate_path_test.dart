@@ -105,4 +105,71 @@ void main() {
     expect((await repo.getGameById(id))?.path, newPath);
     expect(await database.query('games'), hasLength(2));
   });
+
+  test('通关备份归属查询按规范化路径排除当前游戏并识别其他游戏', () async {
+    await repo.updateClearedStatus(original.id!, true,
+        clearedBackupPath: r'C:\Cleared\Backup\Example');
+    final otherGameId =
+        await repo.insertGame(Game(path: r'C:\Library\Other', title: '其他游戏'));
+
+    expect(
+      await repo.isClearedBackupPathOwnedByOtherGame(
+        gameId: otherGameId,
+        backupPath: 'c:/cleared/backup/example/',
+      ),
+      isTrue,
+    );
+    expect(
+      await repo.isClearedBackupPathOwnedByOtherGame(
+        gameId: original.id!,
+        backupPath: r'C:\Cleared\Backup\Example',
+      ),
+      isFalse,
+    );
+  });
+
+  test('通关备份归属查询对无 owner 的路径返回 false', () async {
+    expect(
+      await repo.isClearedBackupPathOwnedByOtherGame(
+        gameId: original.id!,
+        backupPath: r'C:\Cleared\Backup\Unowned',
+      ),
+      isFalse,
+    );
+  });
+
+  test('搬运路径与通关状态及备份路径在同一事务提交或回滚', () async {
+    const targetPath = r'D:\Cleared\Example';
+    const backupPath = r'D:\Cleared\Backup\Example';
+
+    await expectLater(
+      repo.moveGameRecords(
+        gameId: original.id!,
+        oldPath: original.path,
+        newPath: targetPath,
+        isCleared: true,
+        clearedBackupPath: backupPath,
+        beforeCommit: () async => throw StateError('注入提交前失败'),
+      ),
+      throwsStateError,
+    );
+    final afterRollback = await repo.getStoredGameByPath(original.path);
+    expect(afterRollback, isNotNull);
+    expect(afterRollback!.isCleared, isFalse);
+    expect(afterRollback.clearedBackupPath, isNull);
+    expect(await repo.getStoredGameByPath(targetPath), isNull);
+
+    await repo.moveGameRecords(
+      gameId: original.id!,
+      oldPath: original.path,
+      newPath: targetPath,
+      isCleared: true,
+      clearedBackupPath: backupPath,
+    );
+    final committed = await repo.getStoredGameByPath(targetPath);
+    expect(committed, isNotNull);
+    expect(committed!.isCleared, isTrue);
+    expect(committed.clearedBackupPath, backupPath);
+    expect(await repo.getStoredGameByPath(original.path), isNull);
+  });
 }

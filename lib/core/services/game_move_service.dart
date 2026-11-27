@@ -28,6 +28,8 @@ class GameMoveService {
     required int? gameId,
     required String oldPath,
     required String newPath,
+    bool? isCleared,
+    String? clearedBackupPath,
     void Function(FolderMoveProgress progress)? onProgress,
     bool Function()? shouldCancel,
   }) async {
@@ -56,6 +58,8 @@ class GameMoveService {
           gameId: gameId,
           oldPath: oldPath,
           newPath: newPath,
+          isCleared: isCleared,
+          clearedBackupPath: clearedBackupPath,
         ),
       );
     } on FolderMoveCancelledException {
@@ -88,6 +92,8 @@ class GameMoveService {
     required int? gameId,
     required String oldPath,
     required String newPath,
+    bool? isCleared,
+    String? clearedBackupPath,
     bool preserveNaming = false,
   }) async {
     var attempt = 0;
@@ -97,6 +103,8 @@ class GameMoveService {
           gameId: gameId,
           oldPath: oldPath,
           newPath: newPath,
+          isCleared: isCleared,
+          clearedBackupPath: clearedBackupPath,
           preserveNaming: preserveNaming,
         );
         return;
@@ -158,6 +166,8 @@ class GameMoveService {
     required int? gameId,
     required String oldPath,
     required String newPath,
+    bool? isCleared,
+    String? clearedBackupPath,
     bool preserveNaming = false,
     Game? backupOwner,
   }) async {
@@ -206,6 +216,8 @@ class GameMoveService {
           gameId: gameId,
           oldPath: oldPath,
           newPath: newPath,
+          isCleared: isCleared,
+          clearedBackupPath: clearedBackupPath,
           beforeCommit: replaceMetadata,
         );
       }
