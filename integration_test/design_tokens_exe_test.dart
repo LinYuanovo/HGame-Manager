@@ -40,7 +40,7 @@ import 'package:hgame_manager/ui/pages/settings/sidebar_manager_dialog.dart';
 import 'package:hgame_manager/ui/theme/app_theme.dart';
 import 'package:hgame_manager/ui/widgets/image_manager_dialog.dart';
 import 'package:hgame_manager/ui/widgets/draggable_image_grid.dart';
-import 'package:hgame_manager/ui/widgets/app_update_dialog.dart';
+import 'package:hgame_manager/ui/widgets/app_update_progress_toast.dart';
 import 'package:hgame_manager/ui/widgets/tag_input_dialog.dart';
 import 'package:hgame_manager/ui/widgets/game_list_widget.dart';
 import 'package:hgame_manager/ui/widgets/markdown_editor.dart';
@@ -210,7 +210,9 @@ void main() {
     }
 
     Future<void> render(ThemeData theme, Widget child,
-        {ProviderContainer? scope, bool reduced = false}) async {
+        {ProviderContainer? scope,
+        bool reduced = false,
+        AppUpdateProgressController? updateController}) async {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       await tester.pumpWidget(RepaintBoundary(
@@ -222,7 +224,12 @@ void main() {
               builder: (context, child) => MediaQuery(
                     data: MediaQuery.of(context)
                         .copyWith(disableAnimations: reduced),
-                    child: child!,
+                    child: updateController == null
+                        ? child!
+                        : AppUpdateProgressHost(
+                            controller: updateController,
+                            child: child!,
+                          ),
                   ),
               home: Scaffold(body: Center(child: child))),
         ),
@@ -454,35 +461,39 @@ void main() {
           cloudScope.dispose();
         }
 
-        final updateProgress =
-            ValueNotifier(const AppUpdateDownloadProgress(receivedBytes: 4096));
+        final updateController = AppUpdateProgressController();
+        final updateGate = Completer<void>();
+        late ValueChanged<AppUpdateDownloadProgress> reportProgress;
         try {
-          await render(theme, const SizedBox.shrink());
-          unawaited(showAppUpdateDownloadProgress(
-              tester.element(find.byType(Scaffold)),
-              version: '1.5.5',
-              progressListenable: updateProgress));
+          await render(theme, const SizedBox.shrink(),
+              updateController: updateController);
+          unawaited(updateController.run(
+            version: '1.5.5',
+            install: (onProgress, onVerifying, onVerified) async {
+              reportProgress = onProgress;
+              await updateGate.future;
+            },
+            onInstalled: () async {},
+          ));
+          reportProgress(const AppUpdateDownloadProgress(receivedBytes: 4096));
           await capture('${mode}_update_unknown');
-          updateProgress.value = const AppUpdateDownloadProgress(
-              receivedBytes: 4200, totalBytes: 10000);
+          reportProgress(const AppUpdateDownloadProgress(
+              receivedBytes: 4200, totalBytes: 10000));
           await capture('${mode}_update_known');
           expect(
               tester
                   .widget<AppLinearProgress>(find.byType(AppLinearProgress))
                   .value,
               0.42);
-          await render(theme, const SizedBox.shrink(), reduced: true);
-          updateProgress.value =
-              const AppUpdateDownloadProgress(receivedBytes: 4096);
-          unawaited(showAppUpdateDownloadProgress(
-              tester.element(find.byType(Scaffold)),
-              version: '1.5.5',
-              progressListenable: updateProgress));
+          reportProgress(const AppUpdateDownloadProgress(receivedBytes: 4096));
+          await render(theme, const SizedBox.shrink(),
+              reduced: true, updateController: updateController);
           await capture('${mode}_update_reduced');
           expect(find.byType(LinearProgressIndicator), findsNothing);
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());
-          updateProgress.dispose();
+          updateController.dispose();
+          updateGate.complete();
         }
         container.read(selectedNavIndexProvider.notifier).state =
             NavRoute.games.navIndex;

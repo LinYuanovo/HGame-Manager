@@ -45,6 +45,8 @@
 
 ### 安装步骤
 
+已安装的用户可从「设置 → 关于」检查软件更新。下载进度持续显示，切页不中断；更新包校验通过后会提示并自动进入安装。详见[软件更新](docs/guide/update-app.md)。
+
 #### 直接使用
 
 Windows 系统在 [releases](https://github.com/LinYuanovo/HGame-Manager/releases) 页面直接下载 zip 压缩包后**解压**即可使用([网盘](https://docs.qq.com/sheet/DVXZ6U2xmbFZuVGtQ?tab=BB08J2))

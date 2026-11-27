@@ -31,6 +31,7 @@ class LayoutConstants {
   static const double reviewSplitWidth = 880;
   static const double reviewImageHeight = 160;
   static const double reviewPreviewWidth = 320;
+  static const double updateToastWidth = 344;
   static const int reviewPreviewMaxLines = 8;
   static const double compactFormDialogWidth = 440;
   static const double galleryDialogWidthFraction = .5;

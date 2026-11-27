@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'package:window_manager/window_manager.dart';
 import 'core/utils/app_settings.dart';
 import 'core/providers/providers.dart';
 import 'core/services/app_logger.dart';
@@ -19,6 +18,7 @@ import 'ui/pages/home_page.dart';
 import 'ui/theme/app_theme.dart';
 import 'core/providers/theme_provider.dart';
 import 'ui/widgets/app_update_dialog.dart';
+import 'ui/widgets/app_update_progress_toast.dart';
 import 'ui/windows/guide_window.dart';
 
 Future<void> main(List<String> args) async {
@@ -218,49 +218,15 @@ class _HGameManagerAppState extends ConsumerState<HGameManagerApp> {
     final dialogContext = _navigatorKey.currentContext;
     if (dialogContext == null) return;
     final action = await showAppUpdatePrompt(dialogContext, result);
+    if (!dialogContext.mounted) return;
     switch (action) {
       case AppUpdatePromptAction.manualDownload:
         await openAppUpdateQuarkPan(dialogContext);
       case AppUpdatePromptAction.install:
-        await _installAppUpdate(latestEntry.version);
+        await installAppUpdate(dialogContext, version: latestEntry.version);
       case AppUpdatePromptAction.later:
       case null:
         break;
-    }
-  }
-
-  Future<void> _installAppUpdate(String version) async {
-    if (!mounted) return;
-    final dialogContext = _navigatorKey.currentContext;
-    if (dialogContext == null) return;
-    try {
-      await runAppUpdateWithProgress(dialogContext,
-          version: version,
-          install: (onProgress) => AppUpdateService().downloadAndInstall(
-                version: version,
-                executablePath: Platform.resolvedExecutable,
-                onProgress: onProgress,
-              ));
-      if (!mounted) return;
-      AppTheme.showGlassToast(
-        dialogContext,
-        message: '更新准备完成，软件即将重启',
-        icon: Icons.restart_alt,
-        iconColor: AppTheme.successColor,
-        duration: const Duration(seconds: 3),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      await windowManager.close();
-    } catch (e) {
-      if (!mounted) return;
-      final openPan = await showAppUpdateFallbackDialog(
-        context: dialogContext,
-        title: '自动升级失败',
-        message: '更新文件下载或替换失败，是否跳转到网盘手动升级？\n$e',
-      );
-      if (openPan == true) {
-        await openAppUpdateQuarkPan(dialogContext);
-      }
     }
   }
 
@@ -279,7 +245,7 @@ class _HGameManagerAppState extends ConsumerState<HGameManagerApp> {
     );
     if (!mounted) return true;
     if (retry == true) {
-      await _installAppUpdate(pending.version);
+      await installAppUpdate(dialogContext, version: pending.version);
       return true;
     }
     if (retry == false) {
@@ -473,7 +439,10 @@ class _HGameManagerAppState extends ConsumerState<HGameManagerApp> {
           reduceMotion: reduceMotion,
           child: GradientBackground(
             child: ErrorBoundary(
-              child: child ?? const SizedBox.shrink(),
+              child: AppUpdateProgressHost(
+                controller: appUpdateProgressController,
+                child: child ?? const SizedBox.shrink(),
+              ),
             ),
           ),
         );

@@ -1,6 +1,6 @@
 # HGame-Manager 界面与操作链交接
 
-**接手位置：K01–K05、K08–K15 已本地提交。D3 已确认切页继续；K07 的任务结束处理已提交。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
+**接手位置：K06（`77cfb29`）切页继续，完成可返回结果；K07 下载进度常驻，校验后自动进入安装。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
 
 ## 工作区与最短接手路径
 
@@ -41,7 +41,7 @@
 | K04 | 已实施并通过页面与 Windows 专项 | [真实目录与 SQLite](../../integration_test/cleared_scan_windows_test.dart)：普通与自定义通关位置各写一项，仅备份不写，普通库 `Backup` 子目录只在已玩页扫描，已有路径不再探测。定位并修正升级与页面读取两处把普通 `Backup` 错标通关的规则；不擅自撤销历史已标记记录。另测[页面选择、刷新、迟到写入和卸载](../../test/ui/pages/played/save_path_scan_test.dart)。 |
 | K05 | 已实施并通过 Windows 8 项 | [详情页实际保存、回环 HTTP 与 SQLite](../../integration_test/detail_rescrape_after_save_windows_test.dart)：立即使用新 URL 抓当前 ID 一次，确认/自动保存均生效；忙时不重入。稍后、未改、清空和保存失败均零请求；抓取失败保留资料，手动再试成功，手动名称未被覆盖。 |
 | K06 | 切页继续；返回保留原批次，后台完成可点「查看结果」 | 只保留本次运行内的刮削页；主动停止和退出应用是独立边界。 |
-| K07 | 已修正任务结束时误关其他弹窗；交互退出策略待 D4 | 自动、恢复及手动更新使用同一[进度生命周期](../../lib/ui/widgets/app_update_dialog.dart)。[路由专项](../../test/ui/widgets/app_update_progress_route_test.dart)验证进度已被覆盖时的成功、失败和立即完成；未运行真实安装器。 |
+| K07 | D4 已确认：常驻进度通知，校验通过才交接安装 | 自动、恢复及手动更新使用同一[进度通知](../../lib/ui/widgets/app_update_progress_toast.dart)。[Windows 原生用例](../../integration_test/app_update_toast_windows_test.dart)验证切页和安装交接提示；未运行真实安装器。 |
 | K08 | 已本地提交 `3d4cfa2` | [游戏及复用列表](../../test/ui/widgets/library_search_states_test.dart)、[分类](../../test/ui/pages/categories/categories_search_states_test.dart)、[攻略](../../test/ui/pages/games/guide_search_loading_test.dart)、[刮削清单](../../test/ui/pages/scraper/scraper_scan_states_test.dart)均有经实际控件触发的回归；详情见第二轮验收。 |
 | K09 | 已本地提交 `93f9d8c` | [退出守卫](../../test/ui/widgets/draft_exit_guard_test.dart)验证遮罩、Esc、返回及嵌套关窗；[详情](../../integration_test/detail_draft_windows_test.dart)与[图库](../../integration_test/gallery_draft_windows_test.dart)比对真实 SQLite、临时游戏目录和元数据。 |
 | K10 | 已本地提交 `93f9d8c` | [设置表单](../../test/ui/pages/settings/settings_commit_draft_test.dart)区分即时与待保存项、校验首错、失败重试；[Windows 设置](../../integration_test/settings_draft_windows_test.dart)验证关窗保稿、重开配置与回环代理测试。见六组[设置说明](../guide/settings.md)。 |
@@ -131,7 +131,7 @@
 
 ## 验证指引
 
-更新的这项修复只改变任务结束时关闭哪一个弹窗。未知总量与已知总量的显示、上层对话框保护及更新服务共 11 项定向测试通过。是否允许用户隐藏或取消正在下载的进度仍由 D4 决定。
+`8a1d6b3` 修正的是旧版进度窗结束时关闭的路由；该批 11 项定向测试针对旧实现。后续 D4 已选定常驻进度通知，当前行为以 K07 验收记录为准。
 
 仓库根用 PowerShell；Flutter/Dart 依照项目要求使用可写 Flutter 缓存的环境，固定格式基线 Flutter 3.41.9 / Dart 3.11.5。**下列是未来按卡选取的命令，不是本次实施结果。一次只启动一个 Flutter/Dart 进程**，组件测试显式 `--concurrency=1`。原生用例一次一个文件；先读其数据目录、环境变量、样例服务及清理约束。
 
@@ -150,6 +150,12 @@
 隔离候选上，扫描、审核和动效组件回归 **22 项**通过。[Windows 跨页测试](../../integration_test/scraper_background_windows_test.dart)分别验证人工确认、自动保存和主动停止：前三个回环请求等待切页后才释放，继续时服务器收到第四个不同请求，停止时只收到三个；数据库与元数据均按实际保存模式回读。另有 1 项 Windows 失败定位与日志跟随回归，共 **4 项原生测试**。覆盖普通应用内导航；未验证第三方站点的真人验证、跨进程恢复或系统通知。
 
 [游戏库收到通知](../validation/images/k06-library-notice.png) · [点击后返回同一批次与日志](../validation/images/k06-scraper-queue.png)。截图来自同一 Windows 窗口、同一批虚构游戏。
+
+### K07 · 更新进度与安装交接验收（2026-11-27）
+
+隔离候选通过 **18 项专项测试**：11 项更新服务、2 项进度通知、5 项草稿退出保护。损坏包即使已下载 100%，或缓存带旧解压标记，也不会交接安装。有效合成包通过解压及校验后，先显示完成提示，再启动安装；失败通知可重试。安装脚本等待原进程正常退出，用户保留草稿时不强制关闭。
+
+[Windows 窗口测试](../../integration_test/app_update_toast_windows_test.dart)实走下载中切页、进度与完成提示、一次安装交接，以及主窗仍存在时拦截再次启动。验证使用安装替身，没有替换当前程序或实跑安装重启。[旧进度窗](../validation/images/k07-update-before.png) · [跨页下载通知](../validation/images/k07-update-download.png) · [校验通过](../validation/images/k07-update-ready.png)。
 
 ## 资料索引
 

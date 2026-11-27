@@ -9,7 +9,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:archive/archive.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:url_launcher/url_launcher.dart';
-import 'package:window_manager/window_manager.dart';
 import '../../../core/database/database_helper.dart';
 import '../../../core/services/app_update_service.dart';
 import '../../../core/services/app_logger.dart';
@@ -137,7 +136,6 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   List<ChangelogEntry> _changelogEntries = [];
   bool _isChangelogExpanded = false;
   bool _isCheckingAppUpdate = false;
-  bool _isInstallingAppUpdate = false;
   bool _guideHotkeysEnabled = true;
   bool _autoUpdateEnabled = false;
   AppUpdateFrequency _autoUpdateFrequency = AppUpdateFrequency.startup;
@@ -3126,20 +3124,25 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
               style: secondaryStyle,
             ),
             const SizedBox(width: GlassConstants.spacingCompact),
-            OutlinedButton.icon(
-              onPressed: _isCheckingAppUpdate || _isInstallingAppUpdate
-                  ? null
-                  : _checkForAppUpdate,
-              icon: _isCheckingAppUpdate
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: AppProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.refresh, size: GlassConstants.iconSmall),
-              label: Text(
-                _isCheckingAppUpdate ? '正在检查' : '立即检查',
-                style: textTheme.labelLarge,
+            ValueListenableBuilder<AppUpdateTaskState?>(
+              valueListenable: appUpdateProgressController,
+              builder: (context, state, _) => OutlinedButton.icon(
+                onPressed: _isCheckingAppUpdate ||
+                        appUpdateProgressController.isRunning
+                    ? null
+                    : _checkForAppUpdate,
+                icon: _isCheckingAppUpdate
+                    ? const SizedBox.square(
+                        dimension: GlassConstants.iconSmall,
+                        child: AppProgressIndicator(
+                          strokeWidth: GlassConstants.spacingMicro,
+                        ),
+                      )
+                    : const Icon(Icons.refresh, size: GlassConstants.iconSmall),
+                label: Text(
+                  _isCheckingAppUpdate ? '正在检查' : '立即检查',
+                  style: textTheme.labelLarge,
+                ),
               ),
             ),
           ],
@@ -3235,6 +3238,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       switch (result.status) {
         case AppUpdateStatus.upToDate:
           await _saveSuccessfulUpdateCheck();
+          if (!mounted) return;
           AppTheme.showGlassToast(
             context,
             message: '当前已是最新版本',
@@ -3252,14 +3256,18 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
           }
         case AppUpdateStatus.updateAvailable:
           await _saveSuccessfulUpdateCheck();
+          if (!mounted) return;
           final latestEntry = result.latestEntry;
           if (latestEntry == null) return;
           final action = await showAppUpdatePrompt(context, result);
+          if (!mounted) return;
           switch (action) {
             case AppUpdatePromptAction.manualDownload:
               await openAppUpdateQuarkPan(context);
             case AppUpdatePromptAction.install:
-              await _installAppUpdate(latestEntry.version);
+              unawaited(
+                installAppUpdate(context, version: latestEntry.version),
+              );
             case AppUpdatePromptAction.later:
             case null:
               break;
@@ -3280,44 +3288,6 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     } finally {
       if (mounted) {
         setState(() => _isCheckingAppUpdate = false);
-      }
-    }
-  }
-
-  Future<void> _installAppUpdate(String version) async {
-    if (!mounted) return;
-    setState(() => _isInstallingAppUpdate = true);
-    try {
-      await runAppUpdateWithProgress(context,
-          version: version,
-          install: (onProgress) => AppUpdateService().downloadAndInstall(
-                version: version,
-                executablePath: Platform.resolvedExecutable,
-                onProgress: onProgress,
-              ));
-      if (!mounted) return;
-      AppTheme.showGlassToast(
-        context,
-        message: '更新准备完成，软件即将重启',
-        icon: Icons.restart_alt,
-        iconColor: AppTheme.successColor,
-        duration: const Duration(seconds: 3),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      await windowManager.close();
-    } catch (e) {
-      if (!mounted) return;
-      final openPan = await showAppUpdateFallbackDialog(
-        context: context,
-        title: '自动升级失败',
-        message: '更新文件下载或替换失败，是否跳转到网盘手动升级？\n$e',
-      );
-      if (openPan == true) {
-        await openAppUpdateQuarkPan(context);
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isInstallingAppUpdate = false);
       }
     }
   }
