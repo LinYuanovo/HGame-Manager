@@ -110,6 +110,7 @@ class FolderTransferService {
             throw FolderMoveException(
               _describeCommitError(e),
               filesMoved: true,
+              recoveryDirectoryPath: target.absolute.path,
               cleanupWarning: '源目录未能还原，文件现在位于 ${target.path}：$rollbackError',
             );
           }

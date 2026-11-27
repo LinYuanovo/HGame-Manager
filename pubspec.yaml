@@ -41,6 +41,7 @@ dev_dependencies:
     sdk: flutter
   integration_test:
     sdk: flutter
+  url_launcher_platform_interface: ^2.3.2
   flutter_lints: ^3.0.1
   riverpod_generator: ^2.3.9
   build_runner: ^2.4.7

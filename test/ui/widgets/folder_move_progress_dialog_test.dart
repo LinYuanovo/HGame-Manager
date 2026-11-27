@@ -241,7 +241,9 @@ void main() {
   });
 
   testWidgets('文件已搬移但写库失败时不得声称源目录未改动', (tester) async {
-    final context = await _boot(tester);
+    await tester.binding.setSurfaceSize(const Size(390, 420));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final context = await _boot(tester, textScale: 2, dark: true);
     final completer = Completer<FolderMoveResult>();
 
     final future = runFolderMoveWithProgress(
@@ -261,6 +263,7 @@ void main() {
       const FolderMoveException(
         '数据库记录更新失败，游戏记录仍指向原路径。',
         filesMoved: true,
+        recoveryDirectoryPath: r'E:\示例游戏库\青空之旅',
         cleanupWarning: warning,
       ),
       StackTrace.current,
@@ -273,6 +276,8 @@ void main() {
     expect(texts.any((t) => t.contains('数据库记录更新失败')), isTrue);
     expect(texts.any((t) => t.contains('请到游戏详情页核对路径')), isTrue);
     expect(find.text(warning), findsOneWidget);
+    expect(find.text('打开所在文件夹').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
     expect(texts.any((t) => t.contains('源目录未改动')), isFalse,
         reason: '文件已搬走，不能提示源目录未改动');
 
@@ -295,6 +300,7 @@ void main() {
 
     await tester.pumpAndSettle();
     expect(find.text(message), findsOneWidget);
+    expect(find.text('打开所在文件夹'), findsNothing);
     expect(find.text('已清理目标残留'), findsNothing);
 
     await tester.tap(find.text('关闭'));

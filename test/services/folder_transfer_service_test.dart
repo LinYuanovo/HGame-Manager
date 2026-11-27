@@ -400,6 +400,8 @@ void main() {
           ),
           throwsA(isA<FolderMoveException>()
               .having((error) => error.filesMoved, '源目录是否已搬走', isTrue)
+              .having((error) => error.recoveryDirectoryPath, '快捷入口打开原文件所在目录',
+                  target.absolute.path)
               .having((error) => error.cleanupWarning, '原文件位置',
                   contains(target.path))));
       expect(await occupyingFile.readAsString(), '其他文件');

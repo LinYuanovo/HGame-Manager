@@ -172,6 +172,8 @@
 - **文件与数据库。** [跨卷专项](../../test/services/game_move_cross_volume_test.dart)以 C 盘系统临时目录为源、E 盘工作区的临时父目录为目标，使用不同的 NTFS 卷，未强制选择复制分支。成功后逐文件回读并核对元数据、图库、启动器、存档、标签、收藏、评分与游玩记录；复制中取消和 SQLite 提交失败后，源文件、库记录均不变，目标已清理。复跑时将 `HGM_SECOND_VOLUME_TEMP` 指向 E 盘已存在的临时父目录；未指定时这三项跳过。
 - **异常位置。** 删除目标副本失败并不表示原文件已经搬走；同卷改名无法回滚时则必须显示原文件现在所在的目标位置。先在旧版复现了错误状态和弹窗漏掉路径，再验证修复。文件传输与记录更新 30 项、实际跨卷 3 项、进度弹窗 6 项、Windows 界面 1 项通过。未将本批计作自定义通关目录、仅备份、SMB 断线或系统断电验收。
 - **实机对照。** 同一暗色窗口和同一组合成输入，分别捕获复制中与回滚失败两种状态：[复制前](../validation/images/v02-move-progress-before.png) / [复制后](../validation/images/v02-move-progress-after.png)，[结果前](../validation/images/v02-move-result-before.png) / [结果后](../validation/images/v02-move-result-after.png)。长文件名可换行，详情可滚动，底部操作不随正文滚动。
+- **回滚失败快捷入口。** 只有服务能确认原文件实际位置时，才在「关闭」左侧显示「打开所在文件夹」。点击后保留弹窗；目录不存在或系统无法打开时，提示核对路径。[增加入口前](../validation/images/v02-move-result-after.png) / [增加入口后](../validation/images/v02-move-open-folder.png)。
+- **快捷入口验收。** 20 项服务与组件测试、4 项 Windows 界面测试通过。使用含空格和 `#` 的临时目录核对传给系统的目录 URI 与外部打开模式；系统启动器由替身接收，未实际启动资源管理器。
 
 ## 资料索引
 

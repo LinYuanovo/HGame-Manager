@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/services/folder_move_progress.dart';
 import '../theme/app_theme.dart';
@@ -67,6 +70,7 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
 
   bool _cancelRequested = false;
   bool _sawVerification = false;
+  bool _openingDirectory = false;
   _MoveUiState _state = _MoveUiState.running;
   FolderMoveResult? _result;
   Object? _failure;
@@ -130,9 +134,36 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
     Navigator.of(context).pop(widget.outcome.result);
   }
 
+  Future<void> _openRecoveryDirectory(String path) async {
+    if (_openingDirectory) return;
+    setState(() => _openingDirectory = true);
+    var opened = false;
+    try {
+      if (await Directory(path).exists() && mounted) {
+        opened = await launchUrl(Uri.directory(path, windows: true),
+            mode: LaunchMode.externalApplication);
+      }
+    } catch (_) {
+      opened = false;
+    } finally {
+      if (mounted) {
+        setState(() => _openingDirectory = false);
+        if (!opened) {
+          AppTheme.showGlassToast(context,
+              message: '无法打开文件夹，请核对提示中的路径。', iconColor: AppTheme.errorColor);
+        }
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final running = _state == _MoveUiState.running;
+    final recoveryPath = switch (_failure) {
+      FolderMoveException(filesMoved: true, :final recoveryDirectoryPath) =>
+        recoveryDirectoryPath,
+      _ => null,
+    };
     return Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
@@ -191,11 +222,31 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
                                   : _requestCancel,
                           child: Text(_cancelRequested ? '正在取消…' : '取消'),
                         )
-                      : ElevatedButton(
-                          onPressed: _close,
-                          style: AppButtonStyles.tinted(context),
-                          child: Text(
-                              _state == _MoveUiState.success ? '完成' : '关闭'),
+                      : OverflowBar(
+                          alignment: MainAxisAlignment.end,
+                          overflowAlignment: OverflowBarAlignment.end,
+                          spacing: GlassConstants.spacingSmall,
+                          overflowSpacing: GlassConstants.spacingSmall,
+                          children: [
+                            if (recoveryPath != null)
+                              OutlinedButton.icon(
+                                onPressed: _openingDirectory
+                                    ? null
+                                    : () =>
+                                        _openRecoveryDirectory(recoveryPath),
+                                style: AppButtonStyles.outline(
+                                    color: AppTheme.getPrimaryColor(context)),
+                                icon: const Icon(Icons.folder_open_outlined,
+                                    size: GlassConstants.iconSmall),
+                                label: const Text('打开所在文件夹'),
+                              ),
+                            ElevatedButton(
+                              onPressed: _close,
+                              style: AppButtonStyles.tinted(context),
+                              child: Text(
+                                  _state == _MoveUiState.success ? '完成' : '关闭'),
+                            ),
+                          ],
                         ),
                 ),
               ],
