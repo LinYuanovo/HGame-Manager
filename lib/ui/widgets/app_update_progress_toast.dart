@@ -124,7 +124,7 @@ class AppUpdateProgressController extends ValueNotifier<AppUpdateTaskState?> {
   }
 }
 
-class AppUpdateProgressHost extends StatelessWidget {
+class AppUpdateProgressHost extends StatefulWidget {
   final Widget child;
   final AppUpdateProgressController? controller;
 
@@ -135,36 +135,47 @@ class AppUpdateProgressHost extends StatelessWidget {
   });
 
   @override
+  State<AppUpdateProgressHost> createState() => _AppUpdateProgressHostState();
+}
+
+class _AppUpdateProgressHostState extends State<AppUpdateProgressHost> {
+  final _anchor = LayerLink();
+
+  @override
   Widget build(BuildContext context) {
-    final progressController = controller ?? appUpdateProgressController;
+    final progressController = widget.controller ?? appUpdateProgressController;
     return Stack(
       fit: StackFit.expand,
       children: [
-        child,
+        GlassToastAnchor(link: _anchor, child: widget.child),
         ValueListenableBuilder<AppUpdateTaskState?>(
           valueListenable: progressController,
           builder: (context, state, _) {
             if (state == null) return const SizedBox.shrink();
             final failed = state.phase == AppUpdateTaskPhase.failed;
-            return Positioned(
-              top: LayoutConstants.titleBarHeight +
-                  LayoutConstants.controlHeight +
-                  GlassConstants.spacingXLarge,
+            return Positioned.fill(
+              top: LayoutConstants.titleBarHeight,
               left: GlassConstants.spacingMedium,
               right: GlassConstants.spacingMedium,
               child: Align(
-                alignment: Alignment.topRight,
-                child: IgnorePointer(
-                  ignoring: !failed,
-                  child: AppEntrance(
-                    child: AppUpdateProgressToast(
-                      state: state,
-                      onRetry: () {
-                        final retry = progressController._retry;
-                        if (retry != null) unawaited(retry());
-                      },
-                      onManualDownload: progressController._onManualDownload,
-                      onClose: progressController._dismissFailure,
+                alignment: Alignment.topCenter,
+                child: CompositedTransformFollower(
+                  link: _anchor,
+                  targetAnchor: Alignment.bottomCenter,
+                  followerAnchor: Alignment.topCenter,
+                  offset: const Offset(0, GlassConstants.spacingSmall),
+                  child: IgnorePointer(
+                    ignoring: !failed,
+                    child: AppEntrance(
+                      child: AppUpdateProgressToast(
+                        state: state,
+                        onRetry: () {
+                          final retry = progressController._retry;
+                          if (retry != null) unawaited(retry());
+                        },
+                        onManualDownload: progressController._onManualDownload,
+                        onClose: progressController._dismissFailure,
+                      ),
                     ),
                   ),
                 ),

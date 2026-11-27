@@ -20,6 +20,26 @@ Future<BuildContext> _host(WidgetTester tester,
 }
 
 void main() {
+  testWidgets('完成消息、操作文字及关闭图标同排且垂直居中', (tester) async {
+    final context = await _host(tester);
+    const message = '刮削完成，4 项待确认';
+    final remove = AppTheme.showGlassToast(context,
+        message: message, actionLabel: '查看结果', onAction: () {});
+    await tester.pumpAndSettle();
+    final text = tester.getRect(find.text(message));
+    final action = tester.getRect(find.text('查看结果'));
+    expect(action.left, greaterThan(text.right));
+    for (final child in [
+      action,
+      tester.getRect(find.byIcon(Icons.close)),
+      tester.getRect(find.byIcon(Icons.check_circle))
+    ]) {
+      expect(child.center.dy, closeTo(text.center.dy, 1));
+    }
+    remove();
+    await tester.pump();
+  });
+
   testWidgets('普通错误提示使用错误图标且不拦截输入', (tester) async {
     final context = await _host(tester);
     final remove = AppTheme.showGlassToast(context,

@@ -1,5 +1,14 @@
 part of 'app_theme.dart';
 
+class GlassToastAnchor extends InheritedWidget {
+  const GlassToastAnchor({super.key, required this.link, required super.child});
+
+  final LayerLink link;
+
+  @override
+  bool updateShouldNotify(GlassToastAnchor oldWidget) => link != oldWidget.link;
+}
+
 class _GlassNotice {
   const _GlassNotice(this.message, this.icon, this.color, this.maxLines,
       this.duration, this.label, this.action, this.route);
@@ -57,18 +66,23 @@ class _GlassToastQueue {
       _entry!.markNeedsBuild();
       return;
     }
-    final entry = OverlayEntry(builder: (_) {
+    final entry = OverlayEntry(builder: (context) {
       final item = _current;
       if (item == null) return const SizedBox.shrink();
+      final notice = _GlassNoticeView(
+          key: ObjectKey(item), notice: item, dismiss: () => remove(item));
+      final anchor =
+          context.dependOnInheritedWidgetOfExactType<GlassToastAnchor>();
       return Positioned(
           top: LayoutConstants.titleBarHeight,
-          left: 0,
-          right: 0,
+          left: GlassConstants.spacingMedium,
+          right: GlassConstants.spacingMedium,
           child: Center(
-              child: _GlassNoticeView(
-                  key: ObjectKey(item),
-                  notice: item,
-                  dismiss: () => remove(item))));
+              child: anchor == null ||
+                      Overlay.of(context, rootOverlay: true) != overlay
+                  ? notice
+                  : CompositedTransformTarget(
+                      link: anchor.link, child: notice)));
     });
     _entry = entry;
     overlay.insert(entry);
@@ -204,40 +218,34 @@ class _GlassNoticeViewState extends State<_GlassNoticeView> {
       padding: const EdgeInsets.symmetric(
           horizontal: GlassConstants.spacingComfortable,
           vertical: GlassConstants.spacingSmall),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(item.icon, size: GlassConstants.iconAction, color: item.color),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(item.icon, size: GlassConstants.iconAction, color: item.color),
+        const SizedBox(width: GlassConstants.spacingSmall),
+        Flexible(
+            child: Semantics(
+                liveRegion: true,
+                child: Text(item.message,
+                    style: AppTypography.control(context),
+                    maxLines: item.maxLines,
+                    overflow: TextOverflow.ellipsis))),
+        if (_interactive) ...[
           const SizedBox(width: GlassConstants.spacingSmall),
-          Flexible(
-              child: Semantics(
-                  liveRegion: true,
-                  child: Text(item.message,
-                      style: AppTypography.control(context),
-                      maxLines: item.maxLines,
-                      overflow: TextOverflow.ellipsis))),
-        ]),
-        if (_interactive)
-          Wrap(
-              alignment: WrapAlignment.end,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: GlassConstants.spacingSmall,
-              children: [
-                OutlinedButton(
-                    key: const ValueKey('glass-toast-action'),
-                    focusNode: _action,
-                    style: AppButtonStyles.outline(
-                        color: AppTheme.getPrimaryColor(context)),
-                    onPressed: () => _dismiss(activate: true),
-                    child: Text(item.label!)),
-                IconButton(
-                    key: const ValueKey('glass-toast-close'),
-                    focusNode: _close,
-                    tooltip: '关闭提示',
-                    style: AppButtonStyles.iconTint(context),
-                    icon:
-                        const Icon(Icons.close, size: GlassConstants.iconSmall),
-                    onPressed: _dismiss),
-              ]),
+          OutlinedButton(
+              key: const ValueKey('glass-toast-action'),
+              focusNode: _action,
+              style: AppButtonStyles.outline(
+                  color: AppTheme.getPrimaryColor(context)),
+              onPressed: () => _dismiss(activate: true),
+              child: Text(item.label!)),
+          const SizedBox(width: GlassConstants.spacingSmall),
+          IconButton(
+              key: const ValueKey('glass-toast-close'),
+              focusNode: _close,
+              tooltip: '关闭提示',
+              style: AppButtonStyles.iconTint(context),
+              icon: const Icon(Icons.close, size: GlassConstants.iconSmall),
+              onPressed: _dismiss),
+        ],
       ]),
     ));
     if (!_interactive) return IgnorePointer(child: content);

@@ -157,6 +157,8 @@
 
 [Windows 窗口测试](../../integration_test/app_update_toast_windows_test.dart)实走下载中切页、进度与完成提示、一次安装交接，以及主窗仍存在时拦截再次启动。验证使用安装替身，没有替换当前程序或实跑安装重启。[旧进度窗](../validation/images/k07-update-before.png) · [跨页下载通知](../validation/images/k07-update-download.png) · [校验通过](../validation/images/k07-update-ready.png)。
 
+**通知排版复核。** [刮削完成](../validation/images/k06-library-notice.png)的消息、操作和关闭按钮同排垂直居中。[更新通知](../validation/images/k07-update-download.png)单独显示在标题栏下方中央；与普通提示同时出现时，两者沿窗口中线排列，进度卡按上方提示的实际高度避让。
+
 ## 资料索引
 
 实施计划、本交接和 15 张任务卡共同追踪 K01–K15、D1–D5、V01–V06 及三轮发现；原有视觉重构方案单独保留。讨论中的方案只有在选定并验证后才更新为当前行为。

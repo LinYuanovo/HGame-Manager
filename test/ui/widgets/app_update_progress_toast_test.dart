@@ -48,12 +48,30 @@ void main() {
         installation++;
       },
     );
-    AppTheme.showGlassToast(settingsContext, message: '普通操作完成');
+    await tester.pumpAndSettle();
+    Rect progressBounds() =>
+        tester.getRect(find.byType(AppUpdateProgressToast));
+    final single = progressBounds();
+    expect(single.center.dx,
+        closeTo(tester.getCenter(find.byType(Scaffold)).dx, 1));
+    expect(single.top, closeTo(LayoutConstants.titleBarHeight, 1));
+    final remove = AppTheme.showGlassToast(settingsContext, message: '普通操作完成');
     await tester.pumpAndSettle();
     expect(find.textContaining('100.0%'), findsOneWidget);
     expect(find.text('普通操作完成'), findsOneWidget);
+    final ordinary = tester.getRect(find.ancestor(
+        of: find.text('普通操作完成'), matching: find.byType(GlassContainer)));
+    expect(progressBounds().center.dx, closeTo(ordinary.center.dx, 1));
+    expect(
+        progressBounds().top,
+        greaterThanOrEqualTo(
+            ordinary.bottom + GlassConstants.spacingSmall - 1));
     expect(find.text('更新包校验通过'), findsNothing);
     expect(installation, 0);
+
+    remove();
+    await tester.pumpAndSettle();
+    expect(progressBounds().top, closeTo(single.top, 1));
 
     navigator.pop();
     await tester.pumpAndSettle();
@@ -83,16 +101,18 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets('失败可重试，忙碌和交接后不重复安装', (tester) async {
+  testWidgets('失败通知与放大的多行提示并存时仍可重试，且不重复安装', (tester) async {
     final controller = AppUpdateProgressController();
     final failedDownload = Completer<void>();
     var attempts = 0;
     var handoffs = 0;
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.darkTheme(),
-      builder: (context, child) => AppUpdateProgressHost(
-        controller: controller,
-        child: child!,
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          textScaler: const TextScaler.linear(1.5),
+        ),
+        child: AppUpdateProgressHost(controller: controller, child: child!),
       ),
       home: const Scaffold(body: Center(child: Text('主页面'))),
     ));
@@ -119,9 +139,33 @@ void main() {
     expect(await first, isFalse);
     expect(handoffs, 0);
     expect(find.text('更新准备失败'), findsOneWidget);
+    const message = '批量任务执行完毕\n部分项目还需人工确认';
+    var reviewClicks = 0;
+    AppTheme.showGlassToast(
+      tester.element(find.text('主页面')),
+      message: message,
+      actionLabel: '查看结果',
+      onAction: () => reviewClicks++,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(message), findsOneWidget);
+    final ordinaryBounds = tester.getRect(find.ancestor(
+      of: find.text(message),
+      matching: find.byType(GlassContainer),
+    ));
+    expect(
+      tester.getTopLeft(find.byType(AppUpdateProgressToast)).dy,
+      greaterThanOrEqualTo(
+          ordinaryBounds.bottom + GlassConstants.spacingSmall - 1),
+    );
     await tester.tap(find.text('重试'));
     await tester.pump();
     expect(find.text('更新包校验通过'), findsOneWidget);
+    expect(reviewClicks, 0);
+    await tester.tap(find.text('查看结果'));
+    await tester.pump();
+    expect(reviewClicks, 1);
+    expect(find.text(message), findsNothing);
     expect(await start(), isFalse);
     await tester.pump(AppMotion.fast);
     await tester.pump(AppMotion.fast);
