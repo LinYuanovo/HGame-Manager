@@ -3,6 +3,7 @@ import '../../../core/services/app_logger.dart';
 import 'dart:io';
 import 'package:path/path.dart' as path;
 import '../../widgets/result_location.dart';
+import '../../widgets/restore_confirmation_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1447,7 +1448,8 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
 
   /// 还原到指定备份
   Future<void> _restoreBackup(BackupEntry backup) async {
-    if (_savePath == null || _savePath!.isEmpty) {
+    final savePath = _savePath;
+    if (savePath == null || savePath.isEmpty) {
       AppTheme.showGlassToast(context,
           message: '请先设置存档路径',
           icon: Icons.warning_amber,
@@ -1455,84 +1457,54 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
       return;
     }
 
-    final confirmed = await showGlassDialog<bool>(
+    final confirmed = await showRestoreConfirmationDialog(
       context: context,
-      child: SizedBox(
-        width: GlassConstants.dialogWidth,
-        child: Padding(
-          padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('确认还原', style: AppTypography.dialogTitle(context)),
-              const SizedBox(height: GlassConstants.spacingCompact),
-              Text(
-                '将还原备份 "${backup.name}" 到存档目录。\n\n当前存档会先自动备份为"还原前备份"。\n\n目标路径: $_savePath',
-                style: TextStyle(color: AppTheme.getTextSecondary(context)),
-              ),
-              const SizedBox(height: GlassConstants.spacingComfortable),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(context, false),
-                      child: const Text('取消')),
-                  const SizedBox(width: GlassConstants.spacingSmall),
-                  ElevatedButton(
-                    onPressed: () => Navigator.pop(context, true),
-                    style: AppButtonStyles.solid(
-                        color: AppTheme.warningColor, compact: true),
-                    child: const Text('确认还原'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
+      message: '将还原备份「${backup.name}」到存档目录。',
+      savePath: savePath,
     );
 
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
-    if (mounted) {
-      AppTheme.showGlassToast(context,
-          message: '正在还原...',
-          icon: Icons.hourglass_empty,
-          iconColor: AppTheme.getPrimaryColor(context));
-    }
+    AppTheme.showGlassToast(context,
+        message: '正在还原...',
+        icon: Icons.hourglass_empty,
+        iconColor: AppTheme.getPrimaryColor(context));
 
     final service = ref.read(backupServiceProvider);
-    bool success;
+    var success = false;
 
-    // 根据备份来源选择不同的还原策略
-    if (backup.source == BackupSource.imported) {
-      success = await service.restoreCustomBackup(
-        gamePath: widget.game.path,
-        backupFilePath: backup.filePath,
-        savePath: _savePath!,
-      );
-    } else {
-      success = await service.restoreBackup(
-        gamePath: widget.game.path,
-        backupFilePath: backup.filePath,
-        savePath: _savePath!,
-      );
-    }
+    try {
+      // 根据备份来源选择不同的还原策略
+      if (backup.source == BackupSource.imported) {
+        success = await service.restoreCustomBackup(
+          gamePath: widget.game.path,
+          backupFilePath: backup.filePath,
+          savePath: savePath,
+        );
+      } else {
+        success = await service.restoreBackup(
+          gamePath: widget.game.path,
+          backupFilePath: backup.filePath,
+          savePath: savePath,
+        );
+      }
 
-    if (mounted) {
+      if (!mounted) return;
       if (success) {
         AppTheme.showGlassToast(context,
             message: '还原成功',
             icon: Icons.check_circle,
             iconColor: AppTheme.successColor);
-        _loadBackups(locate: backup.filePath);
       } else {
         AppTheme.showGlassToast(context,
             message: '还原失败',
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
         _operationError = '还原未完成，请先核对存档目录和还原前备份';
+      }
+    } finally {
+      if (mounted) {
+        await _loadBackups(locate: success ? backup.filePath : null);
       }
     }
   }

@@ -8,6 +8,7 @@ import '../../../core/providers/providers.dart';
 import '../../../core/services/app_logger.dart';
 import '../../../core/services/webdav_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/restore_confirmation_dialog.dart';
 
 /// 云端备份列表对话框
 class CloudBackupDialog extends ConsumerStatefulWidget {
@@ -412,21 +413,11 @@ class _CloudBackupDialogState extends ConsumerState<CloudBackupDialog> {
       return;
     }
 
-    final confirmed = await showAppDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-              title: const Text('确认还原'),
-              content: Text(
-                  '将使用「${file.name}」还原「${widget.game.title ?? "当前游戏"}」的存档。还原前会备份当前存档。'),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(dialogContext, false),
-                    child: const Text('取消')),
-                ElevatedButton(
-                    onPressed: () => Navigator.pop(dialogContext, true),
-                    child: const Text('确认还原')),
-              ],
-            ));
+    final confirmed = await showRestoreConfirmationDialog(
+      context: context,
+      message: '将使用「${file.name}」还原「${widget.game.title ?? "当前游戏"}」的存档。',
+      savePath: savePath,
+    );
     if (confirmed != true || !mounted) return;
 
     // 先下载到本地，再还原
@@ -466,21 +457,17 @@ class _CloudBackupDialogState extends ConsumerState<CloudBackupDialog> {
       return;
     }
 
-    // 还原
-    final restored = await backupService.restoreBackup(
-      gamePath: widget.game.path,
-      backupFilePath: localPath,
-      savePath: savePath,
-    );
+    if (!mounted) return;
+    try {
+      final restored = await backupService.restoreBackup(
+        gamePath: widget.game.path,
+        backupFilePath: localPath,
+        savePath: savePath,
+      );
 
-    if (mounted) {
+      if (!mounted) return;
       if (restored) {
         setState(() => _fileStatus[file.name] = '还原完成');
-        if (widget.onBackupLocated != null) {
-          widget.onBackupLocated!(localPath);
-        } else {
-          widget.onBackupDownloaded();
-        }
         AppTheme.showGlassToast(context,
             message: '恢复成功',
             icon: Icons.check_circle,
@@ -491,6 +478,15 @@ class _CloudBackupDialogState extends ConsumerState<CloudBackupDialog> {
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
         setState(() => _fileStatus[file.name] = '还原未完成，请先核对存档目录和还原前备份');
+      }
+    } finally {
+      if (mounted) {
+        final onBackupLocated = widget.onBackupLocated;
+        if (onBackupLocated != null) {
+          onBackupLocated(localPath);
+        } else {
+          widget.onBackupDownloaded();
+        }
       }
     }
   }
