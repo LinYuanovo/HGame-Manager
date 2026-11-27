@@ -30,8 +30,9 @@ Future<void> _waitFor(WidgetTester tester, bool Function() condition) async {
   expect(condition(), isTrue);
 }
 
-Future<void> _captureResult(GlobalKey screen, WidgetTester tester) async {
-  final output = Platform.environment['HGM_CLEARED_RELOCATE_RESULT'];
+Future<void> _captureResult(
+    GlobalKey screen, WidgetTester tester, String environmentKey) async {
+  final output = Platform.environment[environmentKey];
   if (output == null || output.isEmpty) return;
   await tester.pump(const Duration(milliseconds: 420));
   final boundary =
@@ -48,7 +49,7 @@ Future<void> _captureResult(GlobalKey screen, WidgetTester tester) async {
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('失效通关记录拒绝关联独立备份，关联本体后保留历史和备份', (tester) async {
+  Future<void> runScenario(WidgetTester tester, {required bool legacy}) async {
     await tester.binding.setSurfaceSize(const Size(1100, 760));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final temp = await Directory.systemTemp.createTemp('hgm-cleared-relocate-');
@@ -78,7 +79,9 @@ void main() {
 
     const title = 'Silver Harbor';
     final library = path.join(root, 'library');
-    final cleared = path.join(root, 'cleared');
+    final sorted = path.join(root, 'sorted');
+    final cleared =
+        legacy ? path.join(sorted, 'Cleared') : path.join(root, 'cleared');
     final original = path.join(cleared, 'original');
     final recovered = path.join(root, 'recovered');
     final backup = path.join(cleared, 'Backup', title);
@@ -86,7 +89,11 @@ void main() {
         path.join(GameDataPaths.imagesDir(folder).path, name);
 
     await settings.setString('library_path', library);
-    await settings.setString('cleared_paths', jsonEncode({library: cleared}));
+    if (legacy) {
+      await settings.setString('sorted_path', sorted);
+    } else {
+      await settings.setString('cleared_paths', jsonEncode({library: cleared}));
+    }
     await settings.setString('game_list_view_mode', 'list');
     await settings.setBool('guide_window_hotkeys_enabled', false);
 
@@ -114,7 +121,7 @@ void main() {
       title: title,
       path: original,
       isCleared: true,
-      clearedBackupPath: backup,
+      clearedBackupPath: legacy ? null : backup,
       gameLauncher: originalLauncher,
       savePath: originalSave,
       isFavorite: true,
@@ -165,7 +172,9 @@ void main() {
               menuAction.hitTestable().evaluate().isNotEmpty ||
               find.text('移动文件夹').hitTestable().evaluate().isNotEmpty);
       await tester.pumpAndSettle();
-      if (captureMenu) await _captureResult(screen, tester);
+      if (captureMenu) {
+        await _captureResult(screen, tester, 'HGM_CLEARED_RELOCATE_RESULT');
+      }
       expect(await repository.getStoredGamePath(gameId), original,
           reason: '查看通关列表不能把本体路径改成备份目录');
       expect(menuAction, findsOneWidget);
@@ -193,9 +202,14 @@ void main() {
     expect(displayed.games.single.path, backup);
     expect(displayed.games.single.images.single.imagePath, backupCover);
 
-    await submit(backup, captureMenu: true);
+    final stored = (await repository.getStoredGameByPath(original))!;
+    expect(stored.clearedBackupPath, legacy ? isNull : backup);
+    await submit(backup, captureMenu: !legacy);
     await _waitFor(tester,
         () => failure.evaluate().isNotEmpty || success.evaluate().isNotEmpty);
+    if (legacy) {
+      await _captureResult(screen, tester, 'HGM_LEGACY_RELOCATE_RESULT');
+    }
     expect(failure, findsOneWidget, reason: '独立备份不能关联为游戏本体');
     expect(success, findsNothing);
     expect((await repository.getStoredGameByPath(original))?.toMap(),
@@ -247,5 +261,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
-  }, skip: !Platform.isWindows);
+  }
+
+  testWidgets('失效通关记录拒绝关联独立备份，关联本体后保留历史和备份',
+      (tester) => runScenario(tester, legacy: false),
+      skip: !Platform.isWindows);
+  testWidgets(
+      '失效通关记录拒绝关联未登记的旧版通关备份目录', (tester) => runScenario(tester, legacy: true),
+      skip: !Platform.isWindows);
 }

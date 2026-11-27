@@ -561,6 +561,7 @@ class GlassConstants {
 - 整理目录与通关目录按库配对。嵌套源库取最具体的根；源库和目标目录重叠时，只有所有候选都指向同一目标才搬运。
 - 标记通关通过通关根目录的 Windows 排他文件锁串行发布备份。`GameMoveService` 在同一数据库事务提交本体路径、通关状态和备份引用；提交前失败会回收本次创建的副本。
 - `GameMoveService.relocateGame` 使用数据库中的原本体路径核对游戏 ID；目标与任一记录明确关联的 `cleared_backup_path` 相同时，仍保留备份作为展示来源，不把它登记为游戏本体。
+- 对未登记备份路径的旧记录，重新定位也排除 `cleared_paths` 中的 `Backup` 和 `sorted_paths` 中的 `Cleared/Backup` 子树。没有有效的多库整理目录时才读取旧的 `sorted_path`。
 
 ### 配置项
 - `cover_memory_saving` - 封面节省内存模式，默认 false 使用原图分辨率；true 按 768px 宽解码，列表与海报共用。

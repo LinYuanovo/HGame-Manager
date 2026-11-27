@@ -7,19 +7,32 @@ import 'package:hgame_manager/core/models/models.dart';
 import 'package:hgame_manager/core/repositories/game_repository.dart';
 import 'package:hgame_manager/core/services/folder_move_progress.dart';
 import 'package:hgame_manager/core/services/game_move_service.dart';
+import 'package:hgame_manager/core/utils/app_settings.dart';
 import 'package:hgame_manager/core/utils/game_data_paths.dart';
 import 'package:path/path.dart' as path;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
   late Directory temporary;
+  late AppSettings settings;
   late GameRepository repository;
   late GameMoveService service;
+  var nextGame = 0;
 
   setUpAll(sqfliteFfiInit);
   setUp(() async {
     temporary = await Directory.systemTemp.createTemp('hgm_relocation_');
     addTearDown(() => temporary.delete(recursive: true));
+    settings = await AppSettings.loadFromFileForTest(
+        path.join(temporary.path, 'settings.json'));
+    addTearDown(() async {
+      try {
+        await settings.flush();
+      } finally {
+        AppSettings.invalidateCache();
+      }
+    });
+    nextGame = 0;
     final database =
         await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
     addTearDown(database.close);
@@ -27,6 +40,50 @@ void main() {
     repository = GameRepository(database: database);
     service = GameMoveService(gameRepository: repository);
   });
+
+  Future<void> configurePaths({
+    Map<String, String> sorted = const {},
+    String legacySorted = '',
+    Map<String, String> cleared = const {},
+  }) async {
+    await settings.setValues({
+      'sorted_paths': sorted.isEmpty ? '' : jsonEncode(sorted),
+      'sorted_path': legacySorted,
+      'cleared_paths': cleared.isEmpty ? '' : jsonEncode(cleared),
+    });
+  }
+
+  Future<void> expectRelocationRejected(String targetPath) async {
+    final oldPath = path.join(temporary.path, 'missing-${nextGame++}');
+    final gameId = await repository.insertGame(Game(path: oldPath));
+    final target = await Directory(targetPath).create(recursive: true);
+    await GameDataPaths.ensureDataDir(target.path);
+    final metadata = GameDataPaths.metadataFile(target.path);
+    const originalMetadata = '{"title":"旧备份"}';
+    await metadata.writeAsString(originalMetadata);
+
+    await expectLater(
+      service.relocateGame(
+          gameId: gameId, oldPath: oldPath, newPath: target.path),
+      throwsA(isA<FolderMoveException>()
+          .having((error) => error.message, '提示', contains('通关备份'))),
+    );
+
+    expect(await repository.getStoredGamePath(gameId), oldPath);
+    expect(await repository.getStoredGameByPath(target.path), isNull);
+    expect(await metadata.readAsString(), originalMetadata);
+  }
+
+  Future<void> expectRelocationAllowed(String targetPath) async {
+    final oldPath = path.join(temporary.path, 'missing-${nextGame++}');
+    final gameId = await repository.insertGame(Game(path: oldPath));
+    final target = await Directory(targetPath).create(recursive: true);
+
+    await service.relocateGame(
+        gameId: gameId, oldPath: oldPath, newPath: target.path);
+
+    expect((await repository.getStoredGameByPath(target.path))?.id, gameId);
+  }
 
   for (final ownBackup in [true, false]) {
     test('重新定位拒绝关联${ownBackup ? '自身' : '其他游戏'}的通关备份', () async {
@@ -118,5 +175,55 @@ void main() {
     expect(game?.gameLauncher, executable.path);
     expect(await executable.readAsString(), '原游戏本体');
     expect(jsonDecode(await metadata.readAsString())['title'], '已保存的标题');
+  });
+
+  test('旧记录也拒绝通关目录配置对应的 Backup 根及其子目录', () async {
+    final clearedRoot = path.join(temporary.path, 'cleared-root');
+    await configurePaths(
+      cleared: {
+        r'C:\FakeLibrary':
+            '${clearedRoot.replaceAll('\\', '/').toUpperCase()}/unused/../',
+      },
+    );
+
+    await expectRelocationRejected(path.join(clearedRoot, 'Backup'));
+    await expectRelocationRejected(
+        path.join(clearedRoot, 'Backup', 'old-snapshot'));
+  });
+
+  test('旧记录按 sorted_paths 为各整理目录识别 Cleared Backup', () async {
+    final sortedRoot = path.join(temporary.path, 'sorted-root');
+    await configurePaths(
+      sorted: {r'C:\FakeLibrary': sortedRoot},
+    );
+
+    await expectRelocationRejected(
+        path.join(sortedRoot, 'Cleared', 'Backup', 'old-snapshot'));
+  });
+
+  test('没有有效 sorted_paths 映射时回退旧 sorted_path 规则', () async {
+    final sortedRoot = path.join(temporary.path, 'legacy-sorted-root');
+    await configurePaths(
+        sorted: {r'C:\FakeLibrary': ''}, legacySorted: sortedRoot);
+
+    await expectRelocationRejected(
+        path.join(sortedRoot, 'Cleared', 'Backup', 'old-snapshot'));
+  });
+
+  test('配置根之外的普通 Backup、Backup2 和通关根父目录仍可重新定位', () async {
+    final clearedRoot = path.join(temporary.path, 'cleared-root');
+    final sortedRoot = path.join(temporary.path, 'sorted-root');
+    final legacyRoot = path.join(temporary.path, 'legacy-root');
+    await configurePaths(
+      sorted: {r'C:\FakeLibrary': sortedRoot},
+      legacySorted: legacyRoot,
+      cleared: {r'C:\FakeLibrary': clearedRoot},
+    );
+
+    await expectRelocationAllowed(
+        path.join(temporary.path, 'unrelated', 'Backup', 'game'));
+    await expectRelocationAllowed(path.join(clearedRoot, 'Backup2', 'game'));
+    await expectRelocationAllowed(clearedRoot);
+    await expectRelocationAllowed(path.join(legacyRoot, 'Cleared', 'Backup'));
   });
 }

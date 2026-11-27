@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:convert';
 import '../models/models.dart';
 import '../repositories/game_repository.dart';
+import '../utils/app_settings.dart';
 import '../utils/game_data_paths.dart';
 import '../utils/game_path_utils.dart';
 import '../utils/path_reference_rewriter.dart';
@@ -148,6 +149,9 @@ class GameMoveService {
           backupPath: newPath,
         )) {
       throw const FolderMoveException('所选目录是已关联的通关备份，请选择游戏本体目录');
+    }
+    if (await AppSettings.isConfiguredClearedBackupPath(newPath)) {
+      throw const FolderMoveException('所选目录位于通关备份区域，请选择游戏本体目录');
     }
     final occupied = await _gameRepository.getStoredGameByPath(newPath);
     if (occupied != null && occupied.id != gameId) {

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show mapEquals, visibleForTesting;
 import 'package:flutter/widgets.dart' show VoidCallback;
 import 'app_paths.dart';
 import 'cleared_game_path_utils.dart';
+import 'game_path_utils.dart';
 
 /// JSON-file-based settings store that replaces [SharedPreferences].
 ///
@@ -288,6 +289,28 @@ class AppSettings {
   /// 返回空字符串表示该游戏库未配置通关目录
   static Future<String> getClearedPathForGame(String gamePath) async {
     return _getMappedPathForGame(gamePath, sorted: false);
+  }
+
+  static Future<bool> isConfiguredClearedBackupPath(String gamePath) async {
+    final settings = await AppSettings.load();
+    Iterable<String> mappedPaths(String key) {
+      final raw = settings.getString(key);
+      if (raw == null || !raw.startsWith('{')) return const [];
+      return _decodePathMapping(raw).values.where((value) => value.isNotEmpty);
+    }
+
+    final sortedPaths = mappedPaths('sorted_paths').toList();
+    final legacySorted = settings.getString('sorted_path') ?? '';
+    if (sortedPaths.isEmpty && legacySorted.isNotEmpty) {
+      sortedPaths.add(legacySorted);
+    }
+    final candidate = GamePathUtils.comparisonKey(gamePath);
+    final roots = [
+      for (final cleared in mappedPaths('cleared_paths')) '$cleared/Backup',
+      for (final sorted in sortedPaths) '$sorted/Cleared/Backup',
+    ];
+    return roots.any((root) => ClearedGamePathUtils.isSameOrChildPath(
+        candidate, GamePathUtils.comparisonKey(root)));
   }
 
   static Future<String> _getMappedPathForGame(String gamePath,

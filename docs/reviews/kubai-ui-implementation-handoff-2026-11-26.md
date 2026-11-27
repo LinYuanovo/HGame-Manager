@@ -187,6 +187,8 @@
 - **旧版复现。** 把虚构游戏本体移到库外，原位只剩独立元数据备份。打开通关页后，旧版已经将 SQLite 中的本体路径改成备份路径，右键菜单因此显示「移动文件夹」。现在旧式和自定义通关目录扫描备份时只匹配展示记录，明确关联的备份优先；不借此改写原路径或合并记录。[修改前：移动文件夹](../validation/images/v02-cleared-relocate-before.png) / [修改后：重新定位](../validation/images/v02-cleared-relocate-after.png)，同一 1100×760 暗色窗口、同一记录与右键位置。
 - **重新关联。** [服务专项](../../test/services/game_relocation_service_test.dart)验证拒绝自己和其他游戏已登记的备份，拒绝不匹配的旧路径与 ID，也允许普通 `Backup` 命名目录下的独立本体。44 项服务、命名和路径回归通过。[Windows 重新定位](../../integration_test/cleared_relocate_windows_test.dart)与[通关扫描](../../integration_test/cleared_scan_windows_test.dart)共 2 项通过。重新关联后逐项核对 SQLite 原 ID、游玩数据、配图身份、启动器、存档路径与独立备份文件。不根据备份名称猜测或批量修复旧版已写错的本体路径。
 
+- **旧配置回归。** 一条未登记 `cleared_backup_path` 的虚构记录，从旧式 `sorted_path/Cleared/Backup` 读取备份。误选备份时曾提示成功，修复后保留「仅备份」并提示选择本体：[原提示](../validation/images/v02-legacy-relocate-before.png) / [修复后的提示](../validation/images/v02-legacy-relocate-after.png)。同一 Windows 用例随后选中真正本体，核对原记录与文件。自定义通关根、多库整理根和旧式单根的三项服务用例在修复前失败，修复后同批 36 项专项与回归、2 项 Windows 用例通过。卷挂载别名、目录联接和网络共享未实测。
+
 ### V05 · 封面状态徽标
 
 相同的 1100×760 暗色 Windows 窗口、相同的三条虚构记录：列表中「仅备份」和「通关」按文字宽度并排；六列海报空间不足时整枚徽标换行，右上角仍留给收藏。颜色、图标、间距和圆角沿用项目主题。
