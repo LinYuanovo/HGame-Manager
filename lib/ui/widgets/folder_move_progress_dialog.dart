@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 
 import '../../core/services/folder_move_progress.dart';
@@ -67,8 +65,8 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
     const FolderMoveProgress(phase: FolderMovePhase.scanning),
   );
 
-  bool _cancelled = false;
-  bool _cancelling = false;
+  bool _cancelRequested = false;
+  bool _sawVerification = false;
   _MoveUiState _state = _MoveUiState.running;
   FolderMoveResult? _result;
   Object? _failure;
@@ -90,9 +88,12 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
       final result = await widget.task(
         (progress) {
           if (!mounted) return;
+          if (progress.phase == FolderMovePhase.verifying) {
+            _sawVerification = true;
+          }
           _progress.value = progress;
         },
-        () => _cancelled,
+        () => _cancelRequested,
       );
       if (!mounted) return;
       widget.outcome.result = result;
@@ -120,9 +121,8 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
   }
 
   void _requestCancel() {
-    if (_cancelling) return;
-    setState(() => _cancelling = true);
-    _cancelled = true;
+    if (_cancelRequested || !_canCancel(_progress.value.phase)) return;
+    setState(() => _cancelRequested = true);
   }
 
   void _close() {
@@ -132,69 +132,73 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final running = _state == _MoveUiState.running;
     return Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
       insetPadding: const EdgeInsets.all(GlassConstants.spacingLarge),
       child: PopScope(
         canPop: false,
-        child: SizedBox(
-          width: 440,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(GlassConstants.radiusLarge),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(
-                sigmaX: GlassConstants.blurLarge,
-                sigmaY: GlassConstants.blurLarge,
-              ),
-              child: Container(
-                padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-                decoration: BoxDecoration(
-                  color:
-                      AppTheme.getSurfaceColor(context).withValues(alpha: 0.92),
-                  borderRadius:
-                      BorderRadius.circular(GlassConstants.radiusLarge),
-                  border: Border.all(
-                    color:
-                        AppTheme.getBorderColor(context).withValues(alpha: 0.5),
+        child: GlassContainer(
+          width: LayoutConstants.compactFormDialogWidth,
+          color: Theme.of(context).brightness == Brightness.dark
+              ? AppTheme.getSurfaceColor(context)
+              : null,
+          borderRadius: GlassConstants.radiusLarge,
+          blur: GlassConstants.blurLarge,
+          padding: const EdgeInsets.all(GlassConstants.spacingLarge),
+          child: ValueListenableBuilder<FolderMoveProgress>(
+            valueListenable: _progress,
+            child: Row(
+              children: [
+                Icon(
+                  Icons.drive_file_move,
+                  size: GlassConstants.iconSection,
+                  color: AppTheme.getPrimaryColor(context),
+                ),
+                const SizedBox(width: GlassConstants.spacingInline),
+                Expanded(
+                  child: Text(widget.title,
+                      style: AppTypography.dialogTitle(context)),
+                ),
+              ],
+            ),
+            builder: (context, progress, heading) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                heading!,
+                const SizedBox(height: GlassConstants.spacingComfortable),
+                Flexible(
+                  child: SingleChildScrollView(
+                    key: ValueKey(running),
+                    primary: false,
+                    child: running
+                        ? _buildProgressBody(context, progress)
+                        : _buildResultBody(context),
                   ),
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.drive_file_move,
-                          size: GlassConstants.iconSection,
-                          color: AppTheme.getPrimaryColor(context),
-                        ),
-                        const SizedBox(width: GlassConstants.spacingInline),
-                        Expanded(
+                const SizedBox(height: GlassConstants.spacingControl),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: running
+                      ? OutlinedButton(
+                          style: AppButtonStyles.outline(
+                              color: AppTheme.getTextSecondary(context)),
+                          onPressed:
+                              _cancelRequested || !_canCancel(progress.phase)
+                                  ? null
+                                  : _requestCancel,
+                          child: Text(_cancelRequested ? '正在取消…' : '取消'),
+                        )
+                      : ElevatedButton(
+                          onPressed: _close,
+                          style: AppButtonStyles.tinted(context),
                           child: Text(
-                            widget.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(
-                                  color: AppTheme.getTextPrimary(context),
-                                  fontWeight: AppTypography.semibold,
-                                ),
-                          ),
+                              _state == _MoveUiState.success ? '完成' : '关闭'),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: GlassConstants.spacingComfortable),
-                    if (_state == _MoveUiState.running)
-                      _buildProgressBody(context)
-                    else
-                      _buildResultBody(context),
-                  ],
                 ),
-              ),
+              ],
             ),
           ),
         ),
@@ -202,98 +206,68 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
     );
   }
 
-  Widget _buildProgressBody(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
+  Widget _buildProgressBody(BuildContext context, FolderMoveProgress progress) {
     final primary = AppTheme.getPrimaryColor(context);
-    final secondary = AppTheme.getTextSecondary(context);
+    final supporting = AppTypography.supporting(context);
+    final hasTotal = (progress.bytesTotal > 0 || progress.filesTotal > 0) &&
+        (progress.phase != FolderMovePhase.committing || _sawVerification);
 
-    return ValueListenableBuilder<FolderMoveProgress>(
-      valueListenable: _progress,
-      builder: (context, progress, _) {
-        final hasTotal = progress.bytesTotal > 0 || progress.filesTotal > 0;
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: GlassConstants.spacingCompact,
+          runSpacing: GlassConstants.spacingTight,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _phaseLabel(progress.phase),
-                    style: textTheme.bodyMedium?.copyWith(
-                      color: AppTheme.getTextPrimary(context),
-                      fontSize: GlassConstants.fontControl,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: GlassConstants.spacingCompact),
-                Text(
-                  hasTotal
-                      ? '${(progress.fraction * 100).toStringAsFixed(1)}%'
-                      : '扫描中…',
-                  style: textTheme.bodySmall?.copyWith(
-                    color: primary,
-                    fontWeight: AppTypography.semibold,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: GlassConstants.spacingInline),
-            ClipRRect(
-              borderRadius:
-                  BorderRadius.circular(GlassConstants.radiusIndicator),
-              child: AppLinearProgress(
-                value: hasTotal ? progress.fraction : null,
-                minHeight: 6,
-                backgroundColor: primary.withValues(alpha: 0.15),
-                valueColor: AlwaysStoppedAnimation<Color>(primary),
-              ),
-            ),
-            const SizedBox(height: GlassConstants.spacingInline),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '已传 ${_formatBytes(progress.bytesDone)} / '
-                    '${_formatBytes(progress.bytesTotal)}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontSmall, color: secondary),
-                  ),
-                ),
-                const SizedBox(width: GlassConstants.spacingCompact),
-                Text(
-                  '文件 ${progress.filesDone}/${progress.filesTotal}',
-                  style: TextStyle(
-                      fontSize: GlassConstants.fontSmall, color: secondary),
-                ),
-              ],
-            ),
-            const SizedBox(height: GlassConstants.spacingTight),
-            SizedBox(
-              height: 18,
-              child: Text(
-                progress.currentFile ?? '',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: GlassConstants.fontSmall,
-                  color: secondary.withValues(alpha: 0.8),
+            Text(_phaseLabel(progress.phase),
+                style: AppTypography.control(context)),
+            if (hasTotal || progress.phase == FolderMovePhase.scanning)
+              Text(
+                hasTotal
+                    ? '${(progress.fraction * 100).toStringAsFixed(1)}%'
+                    : '扫描中…',
+                style: supporting.copyWith(
+                  color: primary,
+                  fontWeight: AppTypography.semibold,
                 ),
               ),
-            ),
-            const SizedBox(height: GlassConstants.spacingCompact),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: _cancelling ? null : _requestCancel,
-                child: Text(_cancelling ? '正在取消…' : '取消'),
-              ),
-            ),
           ],
-        );
-      },
+        ),
+        const SizedBox(height: GlassConstants.spacingInline),
+        AppLinearProgress(
+          value: hasTotal ? progress.fraction : null,
+          minHeight: GlassConstants.spacingTight,
+          backgroundColor: AppTheme.getBorderColor(context),
+          valueColor: AlwaysStoppedAnimation<Color>(primary),
+          borderRadius: BorderRadius.circular(GlassConstants.radiusIndicator),
+        ),
+        if (hasTotal) ...[
+          const SizedBox(height: GlassConstants.spacingInline),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: GlassConstants.spacingCompact,
+            runSpacing: GlassConstants.spacingTight,
+            children: [
+              Text(
+                '已传 ${_formatBytes(progress.bytesDone)} / '
+                '${_formatBytes(progress.bytesTotal)}',
+                style: supporting,
+              ),
+              Text(
+                '文件 ${progress.filesDone}/${progress.filesTotal}',
+                style: supporting,
+              ),
+            ],
+          ),
+        ],
+        if (progress.currentFile case final currentFile?) ...[
+          const SizedBox(height: GlassConstants.spacingTight),
+          Text(currentFile, style: supporting),
+        ],
+      ],
     );
   }
 
@@ -308,11 +282,11 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
           headline: '移动完成',
           details: [
             '共 ${result.fileCount} 个文件 · '
-                '${_formatBytes(result.totalBytes)} · 校验通过',
+                '${_formatBytes(result.totalBytes)}'
+                '${_sawVerification ? ' · 校验通过' : ''}',
             '耗时 ${result.elapsed.inSeconds} 秒',
           ],
           warning: result.warning,
-          closeLabel: '完成',
         );
       case _MoveUiState.cancelled:
         final cancelError = _failure;
@@ -324,10 +298,7 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
           icon: Icons.info_outline,
           iconColor: AppTheme.getPrimaryColor(context),
           headline: '已取消',
-          details: [
-            '源目录未改动',
-            if (cancelCleanup == null) '已清理目标残留',
-          ],
+          details: const ['源目录未改动'],
           warning: cancelCleanup,
           warningIsError: cancelCleanup != null,
         );
@@ -342,8 +313,9 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
               headline: '文件已移动，记录未更新',
               details: [
                 failure.message,
-                '源目录已搬到新位置，请到游戏详情页核对路径',
+                '请到游戏详情页核对路径',
               ],
+              warning: failure.cleanupWarning,
             );
           }
           return _statusView(
@@ -357,8 +329,6 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
               if (failure.bytesWritten != null && failure.expectedBytes != null)
                 '已写入 ${_formatBytes(failure.bytesWritten!)} / '
                     '${_formatBytes(failure.expectedBytes!)}',
-              '源目录未改动',
-              if (failure.cleanupWarning == null) '已清理目标残留',
             ],
             warning: failure.cleanupWarning,
           );
@@ -371,7 +341,7 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
           details: ['$failure'],
         );
       case _MoveUiState.running:
-        return _buildProgressBody(context);
+        return _buildProgressBody(context, _progress.value);
     }
   }
 
@@ -383,41 +353,33 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
     required List<String> details,
     String? warning,
     bool warningIsError = false,
-    String closeLabel = '关闭',
   }) {
-    final textTheme = Theme.of(context).textTheme;
-    final secondary = AppTheme.getTextSecondary(context);
+    final supporting = AppTypography.supporting(context);
+    final warningColor =
+        warningIsError ? AppTheme.errorColor : AppTheme.warningColor;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Icon(icon, color: iconColor, size: GlassConstants.iconLarge),
-            const SizedBox(width: GlassConstants.spacingCompact),
-            Expanded(
-              child: Text(
-                headline,
-                style: textTheme.titleMedium?.copyWith(
-                  color: AppTheme.getTextPrimary(context),
-                  fontWeight: AppTypography.semibold,
-                ),
+        Semantics(
+          liveRegion: true,
+          child: Row(
+            children: [
+              Icon(icon, color: iconColor, size: GlassConstants.iconLarge),
+              const SizedBox(width: GlassConstants.spacingCompact),
+              Expanded(
+                child:
+                    Text(headline, style: AppTypography.dialogTitle(context)),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
         const SizedBox(height: GlassConstants.spacingControl),
         for (final detail in details)
           Padding(
             padding: const EdgeInsets.only(bottom: GlassConstants.spacingTight),
-            child: Text(
-              detail,
-              style: TextStyle(
-                  fontSize: GlassConstants.fontBody,
-                  color: secondary,
-                  height: AppTypography.compactHeight),
-            ),
+            child: Text(detail, style: supporting),
           ),
         if (warning != null)
           Padding(
@@ -430,35 +392,33 @@ class _FolderMoveProgressDialogState extends State<_FolderMoveProgressDialog> {
                 Icon(
                   Icons.warning_amber_rounded,
                   size: GlassConstants.iconSmall,
-                  color: warningIsError
-                      ? AppTheme.errorColor
-                      : AppTheme.warningColor,
+                  color: warningColor,
                 ),
                 const SizedBox(width: GlassConstants.spacingTight),
                 Expanded(
                   child: Text(
                     warning,
-                    style: TextStyle(
-                      fontSize: GlassConstants.fontSmall,
-                      color: warningIsError
-                          ? AppTheme.errorColor
-                          : AppTheme.warningColor,
-                      height: AppTypography.compactHeight,
-                    ),
+                    style: supporting.copyWith(color: warningColor),
                   ),
                 ),
               ],
             ),
           ),
-        const SizedBox(height: GlassConstants.spacingControl),
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton(onPressed: _close, child: Text(closeLabel)),
-        ),
       ],
     );
   }
 }
+
+bool _canCancel(FolderMovePhase phase) => switch (phase) {
+      FolderMovePhase.scanning ||
+      FolderMovePhase.copying ||
+      FolderMovePhase.verifying =>
+        true,
+      FolderMovePhase.committing ||
+      FolderMovePhase.cleaning ||
+      FolderMovePhase.done =>
+        false,
+    };
 
 String _phaseLabel(FolderMovePhase phase) {
   switch (phase) {
@@ -468,6 +428,8 @@ String _phaseLabel(FolderMovePhase phase) {
       return '正在复制到目标位置';
     case FolderMovePhase.verifying:
       return '正在校验文件完整性';
+    case FolderMovePhase.committing:
+      return '正在提交移动变更';
     case FolderMovePhase.cleaning:
       return '正在清理源目录';
     case FolderMovePhase.done:

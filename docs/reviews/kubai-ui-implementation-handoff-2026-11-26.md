@@ -167,6 +167,12 @@
 - **界面与实机。** 本地与云端共用玻璃确认框，展示备份与目标路径。[Windows 用例](../../integration_test/save_restore_windows_test.dart)用回环 WebDAV 操作临时存档：取消发出 0 次下载请求；确认后下载 1 次，模拟第二项写盘失败，返回本地列表可看到下载包和保护包。修改前同一断言失败。云端确认框：[修改前](../validation/images/v03-cloud-restore-before.png) · [修改后](../validation/images/v03-cloud-restore-after.png)。
 - **界面回归。** 16 项组件和 1 项 Windows 测试通过。暗色、1200×700、两倍文字缩放时，长路径正文可滚动，两枚操作按钮保持可点击。
 
+### V02 · 普通游戏目录搬运（2026-11-27） {#v02-move}
+
+- **文件与数据库。** [跨卷专项](../../test/services/game_move_cross_volume_test.dart)以 C 盘系统临时目录为源、E 盘工作区的临时父目录为目标，使用不同的 NTFS 卷，未强制选择复制分支。成功后逐文件回读并核对元数据、图库、启动器、存档、标签、收藏、评分与游玩记录；复制中取消和 SQLite 提交失败后，源文件、库记录均不变，目标已清理。复跑时将 `HGM_SECOND_VOLUME_TEMP` 指向 E 盘已存在的临时父目录；未指定时这三项跳过。
+- **异常位置。** 删除目标副本失败并不表示原文件已经搬走；同卷改名无法回滚时则必须显示原文件现在所在的目标位置。先在旧版复现了错误状态和弹窗漏掉路径，再验证修复。文件传输与记录更新 30 项、实际跨卷 3 项、进度弹窗 6 项、Windows 界面 1 项通过。未将本批计作自定义通关目录、仅备份、SMB 断线或系统断电验收。
+- **实机对照。** 同一暗色窗口和同一组合成输入，分别捕获复制中与回滚失败两种状态：[复制前](../validation/images/v02-move-progress-before.png) / [复制后](../validation/images/v02-move-progress-after.png)，[结果前](../validation/images/v02-move-result-before.png) / [结果后](../validation/images/v02-move-result-after.png)。长文件名可换行，详情可滚动，底部操作不随正文滚动。
+
 ## 资料索引
 
 实施计划、本交接和 15 张任务卡共同追踪 K01–K15、D1–D5、V01–V06 及三轮发现；原有视觉重构方案单独保留。讨论中的方案只有在选定并验证后才更新为当前行为。

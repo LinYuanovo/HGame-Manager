@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart' show immutable;
 
-enum FolderMovePhase { scanning, copying, verifying, cleaning, done }
+enum FolderMovePhase { scanning, copying, verifying, committing, cleaning, done }
 
 @immutable
 class FolderMoveProgress {
