@@ -72,6 +72,9 @@ class GlassConstants {
   static const double lineHeightCompact = 1.4;
   static const double iconTiny = 12.0;
   static const double iconBadge = 13.0;
+  static const double coverBadgeBorderOpacity = 0.2;
+  static const double coverBadgeMutedOpacity = 0.7;
+  static const double coverBadgeAccentOpacity = 0.9;
   static const double iconCompact = 14.0;
   static const double iconInline = 15.0;
   static const double iconSmall = 16.0;

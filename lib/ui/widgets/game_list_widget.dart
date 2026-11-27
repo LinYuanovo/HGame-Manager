@@ -1619,72 +1619,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                             fit: BoxFit.cover,
                             borderRadius: BorderRadius.circular(
                                 GlassConstants.radiusSmall)),
-                        if (isBackupOnly)
-                          Positioned(
-                            top: 4,
-                            left: 4,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: GlassConstants.spacingTight,
-                                  vertical: GlassConstants.spacingMicro),
-                              decoration: BoxDecoration(
-                                color: AppTheme.getOverlayColor(context),
-                                borderRadius: BorderRadius.circular(
-                                    GlassConstants.radiusCompact),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.cloud_queue,
-                                    size: GlassConstants.iconSmall,
-                                    color: AppTheme.lightForegroundColor
-                                        .withValues(alpha: 0.7),
-                                  ),
-                                  SizedBox(width: GlassConstants.spacingMicro),
-                                  Text(
-                                    '仅备份',
-                                    style: TextStyle(
-                                      fontSize: GlassConstants.fontControl,
-                                      color: AppTheme.lightForegroundColor
-                                          .withValues(alpha: 0.7),
-                                      fontWeight: AppTypography.medium,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
                         if (game.isCleared)
-                          Positioned(
-                            top: 4,
-                            left: isBackupOnly ? 70 : 4,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: GlassConstants.spacingTight,
-                                  vertical: GlassConstants.spacingMicro),
-                              decoration: BoxDecoration(
-                                color: AppTheme.getStarColor(context)
-                                    .withValues(alpha: 0.9),
-                                borderRadius: BorderRadius.circular(
-                                    GlassConstants.radiusCompact),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: const [
-                                  Icon(Icons.emoji_events,
-                                      size: GlassConstants.iconSmall,
-                                      color: AppTheme.lightForegroundColor),
-                                  SizedBox(width: GlassConstants.spacingMicro),
-                                  Text('通关',
-                                      style: TextStyle(
-                                          fontSize: GlassConstants.fontControl,
-                                          color: AppTheme.lightForegroundColor,
-                                          fontWeight: AppTypography.semibold)),
-                                ],
-                              ),
-                            ),
-                          )
+                          _buildClearedBadges(isBackupOnly, poster: false)
                         else if (game.isPlayed &&
                             !isBackupOnly &&
                             widget.contextMenuMode == ContextMenuMode.games)
@@ -1938,79 +1874,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           borderRadius: BorderRadius.vertical(
                               top:
                                   Radius.circular(GlassConstants.radiusLarge))),
-                      if (isBackupOnly)
-                        Positioned(
-                          top: 8,
-                          left: 8,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: GlassConstants.spacingSmall,
-                                vertical: GlassConstants.spacingTiny),
-                            decoration: BoxDecoration(
-                              color: AppTheme.getOverlayColor(context),
-                              borderRadius: BorderRadius.circular(
-                                  GlassConstants.radiusSmall),
-                              border: Border.all(
-                                color: AppTheme.getBorderLightColor(context)
-                                    .withValues(alpha: 0.2),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.cloud_queue,
-                                  size: GlassConstants.iconSmall,
-                                  color: AppTheme.lightForegroundColor
-                                      .withValues(alpha: 0.7),
-                                ),
-                                SizedBox(width: GlassConstants.spacingTiny),
-                                Text(
-                                  '仅备份',
-                                  style: TextStyle(
-                                    fontSize: GlassConstants.fontControl,
-                                    color: AppTheme.lightForegroundColor
-                                        .withValues(alpha: 0.7),
-                                    fontWeight: AppTypography.medium,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
                       if (game.isCleared)
-                        Positioned(
-                          top: 8,
-                          left: isBackupOnly ? 110 : 8,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: GlassConstants.spacingSmall,
-                                vertical: GlassConstants.spacingTiny),
-                            decoration: BoxDecoration(
-                              color: AppTheme.getStarColor(context)
-                                  .withValues(alpha: 0.9),
-                              borderRadius: BorderRadius.circular(
-                                  GlassConstants.radiusSmall),
-                              border: Border.all(
-                                  color: AppTheme.getBorderLightColor(context)
-                                      .withValues(alpha: 0.2)),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: const [
-                                Icon(Icons.emoji_events,
-                                    size: GlassConstants.iconSmall,
-                                    color: AppTheme.lightForegroundColor),
-                                SizedBox(width: GlassConstants.spacingTiny),
-                                Text('通关',
-                                    style: TextStyle(
-                                        fontSize: GlassConstants.fontControl,
-                                        color: AppTheme.lightForegroundColor,
-                                        fontWeight: AppTypography.semibold)),
-                              ],
-                            ),
-                          ),
-                        )
+                        _buildClearedBadges(isBackupOnly, poster: true)
                       else if (game.isPlayed &&
                           !isBackupOnly &&
                           widget.contextMenuMode == ContextMenuMode.games)
@@ -2052,8 +1917,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           ),
                         ),
                       Positioned(
-                        top: 8,
-                        right: 8,
+                        top: GlassConstants.spacingSmall,
+                        right: GlassConstants.spacingSmall,
                         child: GestureDetector(
                           onTap: () => _toggleGameFavorite(game),
                           child: Container(
@@ -2064,6 +1929,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                                   .withValues(alpha: 0.7),
                               shape: BoxShape.circle,
                               border: Border.all(
+                                width: GlassConstants.spacingHairline,
                                 color: AppTheme.getBorderLightColor(context)
                                     .withValues(alpha: 0.15),
                               ),
@@ -2221,6 +2087,104 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
               size: (width ?? 70) * 0.5,
               color:
                   AppTheme.getTextSecondary(context).withValues(alpha: 0.25))),
+    );
+  }
+
+  Widget _buildClearedBadges(bool isBackupOnly, {required bool poster}) {
+    final inset =
+        poster ? GlassConstants.spacingSmall : GlassConstants.spacingTiny;
+    final iconGap =
+        poster ? GlassConstants.spacingTiny : GlassConstants.spacingMicro;
+    final horizontalPadding =
+        poster ? GlassConstants.spacingSmall : GlassConstants.spacingTight;
+    final radius =
+        poster ? GlassConstants.radiusSmall : GlassConstants.radiusCompact;
+    const favoriteDiameter = GlassConstants.iconControl +
+        2 * (GlassConstants.spacingTight + GlassConstants.spacingHairline);
+    final posterBorder = poster
+        ? Border.all(
+            color: AppTheme.getBorderLightColor(context)
+                .withValues(alpha: GlassConstants.coverBadgeBorderOpacity))
+        : null;
+
+    Widget badge({
+      required String label,
+      required IconData icon,
+      required Color background,
+      required Color foreground,
+      required FontWeight weight,
+    }) {
+      return FittedBox(
+        alignment: Alignment.topLeft,
+        fit: BoxFit.scaleDown,
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: horizontalPadding,
+            vertical: iconGap,
+          ),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(radius),
+            border: posterBorder,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: GlassConstants.iconSmall, color: foreground),
+              SizedBox(width: iconGap),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: GlassConstants.fontControl,
+                  color: foreground,
+                  fontWeight: weight,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Positioned(
+      top: inset,
+      left: inset,
+      right: poster
+          ? inset + favoriteDiameter + GlassConstants.spacingTiny
+          : inset,
+      bottom: inset,
+      child: LayoutBuilder(builder: (context, constraints) {
+        return FittedBox(
+          alignment: Alignment.topLeft,
+          fit: BoxFit.scaleDown,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: constraints.maxWidth),
+            child: Wrap(
+              spacing: GlassConstants.spacingTiny,
+              runSpacing: GlassConstants.spacingTiny,
+              children: [
+                if (isBackupOnly)
+                  badge(
+                    label: '仅备份',
+                    icon: Icons.cloud_queue,
+                    background: AppTheme.getOverlayColor(context),
+                    foreground: AppTheme.lightForegroundColor.withValues(
+                        alpha: GlassConstants.coverBadgeMutedOpacity),
+                    weight: AppTypography.medium,
+                  ),
+                badge(
+                  label: '通关',
+                  icon: Icons.emoji_events,
+                  background: AppTheme.getStarColor(context).withValues(
+                      alpha: GlassConstants.coverBadgeAccentOpacity),
+                  foreground: AppTheme.lightForegroundColor,
+                  weight: AppTypography.semibold,
+                ),
+              ],
+            ),
+          ),
+        );
+      }),
     );
   }
 

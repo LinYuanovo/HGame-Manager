@@ -182,6 +182,17 @@
 - **复现与修复。** 两条虚构记录生成同名备份。旧版即使发现搬运目标已占用，也已覆盖原备份的元数据与来源；移除目标冲突后还会提示成功。现在写入前检查目标和备份归属，遇到冲突不会合并目录。Windows 同尺度截图：[旧版成功提示](../validation/images/v02-cleared-backup-owner-before.png) · [修复后说明冲突](../validation/images/v02-cleared-backup-owner-after.png)。
 - **验收。** 43 项仓库、搬运与传输回归通过；[备份生命周期](../../integration_test/cleared_backup_lifecycle_windows_test.dart)和[归档保护](../../integration_test/cleared_archive_guard_windows_test.dart)共 4 项 Windows 用例通过。覆盖原备份字节不变、复制失败后清理、重试只包含新图片、占锁拒绝与释放后重试、拒绝在源目录内归档。数据库提交前注入失败时，旧路径、通关状态和备份引用一起保留。未模拟断电、远端文件系统或失败清理时遭遇第二次故障。
 
+### V05 · 封面状态徽标
+
+相同的 1100×760 暗色 Windows 窗口、相同的三条虚构记录：列表中「仅备份」和「通关」按文字宽度并排；六列海报空间不足时整枚徽标换行，右上角仍留给收藏。颜色、图标、间距和圆角沿用项目主题。
+
+| 视图 | 修改前 | 修改后 |
+| --- | --- | --- |
+| 列表 | ![末字被通关徽标覆盖](../validation/images/v02-cleared-badges-list-before.png) | ![两枚徽标之间保留间距](../validation/images/v02-cleared-badges-list.png) |
+| 六列海报 | ![通关徽标被裁切并与收藏重叠](../validation/images/v02-cleared-badges-poster-before.png) | ![徽标换行并避开收藏按钮](../validation/images/v02-cleared-badges-poster.png) |
+
+[Windows 专项](../../integration_test/cleared_backup_path_windows_test.dart)检查徽标的可见表面：旧版未通过海报边界断言，修改后列表两枚徽标不重叠，海报两枚徽标均位于封面内且避开收藏按钮。本次截图未覆盖多屏 DPI 或系统高对比度模式。
+
 ## 资料索引
 
 实施计划、本交接和 15 张任务卡共同追踪 K01–K15、D1–D5、V01–V06 及三轮发现；原有视觉重构方案单独保留。讨论中的方案只有在选定并验证后才更新为当前行为。

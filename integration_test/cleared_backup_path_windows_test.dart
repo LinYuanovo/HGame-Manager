@@ -71,6 +71,8 @@ void main() {
         await AppSettings.loadFromFileForTest(path.join(root, 'settings.json'));
     await settings.setString('game_list_view_mode', 'list');
     await settings.setString('game_list_pagination_mode', 'paginated');
+    await settings.setBool('fixed_column_count', true);
+    await settings.setInt('column_count', 6);
     await settings.setString(
         'sorted_paths', jsonEncode({library: path.join(root, 'sorted')}));
     await settings.setString(
@@ -148,10 +150,45 @@ void main() {
       }
     }
 
-    await capture('HGM_CLEARED_BACKUP_BEFORE');
+    void expectBadgeBounds({required bool poster}) {
+      final backupLabel = find.text('仅备份');
+      expect(backupLabel, findsOneWidget,
+          reason: '位于已配置通关目录 Backup 下且无本体的目录仍应识别为仅备份');
+      final cover = find
+          .ancestor(of: backupLabel, matching: find.byType(ClipRRect))
+          .first;
+      final clearedLabel =
+          find.descendant(of: cover, matching: find.text('通关'));
+      Rect surfaceOf(Finder child) => tester.getRect(
+          find.ancestor(of: child, matching: find.byType(Container)).first);
+
+      final backup = surfaceOf(backupLabel);
+      final cleared = surfaceOf(clearedLabel);
+      final coverBounds = tester.getRect(cover).inflate(0.01);
+      for (final badge in [backup, cleared]) {
+        expect(coverBounds.contains(badge.topLeft), isTrue);
+        expect(coverBounds.contains(badge.bottomRight), isTrue);
+      }
+      if (poster) {
+        final favorite = surfaceOf(find.descendant(
+            of: cover, matching: find.byIcon(Icons.favorite_border)));
+        expect(backup.bottom, lessThan(cleared.top));
+        expect(backup.right, lessThan(favorite.left));
+        expect(cleared.right, lessThan(favorite.left));
+      } else {
+        expect(backup.right, lessThan(cleared.left));
+      }
+    }
+
     await capture('HGM_CLEARED_BACKUP_AFTER');
-    expect(find.text('仅备份'), findsOneWidget,
-        reason: '位于已配置通关目录 Backup 下且无本体的目录仍应识别为仅备份');
+    await tester.tap(find.byTooltip('海报视图'));
+    await tester.pumpAndSettle();
+    await capture('HGM_CLEARED_BACKUP_POSTER_AFTER');
+    expectBadgeBounds(poster: true);
+    await tester.tap(find.byTooltip('列表视图'));
+    await tester.pumpAndSettle();
+    expectBadgeBounds(poster: false);
+
     const gameTitle = 'Amber Grove Sample';
     final titleFinder = find.text(gameTitle);
     final contextGesture = tester
