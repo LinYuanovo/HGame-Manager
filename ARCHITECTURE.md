@@ -380,7 +380,7 @@ enum NavRoute {
 
 ### FolderRenameService / ClearedMetadataBackupService
 - 前者按可配置规则组合游戏 ID、厂商、系列、标题和版本，过滤非法目录名，并调用共享搬运服务
-- 后者保存通关游戏元数据，支持本体删除后的记录保留；详情页标题变更也会同步调整通关备份目录名
+- 后者保存通关游戏元数据，支持本体删除后的记录保留。详情页保存标题后，`FolderRenameService.syncRelatedBackupName` 单独同步关联备份；`GameMoveService` 在搬运提交阶段一起更新备份记录（如有）、本体的备份引用及元数据，写库失败时回滚该次备份搬运。
 
 ### Fan2dService
 - 2DFan 论坛存档搜索和下载

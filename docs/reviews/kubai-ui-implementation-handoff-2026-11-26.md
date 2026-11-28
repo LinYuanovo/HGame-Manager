@@ -1,6 +1,6 @@
 # HGame-Manager 界面与操作链交接
 
-**接手位置：K06（`77cfb29`）切页继续，完成可返回结果；K07 下载进度常驻，校验后自动进入安装。** [实施状态与交付凭据](#实施状态与交付凭据)记录当前进度；[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留所有批次与依赖，[逐链覆盖报告](kubai-ui-coverage-2026-11-26.md)保留修改前的源码入口与实测样例。
+**接手位置：K01–K15 均有实施记录。** 最近一轮对账见[五入口与备份回滚](#acceptance-1128)，尚需设备的项目见[人工实机清单](../validation/kubai-ui-windows-2026-11-27.md#人工实机抽查清单)。[实施状态与交付凭据](#实施状态与交付凭据)与[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留各批次和依赖。
 
 ## 工作区与最短接手路径
 
@@ -202,8 +202,24 @@
 
 ### 五入口与最小窗口验收（2026-11-27）
 
-- **五入口矩阵。** [五入口原生专项](../../integration_test/five_scrape_entries_windows_test.dart)在 1200×700 最小窗口、浅深色与 1.5 倍文字下实走回环 HTTP 与临时 SQLite：详情快速刮削（确认开保留放弃不覆盖原资料 / 确认关自动保存并保留收藏、评分与游玩时长）、详情重新刮削（确认关自动更新）、刮削中心（扫描并自动保存）、单个添加（DLsite 确认开保存到库）、批量添加（1200×700 Esc 关闭不抛异常）。
+- **当日覆盖。** 1200×700 原生专项实走回环 HTTP 与临时 SQLite：详情快速刮削（确认开点「稍后继续」后原资料不变；确认关自动保存并保留收藏、评分与游玩时长）、详情重新刮削（确认关自动更新）、刮削中心（扫描并自动保存）、单个添加（DLsite 确认开保存到库）、批量添加（按 Esc 未抛异常）。当日未通过批量入口实际导入，也未验证明确放弃。
 - **横排控件与下拉对齐。** `test/ui/widgets/app_dropdown_test.dart` 与 `test/ui/widgets/control_alignment_test.dart` 共 41 项通过；[下拉与控件对齐](../../integration_test/dropdown_control_exe_test.dart)（1 项）及[刮削与存档布局](../../integration_test/control_layout_test.dart)（1 项）Windows 原生验证通过；`test/ui/theme/design_token_usage_test.dart`、`theme_test.dart`、`app_motion_test.dart` 等主题令牌校验通过；`npm run docs:build` 构建通过。
+
+### 五入口与备份回滚补验（2026-11-28） {#acceptance-1128}
+
+| 入口 | 确认开 | 确认关 |
+| --- | --- | --- |
+| 详情快速刮削 | 点「稍后继续」后在刮削中心找回同一候选，明确放弃；保存不可用，原 SQLite 资料与元数据字节不变，没有新增来源文件 | 自动更新标题，原收藏、评分、游玩时长保留 |
+| 详情重新刮削 | [保存新来源后立即重刮专项](../../integration_test/detail_rescrape_after_save_windows_test.dart)：经确认保存一次，保留手动名 | 从刷新按钮实走本机回环，自动更新详情 |
+| 刮削中心 | [后台专项](../../integration_test/scraper_background_windows_test.dart)：切页继续，返回原队列和待确认候选 | 从扫描按钮开始，实际发起请求，SQLite 回读抓取结果 |
+| 单个添加 | Steam、DLsite 分别选择结果；出现确认窗时数据库与元数据尚未发布，点保存后回读 | 两个来源分别走真实导入按钮，自动保存，回读记录和来源 |
+| 批量添加 | Steam、DLsite 混合，同批保留一项、放弃一项、跳过已入库目录；仅保留项写入 | 同批成功项自动入库；重复目录原元数据不变。写入故障验证与命令见下文 |
+
+[五入口 Windows 用例](../../integration_test/five_scrape_entries_windows_test.dart)用临时目录、SQLite 和回环 HTTP 验证；Steam/DLsite 的候选资料来自测试替身，导入、图片下载、确认及本地保存走生产代码。成功导入逐项比对 SQLite、`metadata.json` 的 `scraped_at` 与来源，以及 `source_url.txt`；不代表外站在线验收。
+
+**V02 备份改名：通过。** 在有、无独立备份记录两种情况下，SQLite 触发器拒绝写入本体备份路径，修复前两例均丢失旧目录。修复后旧目录、原始元数据字节、数据库引用保持一致；移除故障重试成功。`flutter test --no-pub --concurrency=1 test/core/services/game_naming_test.dart test/services/game_move_service_test.dart` 共 35 项通过。未模拟断电或卷脱机。
+
+**五入口：通过本轮补验。** `flutter test --no-pub -d windows integration_test/five_scrape_entries_windows_test.dart` 通过 1 个跨入口用例：关闭确认时给混合批次的一项注入 SQLite 写入错误，结果为保存 2、跳过 1、保存失败 1、待确认 0；失败项没有记录、元数据或来源文件，重复项元数据保持原样。另验证从游戏页打开批量添加后按 Esc 确实关窗。`flutter test --no-pub --concurrency=1 test/ui/pages/games/batch_import_duplicate_path_test.dart test/ui/pages/scraper/scrape_review_naming_test.dart` 通过 11 项。上表中详情重刮与刮削中心的确认开路径引用各自既有 Windows 专项，不计入本轮 1 项。
 
 ## 资料索引
 

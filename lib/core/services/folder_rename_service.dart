@@ -11,7 +11,6 @@ import 'game_move_service.dart';
 import 'folder_move_progress.dart';
 import '../utils/game_data_paths.dart';
 import '../utils/game_path_utils.dart';
-import 'game_tag_edit_service.dart';
 
 class FolderRenameService {
   final GameRepository _gameRepository;
@@ -181,37 +180,8 @@ class FolderRenameService {
           jsonDecode(await oldMetadata.readAsString()) as Map<String, dynamic>;
       if (data['title'] != previous.title) return;
     }
-    final backupRecord = await _gameRepository.getStoredGameByPath(oldPath);
-    if (backupRecord != null) {
-      await GameTagEditService(repository: _gameRepository).saveTags(
-          backupRecord.copyWith(
-              title: updated.title,
-              customTitle: updated.customTitle,
-              scrapedTitle: updated.scrapedTitle),
-          backupRecord.tags,
-          destinationPath: newPath);
-    } else {
-      await GameMoveService(gameRepository: _gameRepository)
-          .moveGameFolderCrossDrive(
-              gameId: null, oldPath: oldPath, newPath: newPath);
-    }
-    if (updated.isCleared && updated.clearedBackupPath == oldPath) {
-      await _gameRepository.updateClearedStatus(updated.id!, true,
-          clearedBackupPath: newPath);
-    }
-    final file = await GameDataPaths.existingMetadataFile(newPath);
-    if (backupRecord == null && await file.exists()) {
-      final metadata =
-          jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      metadata.addAll({
-        'title': updated.title,
-        'custom_title': updated.customTitle,
-        'scraped_title': updated.scrapedTitle
-      });
-      final temporary = File('${file.path}.rename.tmp');
-      await temporary.writeAsString(jsonEncode(metadata), flush: true);
-      await temporary.rename(file.path);
-    }
+    await GameMoveService(gameRepository: _gameRepository)
+        .renameRelatedBackup(updated, oldPath, newPath);
   }
 
   /// 重命名单个游戏文件夹

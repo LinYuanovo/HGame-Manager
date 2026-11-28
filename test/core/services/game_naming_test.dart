@@ -251,6 +251,51 @@ void main() {
         '新名称');
   });
 
+  for (final registered in [true, false]) {
+    test('关联备份改名写库失败时回滚目录与资料（独立记录：$registered）', () async {
+      final game = await createGame();
+      final backup = await createGame('backup');
+      if (!registered) {
+        await database.delete('games', where: 'id = ?', whereArgs: [backup.id]);
+      }
+      await repository.updateClearedStatus(game.id!, true,
+          clearedBackupPath: backup.path);
+      final previous = (await repository.getGameById(game.id!))!;
+      final updated = previous.copyWith(title: '改名后', customTitle: '改名后');
+      final target = path.join(temporary.path, updated.title!);
+      final original =
+          await GameDataPaths.metadataFile(backup.path).readAsBytes();
+      await database.execute(
+          'CREATE TRIGGER reject_backup BEFORE UPDATE OF cleared_backup_path ON games '
+          'WHEN OLD.id = ${game.id} BEGIN SELECT RAISE(ABORT, \'模拟备份关联写入失败\'); END');
+      final service = FolderRenameService(gameRepository: repository);
+      await expectLater(
+          service.syncRelatedBackupName(previous, updated),
+          throwsA(
+              predicate((error) => error.toString().contains('模拟备份关联写入失败'))));
+      expect(await Directory(backup.path).exists(), isTrue);
+      expect(await Directory(target).exists(), isFalse);
+      expect(await GameDataPaths.metadataFile(backup.path).readAsBytes(),
+          original);
+      expect((await repository.getGameById(game.id!))!.clearedBackupPath,
+          backup.path);
+      if (registered) {
+        final stored = (await repository.getGameById(backup.id!))!;
+        expect(stored.path, backup.path);
+        expect(stored.images.single.imagePath, backup.images.single.imagePath);
+      }
+      await database.execute('DROP TRIGGER reject_backup');
+      await service.syncRelatedBackupName(previous, updated);
+      expect(await Directory(backup.path).exists(), isFalse);
+      expect(
+          (await repository.getGameById(game.id!))!.clearedBackupPath, target);
+      expect(
+          jsonDecode(await GameDataPaths.metadataFile(target).readAsString())[
+              'custom_title'],
+          updated.title);
+    });
+  }
+
   test('文件夹失效期间修改名称，重新定位后扫描仍保留名称', () async {
     final game = await createGame();
     final destination = path.join(temporary.path, 'external-renamed');

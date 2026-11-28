@@ -14,6 +14,7 @@ import 'package:hgame_manager/core/providers/providers.dart';
 import 'package:hgame_manager/core/repositories/game_repository.dart';
 import 'package:hgame_manager/core/repositories/tag_repository.dart';
 import 'package:hgame_manager/core/services/dlsite_service.dart';
+import 'package:hgame_manager/core/services/steam_service.dart';
 import 'package:hgame_manager/core/utils/app_paths.dart';
 import 'package:hgame_manager/core/utils/app_settings.dart';
 import 'package:hgame_manager/core/utils/game_data_paths.dart';
@@ -86,6 +87,13 @@ class _FakeDlsiteService extends DlsiteService {
         sourceUrl:
             'https://www.dlsite.com/maniax/work/=/product_id/$workId.html',
       );
+}
+
+class _FakeSteamService extends SteamService {
+  @override
+  Future<SteamGameInfo?> fetchById(String id) async => SteamGameInfo(
+      title: 'Steam 抓取作品',
+      sourceUrl: 'https://store.steampowered.com/app/$id/');
 }
 
 Future<List<int>> _pngBytes() async {
@@ -201,8 +209,9 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      // 确认开 + 放弃
       await settings.setBool(AppSettings.scrapeReviewEnabledKey, true);
+      final originalMetadata =
+          await GameDataPaths.metadataFile(quickDir).readAsBytes();
       await pumpDetail(quickId, dark: true, scale: 1.5);
       final quickField = find.byWidgetPredicate(
           (w) => w is TextField && w.decoration?.hintText == '输入链接/id/关键词回车刮削');
@@ -213,7 +222,6 @@ void main() {
       await _waitFor(
           tester, () => find.byType(ScrapeReviewDialog).evaluate().isNotEmpty,
           reason: '快速刮削确认框未弹出');
-      // 窄/大字号下操作按钮应在屏幕内且可用键盘 Esc 关闭或点击稍后继续
       final laterBtn = find.text('稍后继续');
       expect(laterBtn, findsOneWidget);
       expect(tester.getRect(laterBtn).bottom, lessThanOrEqualTo(700));
@@ -221,6 +229,26 @@ void main() {
       await _waitFor(
           tester, () => find.byType(ScrapeReviewDialog).evaluate().isEmpty,
           reason: '快速刮削确认框未关闭');
+      unawaited(tester.state<NavigatorState>(find.byType(Navigator)).push<void>(
+          MaterialPageRoute(
+              builder: (_) => const Scaffold(body: ScraperPage()))));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('scraper-review-entry')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('discard-review-item')));
+      await tester.pumpAndSettle();
+      expect(
+          tester
+              .widget<ElevatedButton>(
+                  find.byKey(const ValueKey('save-reviewed-results')))
+              .onPressed,
+          isNull);
+      expect(find.textContaining('已放弃'), findsWidgets);
+      await tester.tap(find.text('稍后继续'));
+      await tester.pumpAndSettle();
+      expect(await GameDataPaths.metadataFile(quickDir).readAsBytes(),
+          originalMetadata);
+      expect(await GameDataPaths.sourceUrlFile(quickDir).exists(), isFalse);
       var quickSaved = (await repository.getGameById(quickId))!;
       expect(quickSaved.title, '原快速游戏');
       expect(quickSaved.intro, '原快速简介');
@@ -242,7 +270,6 @@ void main() {
       expect(quickSaved.rating, 4.0);
       expect(quickSaved.playDuration, 90);
 
-      // 2. 详情重新刮削（确认关 -> 更新；确认开 -> 取消保留原值）
       final rescrapeDir = path.join(temporary.path, 'lib', 'rescrape-game');
       await GameDataPaths.ensureDataDir(rescrapeDir);
       await GameDataPaths.metadataFile(rescrapeDir).writeAsString(jsonEncode({
@@ -261,13 +288,12 @@ void main() {
           tester, () => find.text('抓取标题-rescrape-1').evaluate().isNotEmpty,
           reason: '详情重刮自动保存未生效');
 
-      // 3. 刮削中心（确认关自动保存 + 确认开待确认）
       final libDir = path.join(temporary.path, 'scrape-center-lib');
       final centerGameDir = path.join(libDir, 'center-1');
       await GameDataPaths.ensureDataDir(centerGameDir);
       await GameDataPaths.sourceUrlFile(centerGameDir)
           .writeAsString('http://127.0.0.1:${server.port}/center-1');
-      await repository.insertGame(Game(
+      final centerId = await repository.insertGame(Game(
         path: centerGameDir,
         title: '原刮削中心游戏',
         sourceUrl: 'http://127.0.0.1:${server.port}/center-1',
@@ -296,82 +322,195 @@ void main() {
       await _waitFor(
           tester,
           () async =>
-              (await repository.getGameById(3))?.intro == '抓取简介-center-1',
+              (await repository.getGameById(centerId))?.intro ==
+              '抓取简介-center-1',
           reason: '刮削中心未完成自动保存');
-      final centerSaved = await repository.getGameById(3);
+      final centerSaved = await repository.getGameById(centerId);
       expect(centerSaved?.intro, '抓取简介-center-1');
       expect(centerSaved?.scrapedTitle ?? centerSaved?.title, isNotNull);
 
-      // 4. 单个添加（DLsite 确认开 + Esc 关闭弹窗键盘可访问性）
-      final singleDir = path.join(temporary.path, 'lib', 'single-add');
-      await GameDataPaths.ensureDataDir(singleDir);
-      FilePickerPlatform.instance = _SingleFolderPicker(singleDir);
-      await settings.setBool(AppSettings.scrapeReviewEnabledKey, true);
-      await tester.pumpWidget(ProviderScope(
-        key: const ValueKey('single-add'),
-        overrides: [
-          sharedPreferencesProvider.overrideWithValue(settings),
-          gameRepositoryProvider.overrideWithValue(repository),
-          tagRepositoryProvider.overrideWithValue(tagRepository),
-          dlsiteServiceProvider.overrideWithValue(
-              _FakeDlsiteService('http://127.0.0.1:${server.port}/cover.png')),
-        ],
-        child: MaterialApp(
-          theme: AppTheme.lightTheme(),
-          home: const Scaffold(body: GamesPage()),
-        ),
-      ));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('添加单个游戏'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('浏览'));
-      await tester.pumpAndSettle();
-      final searchField = find.byWidgetPredicate((w) =>
-          w is TextField && w.decoration?.hintText?.contains('输入') == true);
-      await tester.enterText(searchField.first, 'RJ900001');
-      await tester.tap(find.text('搜索'));
-      await _waitFor(
-          tester, () => find.text('ID: RJ900001').evaluate().isNotEmpty,
-          reason: '单个添加未显示搜索结果');
-      await tester.tap(find.text('ID: RJ900001'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('导入选中'));
-      await _waitFor(
-          tester, () => find.byType(ScrapeReviewDialog).evaluate().isNotEmpty,
-          reason: '单个添加确认框未弹出');
-      await tester.tap(find.byKey(const ValueKey('save-reviewed-results')));
-      await _waitFor(
-          tester, () => find.byType(ScrapeReviewDialog).evaluate().isEmpty,
-          reason: '单个添加确认框未保存关闭');
-      final singleSaved = await repository.getGameByPath(singleDir);
-      expect(singleSaved?.title, 'DLsite 抓取作品');
+      final dlsite =
+          _FakeDlsiteService('http://127.0.0.1:${server.port}/cover.png');
+      final steam = _FakeSteamService();
+      Future<void> verifySaved(String folder, String source, String id) async {
+        final url = source == 'Steam'
+            ? 'https://store.steampowered.com/app/$id/'
+            : 'https://www.dlsite.com/maniax/work/=/product_id/$id.html';
+        final saved = (await repository.getGameByPath(folder))!;
+        expect(saved.title, '$source 抓取作品');
+        expect(saved.sourceUrl, url);
+        final metadata =
+            jsonDecode(await GameDataPaths.metadataFile(folder).readAsString());
+        expect(metadata['scraped_at'], isNotEmpty);
+        expect(metadata['source_url'], url);
+        expect(
+            (await GameDataPaths.sourceUrlFile(folder).readAsString()).trim(),
+            url);
+      }
 
-      // 5. 批量添加（1200x700 窗口 + Esc 关闭确认）
-      final batchDir = path.join(temporary.path, 'lib', 'batch-add');
-      await GameDataPaths.ensureDataDir(batchDir);
-      await tester.pumpWidget(ProviderScope(
-        key: const ValueKey('batch-add'),
-        overrides: [
-          sharedPreferencesProvider.overrideWithValue(settings),
-          gameRepositoryProvider.overrideWithValue(repository),
-          tagRepositoryProvider.overrideWithValue(tagRepository),
-        ],
-        child: MaterialApp(
-          theme: AppTheme.darkTheme(),
-          home: Scaffold(
-            body: BatchImportDialog(
-              onImportComplete: () {},
-              initialFolderPaths: [batchDir],
+      for (final source in ['DLsite', 'Steam']) {
+        for (final review in [true, false]) {
+          final id = source == 'Steam' ? '900001' : 'RJ900001';
+          final singleDir =
+              path.join(temporary.path, 'lib', 'single-$source-$review');
+          await GameDataPaths.ensureDataDir(singleDir);
+          FilePickerPlatform.instance = _SingleFolderPicker(singleDir);
+          await settings.setBool(AppSettings.scrapeReviewEnabledKey, review);
+          await tester.pumpWidget(ProviderScope(
+            key: ValueKey(singleDir),
+            overrides: [
+              sharedPreferencesProvider.overrideWithValue(settings),
+              gameRepositoryProvider.overrideWithValue(repository),
+              tagRepositoryProvider.overrideWithValue(tagRepository),
+              dlsiteServiceProvider.overrideWithValue(dlsite),
+              steamServiceProvider.overrideWithValue(steam),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme(),
+              home: const Scaffold(body: GamesPage()),
+            ),
+          ));
+          await tester.pumpAndSettle();
+          if (source == 'DLsite' && review) {
+            await tester.tap(find.byTooltip('批量添加游戏'));
+            await tester.pumpAndSettle();
+            expect(find.byType(BatchImportDialog), findsOneWidget);
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+            await tester.pumpAndSettle();
+            expect(find.byType(BatchImportDialog), findsNothing);
+          }
+          await tester.tap(find.byTooltip('添加单个游戏'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(source));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('浏览'));
+          await tester.pumpAndSettle();
+          final searchField = find.byWidgetPredicate((w) =>
+              w is TextField && w.decoration?.hintText?.contains('输入') == true);
+          await tester.enterText(searchField.first, id);
+          await tester.tap(find.text('搜索'));
+          await _waitFor(
+              tester, () => find.text('ID: $id').evaluate().isNotEmpty,
+              reason: '单个添加未显示搜索结果');
+          await tester.tap(find.text('ID: $id'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('导入选中'));
+          if (review) {
+            await _waitFor(tester,
+                () => find.byType(ScrapeReviewDialog).evaluate().isNotEmpty,
+                reason: '单个添加确认框未弹出');
+            expect(await repository.getGameByPath(singleDir), isNull);
+            expect(
+                await GameDataPaths.metadataFile(singleDir).exists(), isFalse);
+            await tester
+                .tap(find.byKey(const ValueKey('save-reviewed-results')));
+          }
+          await _waitFor(
+              tester,
+              () =>
+                  find.text('导入选中').evaluate().isEmpty &&
+                  find.byType(ScrapeReviewDialog).evaluate().isEmpty,
+              reason: '$source 单个添加未完成（确认：$review）');
+          await verifySaved(singleDir, source, id);
+        }
+      }
+
+      for (final review in [true, false]) {
+        await settings.setBool(AppSettings.scrapeReviewEnabledKey, review);
+        final steamDir = path.join(temporary.path, 'lib', 'A-steam-$review');
+        final dlsiteDir = path.join(temporary.path, 'lib', 'B-dlsite-$review');
+        final existingDir =
+            path.join(temporary.path, 'lib', 'single-Steam-true');
+        final rejectedDir = path.join(temporary.path, 'lib', 'C-write-failure');
+        if (!review) {
+          await GameDataPaths.ensureDataDir(rejectedDir);
+          await database.execute(
+              "CREATE TRIGGER reject_batch BEFORE INSERT ON games WHEN NEW.source_url = 'https://store.steampowered.com/app/900003/' BEGIN SELECT RAISE(ABORT, '模拟批量保存失败'); END");
+        }
+        final existingData =
+            await GameDataPaths.metadataFile(existingDir).readAsBytes();
+        await GameDataPaths.ensureDataDir(steamDir);
+        await GameDataPaths.ensureDataDir(dlsiteDir);
+        await tester.pumpWidget(ProviderScope(
+          key: ValueKey('batch-$review'),
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(settings),
+            gameRepositoryProvider.overrideWithValue(repository),
+            tagRepositoryProvider.overrideWithValue(tagRepository),
+            steamServiceProvider.overrideWithValue(steam),
+            dlsiteServiceProvider.overrideWithValue(dlsite),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme(),
+            home: Scaffold(
+              body: BatchImportDialog(
+                onImportComplete: () {},
+                initialFolderPaths: [
+                  steamDir,
+                  dlsiteDir,
+                  existingDir,
+                  if (!review) rejectedDir
+                ],
+                presetKeywords: {
+                  steamDir: '900002',
+                  dlsiteDir: 'RJ900002',
+                  existingDir: '900001',
+                  rejectedDir: '900003'
+                },
+              ),
             ),
           ),
-        ),
-      ));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('batch-import-start')), findsOneWidget);
-      // 键盘 Esc 验证不抛出异常
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
+        ));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey('batch-source-$dlsiteDir')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('DLsite').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('batch-import-start')));
+        if (review) {
+          await _waitFor(tester,
+              () => find.byType(ScrapeReviewDialog).evaluate().isNotEmpty);
+          for (final folder in [steamDir, dlsiteDir]) {
+            expect(await repository.getGameByPath(folder), isNull);
+            expect(await GameDataPaths.metadataFile(folder).exists(), isFalse);
+          }
+          await tester.tap(find.byKey(const ValueKey('keep-review-item')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('discard-review-item')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('save-reviewed-results')));
+          await _waitFor(tester,
+              () => find.textContaining('已保存 1 项').evaluate().isNotEmpty);
+          await tester.tap(find.text('稍后继续'));
+        }
+        await _waitFor(
+            tester,
+            () => find
+                .textContaining(
+                    '跳过 1 个，刮削已保存 ${review ? 1 : 2} 个，待确认 0 个，失败 ${review ? 0 : 1} 个${review ? '' : '（其中保存失败 1 个）'}')
+                .evaluate()
+                .isNotEmpty);
+        await tester.pumpAndSettle();
+        await verifySaved(steamDir, 'Steam', '900002');
+        if (review) {
+          expect(await repository.getGameByPath(dlsiteDir), isNull);
+          expect(await GameDataPaths.metadataFile(dlsiteDir).exists(), isFalse);
+          expect(
+              await GameDataPaths.sourceUrlFile(dlsiteDir).exists(), isFalse);
+        } else {
+          await verifySaved(dlsiteDir, 'DLsite', 'RJ900002');
+          expect(await repository.getGameByPath(rejectedDir), isNull);
+          expect(
+              await GameDataPaths.metadataFile(rejectedDir).exists(), isFalse);
+          expect(
+              await GameDataPaths.sourceUrlFile(rejectedDir).exists(), isFalse);
+          expect(find.byKey(const ValueKey('retry-failed-batch-scrapes')),
+              findsNothing);
+        }
+        expect(await GameDataPaths.metadataFile(existingDir).readAsBytes(),
+            existingData);
+        expect(tester.takeException(), isNull);
+      }
     } finally {
       FilePickerPlatform.instance = previousPicker;
       ParserRegistry.unregister('127.0.0.1');

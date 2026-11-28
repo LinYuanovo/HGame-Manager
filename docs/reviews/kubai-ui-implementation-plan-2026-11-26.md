@@ -40,6 +40,8 @@
 
 ## 五入口验收矩阵
 
+2026-11-28 对账：[五入口逐行结果与备份回滚复验](kubai-ui-implementation-handoff-2026-11-26.md#acceptance-1128)。K01–K15 已有实施记录；下表是签收要求，设备和外部环境仍按 V04/V06 单列，不能据任务卡数量判定整套验收完成。
+
 五行都要独立记录「确认开／关」两种结果，不能以“共用服务”代替入口验收。抓取后的候选统一交给 [ScrapeReviewService](../../lib/core/services/scrape_review_service.dart) → [ScrapeApplyService](../../lib/core/services/scrape_apply_service.dart)。开关取**任务开始**时的值；已进入确认的候选不因中途改设置被自动保存。
 
 | 入口 | 确认开 | 确认关 | 独有样例 |
