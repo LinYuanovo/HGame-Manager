@@ -1,8 +1,6 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path/path.dart' as path;
 import '../utils/app_settings.dart';
 import '../repositories/game_repository.dart';
 import '../repositories/tag_repository.dart';
@@ -17,6 +15,7 @@ import '../services/backup_service.dart';
 import '../services/game_move_service.dart';
 import '../services/game_data_migration_service.dart';
 import '../services/cleared_metadata_backup_service.dart';
+import '../services/cleared_game_catalog.dart';
 import '../services/cleared_game_service.dart';
 import '../services/cleared_state_migration_service.dart';
 import '../services/folder_rename_service.dart';
@@ -26,12 +25,8 @@ import '../services/steam_service.dart';
 import '../services/fan2d_service.dart';
 import '../services/pilipili_service.dart';
 import '../models/models.dart';
-import '../../scraper/parse_utils.dart';
 import '../models/context_menu_config.dart';
 import '../services/process_probe.dart';
-import '../utils/backup_image_reference_resolver.dart';
-import '../utils/game_data_paths.dart';
-import '../utils/game_path_utils.dart';
 
 final sharedPreferencesProvider = Provider<AppSettings>((ref) {
   throw UnimplementedError('AppSettings not initialized');
@@ -174,218 +169,20 @@ final clearedGamesProvider = FutureProvider<List<Game>>((ref) async {
   try {
     final repository = ref.watch(gameRepositoryProvider);
     final prefs = ref.read(sharedPreferencesProvider);
-
     final allGames = await repository.getStoredGames();
 
-    // Read all sorted paths
-    final rawSorted = prefs.getString('sorted_paths') ?? '';
-    final sortedPathList = <String>[];
-    if (rawSorted.startsWith('{')) {
-      try {
-        final decoded = jsonDecode(rawSorted) as Map<String, dynamic>;
-        for (final v in decoded.values) {
-          final sp = v?.toString() ?? '';
-          if (sp.isNotEmpty) sortedPathList.add(sp);
-        }
-      } catch (_) {
-        // JSON解析失败时使用空列表
-      }
-    }
-    // Backward compatibility
-    if (sortedPathList.isEmpty) {
-      final oldSorted = prefs.getString('sorted_path') ?? '';
-      if (oldSorted.isNotEmpty) sortedPathList.add(oldSorted);
-    }
-
-    // Read all cleared paths
-    final rawCleared = prefs.getString('cleared_paths') ?? '';
-    final clearedPathList = <String>[];
-    if (rawCleared.startsWith('{')) {
-      try {
-        final decodedCleared = jsonDecode(rawCleared) as Map<String, dynamic>;
-        for (final v in decodedCleared.values) {
-          final cp = v?.toString() ?? '';
-          if (cp.isNotEmpty) clearedPathList.add(cp);
-        }
-      } catch (_) {
-        // JSON解析失败时使用空列表
-      }
-    }
-
-    final clearedRoots = {
-      for (final sortedPath in sortedPathList) path.join(sortedPath, 'Cleared'),
-      ...clearedPathList,
-    };
-    final allClearedGames = allGames.where((g) => g.isCleared).toList();
-    final result = <Object, Game>{};
-    final allGamesByPath = <String, Game>{
-      for (final game in allGames) GamePathUtils.comparisonKey(game.path): game,
-    };
-    final backupOwners = <String, List<Game>>{};
-    for (final game in allGames) {
-      final registered = game.clearedBackupPath;
-      if (registered == null || registered.isEmpty) continue;
-      backupOwners
-          .putIfAbsent(GamePathUtils.comparisonKey(registered), () => [])
-          .add(game);
-    }
-
-    void putResult(Game game) {
-      final title = game.customTitle ??
-          removeVersionFromTitle(game.title ?? path.basename(game.path));
-      final key = game.id ?? GamePathUtils.comparisonKey(game.path);
-      result.putIfAbsent(key, () => game.copyWith(title: title));
-    }
-
-    // 每条记录先选择本体，其次选择有唯一登记归属的备份。
-    for (final game in allClearedGames) {
-      if (await Directory(game.path).exists()) {
-        putResult(await _loadGameFromDirectory(
-                game.path, path.basename(game.path), game) ??
-            game);
-        continue;
-      }
-      final registered = game.clearedBackupPath;
-      if (registered != null &&
-          registered.isNotEmpty &&
-          backupOwners[GamePathUtils.comparisonKey(registered)]?.length == 1) {
-        final backup = await _loadGameFromDirectory(
-            registered, path.basename(registered), game);
-        if (backup != null) {
-          putResult(backup);
-          continue;
-        }
-      }
-      putResult(game.copyWith(pathMissing: true));
-    }
-
-    // 无记录的目录只作为展示候选。相同标题或来源不赋予数据库身份。
-    for (final root in clearedRoots) {
-      for (final (directoryPath, backupOnly) in [
-        (root, false),
-        (path.join(root, 'Backup'), true),
-      ]) {
-        final directory = Directory(directoryPath);
-        if (!await directory.exists()) continue;
-        await for (final entity in directory.list(followLinks: false)) {
-          if (entity is! Directory ||
-              (!backupOnly &&
-                  path.basename(entity.path).toLowerCase() == 'backup')) {
-            continue;
-          }
-          final key = GamePathUtils.comparisonKey(entity.path);
-          if (allGamesByPath.containsKey(key) || backupOwners.containsKey(key))
-            continue;
-          final candidate = await _loadGameFromDirectory(
-              entity.path, path.basename(entity.path), null);
-          if (candidate != null) putResult(candidate);
-        }
-      }
-    }
-
-    return result.values.toList();
+    return await loadClearedGameCatalog(
+      allGames,
+      sortedPathsJson: prefs.getString('sorted_paths'),
+      legacySortedPath: prefs.getString('sorted_path'),
+      clearedPathsJson: prefs.getString('cleared_paths'),
+    );
   } catch (e, stackTrace) {
     AppLogger.instance
         .error('Providers', 'ERROR Loading Cleared Games', e, stackTrace);
     rethrow;
   }
 });
-
-Future<Game?> _loadGameFromDirectory(
-  String gamePath,
-  String fallbackTitle,
-  Game? existingDbGame,
-) async {
-  final gameDir = Directory(gamePath);
-  if (!await gameDir.exists()) return null;
-
-  final metadataFile = await GameDataPaths.existingMetadataFile(gameDir.path);
-  Map<String, dynamic>? metadata;
-  if (await metadataFile.exists()) {
-    try {
-      final content = await metadataFile.readAsString();
-      metadata = jsonDecode(content) as Map<String, dynamic>;
-    } catch (e) {
-      debugPrint('[Cleared] metadata parse error for ${gameDir.path}: $e');
-    }
-  }
-
-  final sourceUrlFile = await GameDataPaths.existingSourceUrlFile(gameDir.path);
-  String? sourceUrl;
-  if (await sourceUrlFile.exists()) {
-    sourceUrl = (await sourceUrlFile.readAsString()).trim();
-  }
-
-  final imageDir = await GameDataPaths.existingImagesDir(gameDir.path);
-  final List<String> imagePaths = [];
-  if (await imageDir.exists()) {
-    await for (final entity in imageDir.list()) {
-      if (entity is File) {
-        final ext = path.extension(entity.path).toLowerCase();
-        if (['.jpg', '.jpeg', '.png', '.gif', '.webp'].contains(ext)) {
-          imagePaths.add(entity.path);
-        }
-      }
-    }
-    imagePaths.sort();
-  }
-
-  final customTitle =
-      existingDbGame?.customTitle ?? metadata?['custom_title'] as String?;
-  final game = Game(
-    id: existingDbGame?.id,
-    path: gameDir.path,
-    title: customTitle ??
-        (metadata?['title'] as String?) ??
-        existingDbGame?.title ??
-        fallbackTitle,
-    customTitle: customTitle,
-    scrapedTitle:
-        existingDbGame?.scrapedTitle ?? metadata?['scraped_title'] as String?,
-    version: (metadata?['version'] as String?) ?? existingDbGame?.version,
-    intro: (metadata?['intro'] as String?) ?? existingDbGame?.intro,
-    features: (metadata?['features'] as String?) ?? existingDbGame?.features,
-    changelog: (metadata?['changelog'] as String?) ?? existingDbGame?.changelog,
-    downloadUrl:
-        (metadata?['download_url'] as String?) ?? existingDbGame?.downloadUrl,
-    sourceUrl: sourceUrl ??
-        (metadata?['source_url'] as String?) ??
-        existingDbGame?.sourceUrl,
-    playCount: existingDbGame?.playCount ?? 0,
-    lastPlayedTime: existingDbGame?.lastPlayedTime,
-    addedTime: existingDbGame?.addedTime,
-    isFavorite: existingDbGame?.isFavorite ?? false,
-    isPlayed: existingDbGame?.isPlayed ?? true,
-    isCleared: true,
-    clearedBackupPath: existingDbGame?.clearedBackupPath,
-    tags: existingDbGame?.tags ?? [],
-    images: existingDbGame?.images.isNotEmpty == true
-        ? existingDbGame!.images
-        : imagePaths
-            .asMap()
-            .entries
-            .map((e) => GameImage(
-                  gameId: existingDbGame?.id ?? 0,
-                  imagePath: e.value,
-                  sortOrder: e.key,
-                ))
-            .toList(),
-    coverIndex: existingDbGame?.coverIndex ?? 0,
-    rating: existingDbGame?.rating ?? 0.0,
-    review: existingDbGame?.review,
-    savePath: existingDbGame?.savePath,
-    playDuration: existingDbGame?.playDuration ?? 0,
-    maker: (metadata?['maker'] as String?) ?? existingDbGame?.maker,
-    makerUrl: (metadata?['maker_url'] as String?) ?? existingDbGame?.makerUrl,
-    gameLauncher: existingDbGame?.gameLauncher,
-    launcherLocked: existingDbGame?.launcherLocked ?? false,
-    useLocaleEmulator: existingDbGame?.useLocaleEmulator ?? false,
-    guide: (metadata?['guide'] as String?) ?? existingDbGame?.guide,
-    introScrollPosition: existingDbGame?.introScrollPosition ?? 0.0,
-    guideScrollPosition: existingDbGame?.guideScrollPosition ?? 0.0,
-  );
-  return BackupImageReferenceResolver.rewriteGameReferences(game);
-}
 
 final playedGamesProvider = FutureProvider<List<Game>>((ref) async {
   try {
