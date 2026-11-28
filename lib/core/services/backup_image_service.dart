@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
@@ -15,6 +16,13 @@ class BackupImageAsset {
     required this.archivePath,
     required this.filePath,
   });
+}
+
+class BackupImageManifest {
+  final Map<String, String> paths;
+  final List<BackupImageAsset> assets;
+
+  const BackupImageManifest({required this.paths, required this.assets});
 }
 
 class BackupImageService {
@@ -51,43 +59,44 @@ class BackupImageService {
     );
   }
 
+  Future<Map<String, String>> fullImageArchivePaths(
+    Iterable<String> imagePaths,
+  ) {
+    final paths = imagePaths.toList();
+    return Isolate.run(() => _fullImageArchivePaths(paths));
+  }
+
   Future<List<BackupImageAsset>> addIncrementalManifestToArchive(
     Archive archive,
     Iterable<String> imagePaths,
   ) async {
-    final manifest = <String, String>{};
+    final manifest = await createIncrementalManifest(imagePaths);
+    _addManifest(archive, manifest.paths);
+    return manifest.assets;
+  }
+
+  Future<BackupImageManifest> createIncrementalManifest(
+    Iterable<String> imagePaths,
+  ) async {
+    final inputPaths = imagePaths.toList();
+    final paths =
+        await Isolate.run(() => _incrementalImageManifestPaths(inputPaths));
     final assets = <String, BackupImageAsset>{};
-    final seen = <String>{};
-
-    for (final imagePath in imagePaths) {
-      final normalized = path.normalize(imagePath).toLowerCase();
-      if (!seen.add(normalized)) continue;
-
-      final file = File(imagePath);
-      if (!await file.exists()) continue;
-
-      final stat = await file.stat();
-      final fingerprint = sha256.convert(
-        utf8.encode(
-          '$normalized|${stat.size}|${stat.modified.millisecondsSinceEpoch}',
-        ),
-      );
-      final extension = path.extension(imagePath).toLowerCase();
-      final archivePath =
-          'images/$fingerprint${extension.isEmpty ? '.img' : extension}';
-      manifest[imagePath] = archivePath;
+    for (final entry in paths.entries) {
+      final archivePath = entry.value;
       assets.putIfAbsent(
         archivePath,
         () => BackupImageAsset(
-          originalPath: imagePath,
+          originalPath: entry.key,
           archivePath: archivePath,
-          filePath: imagePath,
+          filePath: entry.key,
         ),
       );
     }
-
-    _addManifest(archive, manifest);
-    return assets.values.toList();
+    return BackupImageManifest(
+      paths: Map.unmodifiable(paths),
+      assets: List.unmodifiable(assets.values),
+    );
   }
 
   Map<String, String> readManifest(Archive archive) {
@@ -139,4 +148,77 @@ class BackupImageService {
 
     return restoredPaths;
   }
+
+  Future<Map<String, String>> restoreFromDirectory(
+    String extractedDirectory,
+    Map<String, String> manifest,
+    String destinationDir,
+  ) async {
+    final restored = <String, String>{};
+    final restoreId = DateTime.now().microsecondsSinceEpoch;
+    try {
+      for (final entry in manifest.entries) {
+        final source = File(path.join(extractedDirectory, entry.value));
+        if (!await source.exists()) continue;
+        final destination = path.join(
+          destinationDir,
+          'backup_${restoreId}_${restored.length}_${path.basename(entry.value)}',
+        );
+        restored[entry.key] = destination;
+        await source.copy(destination);
+      }
+      return restored;
+    } catch (_) {
+      for (final destination in restored.values) {
+        final file = File(destination);
+        if (await file.exists()) await file.delete();
+      }
+      rethrow;
+    }
+  }
+}
+
+Future<Map<String, String>> _fullImageArchivePaths(
+  List<String> imagePaths,
+) async {
+  final result = <String, String>{};
+  final seen = <String>{};
+  var index = 0;
+  for (final imagePath in imagePaths) {
+    final normalized = path.normalize(imagePath).toLowerCase();
+    if (!seen.add(normalized)) continue;
+    if (await FileSystemEntity.type(imagePath, followLinks: false) !=
+        FileSystemEntityType.file) {
+      throw FileSystemException('备份图片在创建期间丢失或不是普通文件', imagePath);
+    }
+    result[imagePath] =
+        'images/${index.toString().padLeft(4, '0')}_${path.basename(imagePath)}';
+    index++;
+  }
+  return result;
+}
+
+Future<Map<String, String>> _incrementalImageManifestPaths(
+  List<String> imagePaths,
+) async {
+  final paths = <String, String>{};
+  final seen = <String>{};
+  for (final imagePath in imagePaths) {
+    final normalized = path.normalize(imagePath).toLowerCase();
+    if (!seen.add(normalized)) continue;
+    final file = File(imagePath);
+    if (await FileSystemEntity.type(imagePath, followLinks: false) !=
+        FileSystemEntityType.file) {
+      throw FileSystemException('备份图片在创建期间丢失或不是普通文件', imagePath);
+    }
+    final stat = await file.stat();
+    final fingerprint = sha256.convert(utf8.encode(
+      '$normalized|${stat.size}|${stat.modified.millisecondsSinceEpoch}',
+    ));
+    final extension = path.extension(imagePath).toLowerCase();
+    final archivePath =
+        'images/$fingerprint${extension.isEmpty ? '.img' : extension}';
+    paths[imagePath] = archivePath;
+  }
+  return paths;
 }

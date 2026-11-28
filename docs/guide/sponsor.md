@@ -2,4 +2,4 @@
 
 如果你喜欢这个项目，可以赞助支持
 
-![赞助](./images/image53.png)
+![赞助](./images/image53.webp)

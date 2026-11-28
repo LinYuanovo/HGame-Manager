@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:html/parser.dart' as html_parser;
 import 'package:html/dom.dart';
 import '../core/services/app_logger.dart';
@@ -47,6 +46,54 @@ class GameMetadata {
     this.series,
   });
 
+  factory GameMetadata.fromGameInfo(GameInfo? info, {String? sourceUrl}) {
+    if (info == null) return GameMetadata(sourceUrl: sourceUrl);
+    final downloadUrl = info.downloadUrl;
+    return GameMetadata(
+      title: info.title,
+      version: info.version,
+      intro: info.description,
+      features: info.features.isEmpty ? null : info.features.join('\n'),
+      changelog: info.changelog,
+      downloadUrl: downloadUrl.isEmpty ? null : downloadUrl,
+      sourceUrl: sourceUrl ?? info.sourceUrl,
+      imageUrls: List.of(info.screenshots),
+      tags: List.of(info.tags),
+      series: info.category,
+    );
+  }
+
+  GameInfo toGameInfo() {
+    final downloads = extractDownloadLinks(downloadUrl ?? '');
+    final unzipCode = extractUnzipCode(downloadUrl ?? '');
+    if (unzipCode != null) {
+      if (downloads.isEmpty) {
+        downloads.add(DownloadLink(url: '', unzipCode: unzipCode));
+      } else {
+        final last = downloads.last;
+        downloads[downloads.length - 1] = DownloadLink(
+          url: last.url,
+          label: last.label,
+          provider: last.provider,
+          password: last.password,
+          unzipCode: unzipCode,
+        );
+      }
+    }
+    return GameInfo(
+      title: title,
+      version: version,
+      tags: List.of(tags),
+      category: series,
+      description: intro,
+      features: features == null ? [] : [features!],
+      changelog: changelog,
+      screenshots: List.of(imageUrls),
+      downloads: downloads,
+      sourceUrl: sourceUrl ?? '',
+    );
+  }
+
   Map<String, dynamic> toJson() => {
         if (title != null) 'title': title,
         if (version != null) 'version': version,
@@ -64,6 +111,11 @@ class GameMetadata {
 /// Registry of all site parsers
 class ParserRegistry {
   static final List<SiteParser> _parsers = [];
+
+  static void replaceXpathParsers(Iterable<XpathParser> parsers) {
+    _parsers.removeWhere((parser) => parser is XpathParser);
+    _parsers.addAll(parsers);
+  }
 
   static void register(SiteParser parser) {
     _parsers.add(parser);
@@ -98,6 +150,7 @@ class ParserRegistry {
 /// Main scraper that dispatches to site-specific parsers
 class HtmlScraper {
   static bool _xpathLoaded = false;
+  static Future<void> _xpathUpdateQueue = Future<void>.value();
   final _log = AppLogger.instance;
 
   /// Ensure all site parsers are registered (called once).
@@ -113,14 +166,29 @@ class HtmlScraper {
   }
 
   /// Load user-configured XPath parsers from settings.
-  Future<void> _ensureXpathParsersLoaded() async {
-    if (_xpathLoaded) return;
-    _xpathLoaded = true;
+  Future<void> _ensureXpathParsersLoaded() => _enqueueXpathUpdate(() async {
+        if (_xpathLoaded) return;
+        await _loadXpathParsersFromSettings();
+      });
+
+  static Future<void> _enqueueXpathUpdate(Future<void> Function() operation) {
+    final result = _xpathUpdateQueue.then((_) => operation());
+    _xpathUpdateQueue = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    return result;
+  }
+
+  static Future<void> _loadXpathParsersFromSettings() async {
+    final log = AppLogger.instance;
     try {
       final prefs = await AppSettings.load();
       final jsonStr = prefs.getString('xpath_parsers');
-      if (jsonStr == null || jsonStr.isEmpty) return;
-      final List<dynamic> list = jsonDecode(jsonStr);
+      final list = jsonStr == null || jsonStr.isEmpty
+          ? const <dynamic>[]
+          : jsonDecode(jsonStr) as List<dynamic>;
+      final parsers = <XpathParser>[];
       for (final item in list) {
         if (item is! Map<String, dynamic>) continue;
         final domain = item['domain'] as String? ?? '';
@@ -144,35 +212,21 @@ class HtmlScraper {
         }
         if (xpathMap.isNotEmpty) {
           final cookie = item['cookie'] as String?;
-          ParserRegistry.register(
-              XpathParser(domain, xpathMap, cookie: cookie));
-          _log.info('Scraper', 'Loaded XPath parser for domain: $domain');
+          parsers.add(XpathParser(domain, xpathMap, cookie: cookie));
+          log.info('Scraper', 'Loaded XPath parser for domain: $domain');
         }
       }
+      ParserRegistry.replaceXpathParsers(parsers);
+      _xpathLoaded = true;
     } catch (e) {
-      _log.error('Scraper', 'Failed to load XPath parsers', e);
+      log.error('Scraper', 'Failed to load XPath parsers', e);
+      rethrow;
     }
   }
 
   /// Reload XPath parsers from settings (called after user updates config).
-  static Future<void> reloadXpathParsers() async {
-    _xpathLoaded = false;
-    try {
-      final prefs = await AppSettings.load();
-      final jsonStr = prefs.getString('xpath_parsers');
-      if (jsonStr == null || jsonStr.isEmpty) return;
-      final List<dynamic> list = jsonDecode(jsonStr);
-      for (final item in list) {
-        if (item is! Map<String, dynamic>) continue;
-        final domain = item['domain'] as String? ?? '';
-        if (domain.isEmpty) continue;
-        ParserRegistry.unregister(domain);
-      }
-    } catch (e) {
-      debugPrint('[Scraper] 重新加载XPath解析器失败: $e');
-    }
-    _xpathLoaded = false;
-  }
+  static Future<void> reloadXpathParsers() =>
+      _enqueueXpathUpdate(_loadXpathParsersFromSettings);
 
   static Future<void> reloadCustomDomains() async {
     final prefs = await AppSettings.load();
@@ -239,7 +293,7 @@ class HtmlScraper {
 
       final metadata = parser.parse(document, url);
       metadata.sourceUrl = url;
-      return _metadataToGameInfo(metadata);
+      return metadata.toGameInfo();
     } catch (e, stackTrace) {
       _log.error('Scraper', 'Parse error for $url', e, stackTrace);
       return null;
@@ -249,21 +303,6 @@ class HtmlScraper {
   Future<void> ensureLoaded() async {
     _ensureRegistered();
     await _ensureXpathParsersLoaded();
-  }
-
-  GameInfo _metadataToGameInfo(GameMetadata metadata) {
-    return GameInfo(
-      title: metadata.title,
-      version: metadata.version,
-      tags: metadata.tags,
-      category: metadata.series,
-      description: metadata.intro,
-      features: metadata.features != null ? [metadata.features!] : [],
-      changelog: metadata.changelog,
-      screenshots: metadata.imageUrls,
-      downloads: extractDownloadLinks(metadata.downloadUrl ?? ''),
-      sourceUrl: metadata.sourceUrl ?? '',
-    );
   }
 
   GameMetadata? scrape(String htmlContent, String url) {
@@ -583,20 +622,9 @@ class XpathParser extends SiteParser {
 
   @override
   GameMetadata parse(Document document, String url) {
-    final gameInfo = parseGameInfo(document, url);
-    if (gameInfo == null) return GameMetadata();
-    return GameMetadata(
-      title: gameInfo.title,
-      version: gameInfo.version,
-      intro: gameInfo.description,
-      features:
-          gameInfo.features.isNotEmpty ? gameInfo.features.join('\n') : null,
-      changelog: gameInfo.changelog,
-      downloadUrl: gameInfo.downloadUrl,
+    return GameMetadata.fromGameInfo(
+      parseGameInfo(document, url),
       sourceUrl: url,
-      imageUrls: gameInfo.screenshots,
-      tags: gameInfo.tags,
-      series: gameInfo.category,
     );
   }
 
@@ -673,28 +701,34 @@ class GenericParser extends SiteParser {
   String get domain => '';
 
   @override
-  GameMetadata parse(Document document, String url) {
-    final metadata = GameMetadata();
-
+  GameInfo? parseGameInfo(Document document, String url) {
     // Try to get title from <title> or <h1>
     final titleEl =
         document.querySelector('h1') ?? document.querySelector('title');
-    metadata.title = titleEl?.text.trim();
+    final title = titleEl?.text.trim();
 
     // Try to get description from meta tag
     final descMeta = document.querySelector('meta[name="description"]');
-    if (descMeta != null) {
-      metadata.intro = descMeta.attributes['content']?.trim();
-    }
+    final description = descMeta?.attributes['content']?.trim();
 
     // Try to get images
     final images = document.querySelectorAll('img');
-    metadata.imageUrls = images
+    final imageUrls = images
         .map((img) => img.attributes['src'] ?? '')
         .where((src) =>
             src.isNotEmpty && !src.endsWith('.svg') && !src.endsWith('.ico'))
         .toList();
 
-    return metadata;
+    return GameInfo(
+      title: title == null || title.isEmpty ? null : title,
+      description:
+          description == null || description.isEmpty ? null : description,
+      screenshots: imageUrls,
+      sourceUrl: url,
+    );
   }
+
+  @override
+  GameMetadata parse(Document document, String url) =>
+      GameMetadata.fromGameInfo(parseGameInfo(document, url), sourceUrl: url);
 }

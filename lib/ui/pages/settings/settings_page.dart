@@ -6,8 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:archive/archive.dart';
-import 'package:html/parser.dart' as html_parser;
 import 'package:url_launcher/url_launcher.dart';
 import '../../../core/database/database_helper.dart';
 import '../../../core/services/app_update_service.dart';
@@ -16,18 +14,15 @@ import '../../../core/utils/changelog_parser.dart';
 import '../../../core/utils/app_version.dart';
 import '../../../core/providers/providers.dart';
 import '../../../core/utils/app_paths.dart';
-import '../../../core/utils/cloudflare_challenge.dart';
-import '../../../core/utils/dynamic_page_detector.dart';
 import '../../../core/utils/proxy_client.dart';
 import '../../../core/services/webdav_service.dart';
 import '../../../core/services/backup_image_service.dart';
-import '../../../core/services/backup_image_record_service.dart';
-import '../../../core/services/database_backup_service.dart';
+import '../../../core/services/database_backup_workflow_service.dart';
+import '../../../core/services/scan_metadata_cache.dart';
 import '../../../core/services/image_service.dart';
 import '../../../core/services/guide_window_service.dart';
 import '../../controllers/window_controller.dart';
 import '../../../scraper/html_parser.dart';
-import '../../../scraper/parse_utils.dart';
 import '../../theme/app_theme.dart';
 import '../../../core/utils/app_settings.dart';
 import '../../../core/models/models.dart';
@@ -39,13 +34,13 @@ import 'rename_manager_dialog.dart';
 import 'guide_hotkey_dialog.dart';
 import '../../../core/providers/theme_provider.dart';
 import '../../../core/models/theme_mode.dart';
-import '../../widgets/cloudflare_browser_dialog.dart';
 import '../../widgets/app_update_dialog.dart';
 import '../../widgets/app_dropdown.dart';
 import '../../widgets/app_control_row.dart';
 import '../../widgets/draft_exit_guard.dart';
 import '../../widgets/app_form_checkbox.dart';
 import 'metadata_translation_settings.dart';
+import 'xpath_config_dialog.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/selection_surface.dart';
 import '../../../core/providers/scrape_review_provider.dart';
@@ -2204,7 +2199,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   void _addXpathConfig() {
     showGlassDialog(
       context: context,
-      child: _XpathConfigDialog(
+      child: XpathConfigDialog(
         onSave: (config) {
           setState(() {
             _xpathConfigs.add(config);
@@ -2218,7 +2213,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   void _editXpathConfig(int index) {
     showGlassDialog(
       context: context,
-      child: _XpathConfigDialog(
+      child: XpathConfigDialog(
         initialConfig: _xpathConfigs[index],
         onSave: (config) {
           setState(() {
@@ -3587,6 +3582,19 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       await prefs.commitValues(changes);
       if (!mounted) return true;
       _savedDraft.addAll(changes);
+      var clearedMigrationFailed = false;
+      if (changes.containsKey('cleared_paths')) {
+        try {
+          await ref
+              .read(clearedStateMigrationServiceProvider)
+              .migrateIfNeeded();
+        } catch (error, stackTrace) {
+          clearedMigrationFailed = true;
+          AppLogger.instance
+              .error('SettingsUI', '通关目录已保存，但旧状态迁移失败', error, stackTrace);
+        }
+        ref.invalidate(clearedGamesProvider);
+      }
       ref.invalidate(scrapeReviewEnabledProvider);
       ref.invalidate(fontSizeProvider);
       ref.invalidate(detailFontSizeProvider);
@@ -3600,13 +3608,22 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
             .error('SettingsUI', '设置已保存，刷新域名配置失败', error, stackTrace);
         if (mounted) {
           AppTheme.showGlassToast(context,
-              message: '设置已保存；域名配置刷新失败，请重试。',
+              message: clearedMigrationFailed
+                  ? '设置已保存；通关状态迁移失败，下次启动或保存通关目录时会重试。域名配置刷新失败，请重试。'
+                  : '设置已保存；域名配置刷新失败，请重试。',
               icon: Icons.warning_amber,
               iconColor: AppTheme.warningColor);
           return true;
         }
       }
-      if (mounted) AppTheme.showGlassToast(context, message: '设置已保存');
+      if (mounted) {
+        AppTheme.showGlassToast(
+          context,
+          message: clearedMigrationFailed
+              ? '设置已保存，但通关状态迁移失败；下次启动或保存通关目录时会重试。'
+              : '设置已保存',
+        );
+      }
       return true;
     } catch (error, stackTrace) {
       AppLogger.instance.error('SettingsUI', '保存设置失败', error, stackTrace);
@@ -3989,25 +4006,44 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     if (result == null) return;
 
     try {
-      final settingsPath = await AppPaths.settingsFile;
-      final settingsFile = File(settingsPath);
-
-      final archive = Archive();
-      await ref.read(sharedPreferencesProvider).flush();
-      final dbBytes =
-          await DatabaseBackupService.snapshot(await DatabaseHelper.database);
-      archive.addFile(ArchiveFile('database.db', dbBytes.length, dbBytes));
-      if (await settingsFile.exists()) {
-        final settingsBytes = await settingsFile.readAsBytes();
-        archive.addFile(
-            ArchiveFile('settings.json', settingsBytes.length, settingsBytes));
+      final target = File(result);
+      final staging = await target.parent.createTemp('.hgm-export-');
+      var keepStaging = false;
+      try {
+        final pending =
+            File('${staging.path}${Platform.pathSeparator}backup.zip');
+        await DatabaseBackupWorkflowService().createArchiveFile(
+          database: await DatabaseHelper.database,
+          settingsPath: await AppPaths.settingsFile,
+          outputPath: pending.path,
+          imageMode:
+              _backupImages ? BackupImageMode.full : BackupImageMode.none,
+          flushSettings: ref.read(sharedPreferencesProvider).flush,
+        );
+        final previous =
+            File('${staging.path}${Platform.pathSeparator}previous.zip');
+        final hadPrevious = await target.exists();
+        if (hadPrevious) await target.rename(previous.path);
+        try {
+          await pending.rename(target.path);
+        } catch (_) {
+          if (hadPrevious && await previous.exists()) {
+            try {
+              await previous.rename(target.path);
+            } catch (error) {
+              keepStaging = true;
+              throw FileSystemException(
+                '导出发布失败，旧备份保留在 ${previous.path}：$error',
+              );
+            }
+          }
+          rethrow;
+        }
+      } finally {
+        if (!keepStaging && await staging.exists()) {
+          await staging.delete(recursive: true);
+        }
       }
-      if (_backupImages) {
-        await _addReferencedImagesToArchive(archive);
-      }
-
-      final zipBytes = ZipEncoder().encode(archive);
-      await File(result).writeAsBytes(zipBytes);
 
       if (mounted) {
         AppTheme.showGlassToast(context, message: '导出成功: $result');
@@ -4084,17 +4120,10 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     if (sourcePath == null) return;
 
     _beginBackupImport();
-    var preservedImages = <PreservedGameImages>[];
     try {
-      final recordService = BackupImageRecordService();
-      preservedImages = await recordService.capture(
-        await DatabaseHelper.database,
-      );
-
       await _restoreDatabaseBackup(
-        await File(sourcePath).readAsBytes(),
+        sourcePath,
         isZip: sourcePath.toLowerCase().endsWith('.zip'),
-        preservedImages: preservedImages,
       );
 
       if (mounted) {
@@ -4349,12 +4378,13 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
 
     setState(() => _isBackingUp = true);
 
+    Directory? tempDir;
     try {
+      tempDir = await Directory.systemTemp.createTemp('hgame_manager_backup_');
       final dbPath = await DatabaseHelper.getDatabasePath();
       final dbFile = File(dbPath);
       if (!await dbFile.exists()) {
         if (mounted) {
-          setState(() => _isBackingUp = false);
           AppTheme.showGlassToast(context,
               message: '数据库文件不存在',
               icon: Icons.error_outline,
@@ -4363,39 +4393,26 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         return;
       }
 
-      final settingsPath = await AppPaths.settingsFile;
-      final settingsFile = File(settingsPath);
-
-      final archive = Archive();
-      await ref.read(sharedPreferencesProvider).flush();
-      final dbBytes =
-          await DatabaseBackupService.snapshot(await DatabaseHelper.database);
-      archive.addFile(ArchiveFile('database.db', dbBytes.length, dbBytes));
-      if (await settingsFile.exists()) {
-        final settingsBytes = await settingsFile.readAsBytes();
-        archive.addFile(
-            ArchiveFile('settings.json', settingsBytes.length, settingsBytes));
-      }
-      List<BackupImageAsset> imageAssets = [];
-      if (_backupImages) {
-        imageAssets = await _addIncrementalImageManifestToArchive(archive);
-      }
-      final zipBytes = ZipEncoder().encode(archive);
-
-      final tempDir = Directory.systemTemp;
       final now = DateTime.now();
       final timestamp =
           '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
       final tempZipPath =
           '${tempDir.path}${Platform.pathSeparator}hgame_manager_$timestamp.zip';
-      await File(tempZipPath).writeAsBytes(zipBytes);
+      final assets = await DatabaseBackupWorkflowService().createArchiveFile(
+        database: await DatabaseHelper.database,
+        settingsPath: await AppPaths.settingsFile,
+        outputPath: tempZipPath,
+        imageMode:
+            _backupImages ? BackupImageMode.incremental : BackupImageMode.none,
+        flushSettings: ref.read(sharedPreferencesProvider).flush,
+      );
 
       final service = ref.read(webdavServiceProvider);
       final imagesOk = await service.uploadMissingBackupImages(
         serverUrl: url,
         username: username,
         password: password,
-        assets: imageAssets,
+        assets: assets,
       );
       final ok = imagesOk &&
           await service.uploadBackup(
@@ -4405,11 +4422,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
             localFilePath: tempZipPath,
           );
 
-      final tempFile = File(tempZipPath);
-      if (await tempFile.exists()) await tempFile.delete();
-
       if (mounted) {
-        setState(() => _isBackingUp = false);
         if (ok) {
           AppTheme.showGlassToast(context, message: '备份成功');
         } else {
@@ -4422,12 +4435,20 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     } catch (e) {
       debugPrint('WebDAV backup error: $e');
       if (mounted) {
-        setState(() => _isBackingUp = false);
         AppTheme.showGlassToast(context,
             message: '备份失败: $e',
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
       }
+    } finally {
+      if (tempDir != null && await tempDir.exists()) {
+        try {
+          await tempDir.delete(recursive: true);
+        } catch (error) {
+          debugPrint('WebDAV backup temporary cleanup failed: $error');
+        }
+      }
+      if (mounted) setState(() => _isBackingUp = false);
     }
   }
 
@@ -4511,17 +4532,12 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     if (confirmed != true) return;
 
     _beginBackupImport();
-    var preservedImages = <PreservedGameImages>[];
     try {
       final url = _webdavUrlController.text.trim();
       final username = _webdavUsernameController.text.trim();
       final password = _webdavPasswordController.text;
       final dbPath = await DatabaseHelper.getDatabasePath();
       final service = ref.read(webdavServiceProvider);
-      final recordService = BackupImageRecordService();
-      preservedImages = await recordService.capture(
-        await DatabaseHelper.database,
-      );
       final tempPath = await service.importBackup(
         serverUrl: url,
         username: username,
@@ -4533,26 +4549,27 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       var ok = false;
       if (tempPath != null) {
         final tempFile = File(tempPath);
-        if (!await tempFile.exists()) {
-          if (mounted) {
-            AppTheme.showGlassToast(context,
-                message: '导入失败：临时文件不存在',
-                icon: Icons.error_outline,
-                iconColor: AppTheme.errorColor);
+        try {
+          if (!await tempFile.exists()) {
+            if (mounted) {
+              AppTheme.showGlassToast(context,
+                  message: '导入失败：临时文件不存在',
+                  icon: Icons.error_outline,
+                  iconColor: AppTheme.errorColor);
+            }
+          } else {
+            await _restoreDatabaseBackup(
+              tempPath,
+              isZip: fileName.toLowerCase().endsWith('.zip'),
+              service: service,
+              serverUrl: url,
+              username: username,
+              password: password,
+            );
+            ok = true;
           }
-        } else {
-          await _restoreDatabaseBackup(
-            await tempFile.readAsBytes(),
-            isZip: fileName.toLowerCase().endsWith('.zip'),
-            preservedImages: preservedImages,
-            service: service,
-            serverUrl: url,
-            username: username,
-            password: password,
-          );
-
+        } finally {
           if (await tempFile.exists()) await tempFile.delete();
-          ok = true;
         }
       }
 
@@ -4579,129 +4596,85 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     }
   }
 
-  Future<void> _addReferencedImagesToArchive(Archive archive) async {
-    final imagePaths = await _getReferencedImagePaths();
-    await BackupImageService().addToArchive(archive, imagePaths);
-  }
-
   Future<void> _restoreDatabaseBackup(
-    List<int> bytes, {
+    String sourcePath, {
     required bool isZip,
-    required List<PreservedGameImages> preservedImages,
     WebdavService? service,
     String serverUrl = '',
     String username = '',
     String password = '',
   }) async {
     final prefs = ref.read(sharedPreferencesProvider);
-    final archive = isZip ? ZipDecoder().decodeBytes(bytes) : null;
-    final databases =
-        archive?.files.where((file) => file.name == 'database.db').toList();
-    final settings =
-        archive?.files.where((file) => file.name == 'settings.json').toList();
-    if (archive != null && (databases!.length != 1 || settings!.length > 1)) {
-      throw const FormatException('备份必须包含且仅包含一份 database.db');
-    }
-    await prefs.flush();
-    try {
-      await DatabaseHelper.runMaintenance(() async =>
-          DatabaseBackupService.restore(
-            databasePath: await DatabaseHelper.getDatabasePath(),
-            databaseBytes: archive == null ? bytes : databases!.single.content,
-            settingsPath: await AppPaths.settingsFile,
-            settingsBytes: settings != null && settings.isNotEmpty
-                ? settings.single.content
-                : null,
-            closeDatabase: DatabaseHelper.close,
-            afterRestore: () async {
-              await prefs.reload();
-              final importedDatabase = await DatabaseHelper.database;
-              await importedDatabase.query('games',
-                  columns: [
-                    ...Game(path: '').toMap().keys,
-                    'id',
-                    'guide',
-                    'save_path',
-                    'review',
-                    'maker',
-                    'maker_url',
-                    'cleared_backup_path'
-                  ],
-                  limit: 1);
-              if (archive != null &&
-                  BackupImageService().readManifest(archive).isNotEmpty) {
-                if (service == null) {
-                  await _restoreLocalImagesFromArchive(archive);
-                } else {
-                  await _restoreWebdavImagesFromArchive(archive,
-                      service: service,
-                      serverUrl: serverUrl,
-                      username: username,
-                      password: password);
-                }
-              } else {
-                await _mergePreservedImages(preservedImages);
-              }
-            },
-          ));
-    } finally {
-      await prefs.reload();
-    }
-  }
-
-  Future<List<BackupImageAsset>> _addIncrementalImageManifestToArchive(
-    Archive archive,
-  ) async {
-    final imagePaths = await _getReferencedImagePaths();
-    return BackupImageService().addIncrementalManifestToArchive(
-      archive,
-      imagePaths,
+    await DatabaseBackupWorkflowService().restoreFile(
+      sourcePath: sourcePath,
+      isZip: isZip,
+      databasePath: await DatabaseHelper.getDatabasePath(),
+      settingsPath: await AppPaths.settingsFile,
+      flushSettings: prefs.flush,
+      reloadSettings: prefs.reload,
+      closeDatabase: DatabaseHelper.close,
+      openDatabase: () => DatabaseHelper.database,
+      runMaintenance: (operation) => DatabaseHelper.runMaintenance(operation),
+      restoreImages: (extractedDirectory, manifest) => service == null
+          ? _restoreLocalImagesFromDirectory(extractedDirectory, manifest)
+          : _restoreWebdavImagesFromDirectory(
+              extractedDirectory,
+              manifest: manifest,
+              service: service,
+              serverUrl: serverUrl,
+              username: username,
+              password: password,
+            ),
     );
+    await ScanMetadataCache(File(await AppPaths.settingsFile).parent.path)
+        .clear();
   }
 
-  Future<List<String>> _getReferencedImagePaths() async {
-    final db = await DatabaseHelper.database;
-    final rows = await db.query('game_images', columns: ['image_path']);
-    return rows
-        .map((row) => row['image_path'] as String?)
-        .whereType<String>()
-        .where((imagePath) => imagePath.isNotEmpty)
-        .toList();
-  }
-
-  Future<void> _restoreLocalImagesFromArchive(Archive archive) async {
+  Future<Map<String, String>> _restoreLocalImagesFromDirectory(
+    String extractedDirectory,
+    Map<String, String> manifest,
+  ) async {
     final imageService = BackupImageService();
-    final manifest = imageService.readManifest(archive);
-    if (manifest.isEmpty) return;
-
     final storageDir = await ImageService().getImageStorageDir();
-    final restoredPaths = await imageService.restoreFromArchive(
-      archive,
+    final restoredPaths = await imageService.restoreFromDirectory(
+      extractedDirectory,
+      manifest,
       storageDir,
     );
     if (restoredPaths.length != manifest.length) {
+      await _deleteExtractedBackupImages(restoredPaths.values);
       throw const FormatException('该备份依赖 WebDAV 增量图片，请从 WebDAV 备份列表导入');
     }
-    await _applyRestoredImagePaths(restoredPaths);
+    return restoredPaths;
   }
 
-  Future<void> _restoreWebdavImagesFromArchive(
-    Archive archive, {
+  Future<Map<String, String>> _restoreWebdavImagesFromDirectory(
+    String extractedDirectory, {
+    required Map<String, String> manifest,
     required WebdavService service,
     required String serverUrl,
     required String username,
     required String password,
   }) async {
     final imageService = BackupImageService();
-    final manifest = imageService.readManifest(archive);
-    if (manifest.isEmpty) return;
-
     final storageDir = await ImageService().getImageStorageDir();
-    var restoredPaths = await imageService.restoreFromArchive(
-      archive,
+    var restoredPaths = await imageService.restoreFromDirectory(
+      extractedDirectory,
+      manifest,
       storageDir,
     );
     if (restoredPaths.length != manifest.length) {
+      await _deleteExtractedBackupImages(restoredPaths.values);
+      final remoteImagePaths = manifest.values
+          .map((remotePath) =>
+              '${storageDir}${Platform.pathSeparator}${remotePath.split('/').last}')
+          .toSet();
+      final existingPaths = <String>{};
+      for (final remoteImagePath in remoteImagePaths) {
+        if (await File(remoteImagePath).exists()) {
+          existingPaths.add(remoteImagePath);
+        }
+      }
       final downloadedPaths = await service.downloadBackupImages(
         serverUrl: serverUrl,
         username: username,
@@ -4711,46 +4684,26 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       );
       if (downloadedPaths == null ||
           downloadedPaths.length != manifest.length) {
+        for (final remoteImagePath in remoteImagePaths) {
+          if (existingPaths.contains(remoteImagePath)) continue;
+          final file = File(remoteImagePath);
+          if (await file.exists()) await file.delete();
+        }
         throw const FileSystemException('增量图片下载失败');
       }
       restoredPaths = downloadedPaths;
     }
-    await _applyRestoredImagePaths(restoredPaths);
+    return restoredPaths;
   }
 
-  Future<void> _applyRestoredImagePaths(
-    Map<String, String> restoredPaths,
-  ) async {
-    if (restoredPaths.isEmpty) return;
-
-    final db = await DatabaseHelper.database;
-    await db.transaction((txn) async {
-      for (final entry in restoredPaths.entries) {
-        await txn.update(
-          'game_images',
-          {'image_path': entry.value},
-          where: 'image_path = ?',
-          whereArgs: [entry.key],
-        );
-        for (final column in ['intro', 'features', 'changelog', 'guide']) {
-          await txn.rawUpdate(
-            'UPDATE games SET $column = REPLACE($column, ?, ?) '
-            'WHERE instr($column, ?) > 0',
-            [entry.key, entry.value, entry.key],
-          );
-        }
+  Future<void> _deleteExtractedBackupImages(Iterable<String> imagePaths) async {
+    for (final imagePath in imagePaths) {
+      final file = File(imagePath);
+      if (file.uri.pathSegments.last.startsWith('backup_') &&
+          await file.exists()) {
+        await file.delete();
       }
-    });
-    await DatabaseHelper.close();
-  }
-
-  Future<void> _mergePreservedImages(
-    List<PreservedGameImages> preservedImages,
-  ) async {
-    if (preservedImages.isEmpty) return;
-    final db = await DatabaseHelper.database;
-    await BackupImageRecordService().merge(db, preservedImages);
-    await DatabaseHelper.close();
+    }
   }
 
   void _beginBackupImport() {
@@ -4983,673 +4936,4 @@ class _BlacklistDialogState extends ConsumerState<_BlacklistDialog> {
       ),
     );
   }
-}
-
-class _XpathConfigDialog extends StatefulWidget {
-  final Map<String, String>? initialConfig;
-  final void Function(Map<String, String>) onSave;
-
-  const _XpathConfigDialog({this.initialConfig, required this.onSave});
-
-  @override
-  State<_XpathConfigDialog> createState() => _XpathConfigDialogState();
-}
-
-class _XpathConfigDialogState extends State<_XpathConfigDialog> {
-  late final TextEditingController _domainController;
-  late final TextEditingController _nameController;
-  late final TextEditingController _cookieController;
-  late final TextEditingController _userAgentController;
-  late final TextEditingController _previewUrlController;
-  late final Map<String, TextEditingController> _fieldControllers;
-  bool _isTestingParser = false;
-  _XpathPreviewResult? _previewResult;
-
-  static const _fieldDefs = [
-    MapEntry('title', '标题 XPath *'),
-    MapEntry('description', '内容/介绍 XPath'),
-    MapEntry('images', '图片 XPath (/@src)'),
-    MapEntry('downloadLinks', '下载链接区域 XPath'),
-    MapEntry('tags', '标签 XPath'),
-    MapEntry('signUnzipCode', '签名/解压码区域 XPath'),
-    MapEntry('version', '版本 XPath'),
-    MapEntry('changelog', '更新日志 XPath'),
-    MapEntry('features', '游戏特点 XPath'),
-  ];
-
-  @override
-  void initState() {
-    super.initState();
-    final cfg = widget.initialConfig ?? {};
-    _domainController = TextEditingController(text: cfg['domain'] ?? '');
-    _nameController = TextEditingController(text: cfg['name'] ?? '');
-    _cookieController = TextEditingController(text: cfg['cookie'] ?? '');
-    _userAgentController = TextEditingController(text: cfg['userAgent'] ?? '');
-    _previewUrlController = TextEditingController();
-    _fieldControllers = {
-      for (final def in _fieldDefs)
-        def.key: TextEditingController(text: cfg[def.key] ?? ''),
-    };
-  }
-
-  @override
-  void dispose() {
-    _domainController.dispose();
-    _nameController.dispose();
-    _cookieController.dispose();
-    _userAgentController.dispose();
-    _previewUrlController.dispose();
-    for (final c in _fieldControllers.values) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  void _save() {
-    final domain = _domainController.text.trim();
-    if (domain.isEmpty) {
-      AppTheme.showGlassToast(context,
-          message: '请填写域名',
-          icon: Icons.error_outline,
-          iconColor: AppTheme.errorColor);
-      return;
-    }
-    final titleXpath = _fieldControllers['title']!.text.trim();
-    if (titleXpath.isEmpty) {
-      AppTheme.showGlassToast(context,
-          message: '请填写标题 XPath',
-          icon: Icons.error_outline,
-          iconColor: AppTheme.errorColor);
-      return;
-    }
-
-    final config = _buildCurrentConfig(domain);
-    if (config == null) return;
-
-    widget.onSave(config);
-    Navigator.of(context).pop();
-  }
-
-  Map<String, String>? _buildCurrentConfig([String? domainOverride]) {
-    final domain = domainOverride ?? _domainController.text.trim();
-    if (domain.isEmpty) return null;
-    final config = <String, String>{
-      'domain': domain,
-      'name': _nameController.text.trim(),
-    };
-    for (final def in _fieldDefs) {
-      final val = _fieldControllers[def.key]!.text.trim();
-      if (val.isNotEmpty) {
-        config[def.key] = val;
-      }
-    }
-
-    final cookieVal = _cookieController.text.trim();
-    if (cookieVal.isNotEmpty) {
-      config['cookie'] = cookieVal;
-    }
-
-    final userAgentVal = _userAgentController.text.trim();
-    if (userAgentVal.isNotEmpty) {
-      config['userAgent'] = userAgentVal;
-    }
-    return config;
-  }
-
-  Future<void> _testParser() async {
-    var testUrl = _previewUrlController.text.trim();
-    if (testUrl.isEmpty) {
-      AppTheme.showGlassToast(context,
-          message: '请填写测试 URL',
-          icon: Icons.error_outline,
-          iconColor: AppTheme.errorColor);
-      return;
-    }
-    if (!testUrl.startsWith('http://') && !testUrl.startsWith('https://')) {
-      testUrl = 'https://$testUrl';
-    }
-    final uri = Uri.tryParse(testUrl);
-    if (uri == null || uri.host.isEmpty) {
-      AppTheme.showGlassToast(context,
-          message: '测试 URL 格式不正确',
-          icon: Icons.error_outline,
-          iconColor: AppTheme.errorColor);
-      return;
-    }
-    if (_fieldControllers['title']!.text.trim().isEmpty) {
-      AppTheme.showGlassToast(context,
-          message: '请填写标题 XPath',
-          icon: Icons.error_outline,
-          iconColor: AppTheme.errorColor);
-      return;
-    }
-
-    setState(() {
-      _isTestingParser = true;
-      _previewResult = null;
-    });
-
-    final stopwatch = Stopwatch()..start();
-    final client = await createProxyClientFromPrefs(domain: uri.host);
-    try {
-      final headers = await buildScrapeHeaders(
-        testUrl,
-        userAgentOverride: _userAgentController.text.trim(),
-        cookieOverride: _cookieController.text.trim(),
-      );
-      final response = await httpGetWithRetry(
-        uri,
-        headers: headers,
-        maxRetries: 0,
-        client: client,
-      );
-
-      if (response.statusCode != 200) {
-        if (isCloudflareChallengeResponse(response.statusCode, response.body)) {
-          if (!mounted) return;
-          final browserResult = await resolveCloudflareBrowserPage(
-            context: context,
-            url: testUrl,
-            headers: headers,
-            isHtmlReady: (html) =>
-                _parsePreviewInfo(testUrl: testUrl, html: html)
-                    ?.title
-                    ?.trim()
-                    .isNotEmpty ==
-                true,
-          );
-          stopwatch.stop();
-          if (browserResult == null) {
-            if (!mounted) return;
-            setState(() {
-              _previewResult = _XpathPreviewResult(
-                statusCode: response.statusCode,
-                elapsedMs: stopwatch.elapsedMilliseconds,
-                error: 'Cloudflare 验证未完成：已取消内置浏览器验证',
-              );
-            });
-            return;
-          }
-          _parsePreviewHtml(
-            testUrl: browserResult.finalUrl,
-            html: browserResult.html,
-            statusCode: response.statusCode,
-            elapsedMs: stopwatch.elapsedMilliseconds,
-            usedBrowserMode: true,
-            usedSilentBrowserMode: browserResult.usedSilentMode,
-          );
-          return;
-        }
-        stopwatch.stop();
-        if (!mounted) return;
-        setState(() {
-          _previewResult = _XpathPreviewResult(
-            statusCode: response.statusCode,
-            elapsedMs: stopwatch.elapsedMilliseconds,
-            error: _buildRequestError(response.statusCode, response.body),
-          );
-        });
-        return;
-      }
-
-      final initialInfo =
-          _parsePreviewInfo(testUrl: testUrl, html: response.body);
-      final titleAvailable = initialInfo?.title?.trim().isNotEmpty == true;
-      if (!titleAvailable || looksLikeClientRenderedPage(response.body)) {
-        if (!mounted) return;
-        final browserResult = await resolveCloudflareBrowserPage(
-          context: context,
-          url: testUrl,
-          headers: headers,
-          isHtmlReady: (html) =>
-              _parsePreviewInfo(testUrl: testUrl, html: html)
-                  ?.title
-                  ?.trim()
-                  .isNotEmpty ==
-              true,
-        );
-        stopwatch.stop();
-        if (browserResult == null) {
-          _parsePreviewHtml(
-            testUrl: testUrl,
-            html: response.body,
-            statusCode: response.statusCode,
-            elapsedMs: stopwatch.elapsedMilliseconds,
-          );
-          return;
-        }
-        _parsePreviewHtml(
-          testUrl: browserResult.finalUrl,
-          html: browserResult.html,
-          statusCode: response.statusCode,
-          elapsedMs: stopwatch.elapsedMilliseconds,
-          usedBrowserMode: true,
-          usedSilentBrowserMode: browserResult.usedSilentMode,
-        );
-        return;
-      }
-
-      stopwatch.stop();
-      _parsePreviewHtml(
-        testUrl: testUrl,
-        html: response.body,
-        statusCode: response.statusCode,
-        elapsedMs: stopwatch.elapsedMilliseconds,
-      );
-    } catch (e) {
-      stopwatch.stop();
-      if (!mounted) return;
-      setState(() {
-        _previewResult = _XpathPreviewResult(
-          elapsedMs: stopwatch.elapsedMilliseconds,
-          error: '测试失败：$e',
-        );
-      });
-    } finally {
-      client.close();
-      if (mounted) {
-        setState(() => _isTestingParser = false);
-      }
-    }
-  }
-
-  GameInfo? _parsePreviewInfo({
-    required String testUrl,
-    required String html,
-  }) {
-    final uri = Uri.tryParse(testUrl);
-    final config = _buildCurrentConfig(_domainController.text.trim().isEmpty
-        ? uri?.host
-        : _domainController.text.trim());
-    if (config == null) return null;
-    final xpathMap = {
-      for (final def in _fieldDefs)
-        if ((config[def.key] ?? '').isNotEmpty) def.key: config[def.key]!,
-    };
-    final parser =
-        XpathParser(config['domain']!, xpathMap, cookie: config['cookie']);
-    return parser.parseGameInfo(html_parser.parse(html), testUrl);
-  }
-
-  void _parsePreviewHtml({
-    required String testUrl,
-    required String html,
-    required int statusCode,
-    required int elapsedMs,
-    bool usedBrowserMode = false,
-    bool usedSilentBrowserMode = false,
-  }) {
-    final info = _parsePreviewInfo(testUrl: testUrl, html: html);
-
-    if (!mounted) return;
-    setState(() {
-      _previewResult = _XpathPreviewResult(
-        statusCode: statusCode,
-        elapsedMs: elapsedMs,
-        usedBrowserMode: usedBrowserMode,
-        usedSilentBrowserMode: usedSilentBrowserMode,
-        title: info?.title,
-        version: info?.version,
-        summary: _buildDescriptionSummary(info?.description),
-        descriptionLength: info?.description?.length ?? 0,
-        descriptionHtmlLength: info?.descriptionHtml?.length ?? 0,
-        imageCount: info?.screenshots.length ?? 0,
-        downloadCount: info?.downloads.length ?? 0,
-        tagCount: info?.tags.length ?? 0,
-        error: info == null ? '解析失败：未提取到标题或页面结构不匹配' : null,
-      );
-    });
-  }
-
-  String _buildDescriptionSummary(String? description) {
-    final text = (description ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (text.length <= 200) return text;
-    return text.substring(0, 200);
-  }
-
-  String _buildRequestError(int statusCode, String body) {
-    if (isCloudflareChallengeResponse(statusCode, body)) {
-      return '请求失败：HTTP 403。站点返回 Cloudflare 浏览器验证页面，可使用内置浏览器完成验证后再解析。';
-    }
-    return '请求失败：HTTP $statusCode';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final isEdit = widget.initialConfig != null;
-    return Padding(
-      padding: const EdgeInsets.all(GlassConstants.spacingDialog),
-      child: SizedBox(
-        width: 720,
-        height: 680,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.code_outlined,
-                    color: AppTheme.getPrimaryColor(context),
-                    size: GlassConstants.iconSection),
-                const SizedBox(width: GlassConstants.spacingCompact),
-                Text(
-                  isEdit ? '编辑解析器配置' : '添加解析器配置',
-                  style: TextStyle(
-                    fontSize: GlassConstants.fontHeading,
-                    fontWeight: AppTypography.bold,
-                    color: AppTheme.getTextPrimary(context),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: GlassConstants.spacingSmall),
-            Text(
-              '填写站点域名和各字段的 XPath 表达式。带 * 的为必填项。',
-              style: TextStyle(
-                color:
-                    AppTheme.getTextSecondary(context).withValues(alpha: 0.6),
-                fontSize: GlassConstants.fontSmall,
-              ),
-            ),
-            const SizedBox(height: GlassConstants.spacingMedium),
-            _buildPreviewSection(),
-            const SizedBox(height: GlassConstants.spacingMedium),
-            Expanded(
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildTextField(
-                        '域名 *', _domainController, '例如: newgameforum.com'),
-                    const SizedBox(height: GlassConstants.spacingCompact),
-                    _buildTextField('站点名称', _nameController, '例如: 新游戏论坛 (可选)'),
-                    const SizedBox(height: GlassConstants.spacingCompact),
-                    _buildTextField(
-                        'Cookie (可选)', _cookieController, '粘贴浏览器 Cookie，刮削时携带'),
-                    const SizedBox(height: GlassConstants.spacingCompact),
-                    _buildTextField('User-Agent (可选)', _userAgentController,
-                        '为空时使用默认浏览器 User-Agent'),
-                    const SizedBox(height: GlassConstants.spacingMedium),
-                    ..._fieldDefs.map((def) => Padding(
-                          padding: const EdgeInsets.only(
-                              bottom: GlassConstants.spacingCompact),
-                          child: _buildTextField(def.value,
-                              _fieldControllers[def.key]!, 'XPath 表达式'),
-                        )),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: GlassConstants.spacingMedium),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('取消'),
-                ),
-                const SizedBox(width: GlassConstants.spacingCompact),
-                ElevatedButton(
-                  onPressed: _save,
-                  style: AppButtonStyles.tinted(context),
-                  child: Text(isEdit ? '保存' : '添加'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTextField(
-      String label, TextEditingController controller, String hint) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label,
-            style: TextStyle(
-                color: AppTheme.getTextPrimary(context),
-                fontSize: GlassConstants.fontBody,
-                fontWeight: AppTypography.medium)),
-        const SizedBox(height: GlassConstants.spacingTight),
-        TextField(
-          controller: controller,
-          style: TextStyle(
-              fontSize: GlassConstants.fontSmall,
-              color: AppTheme.getTextPrimary(context)),
-          decoration: InputDecoration(
-            hintText: hint,
-            hintStyle: TextStyle(
-                color:
-                    AppTheme.getTextSecondary(context).withValues(alpha: 0.4),
-                fontSize: GlassConstants.fontCaption),
-            filled: true,
-            fillColor: AppTheme.getInputFillColor(context),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(GlassConstants.radiusMedium),
-              borderSide: BorderSide(
-                  color: AppTheme.getTextSecondary(context)
-                      .withValues(alpha: 0.2)),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(GlassConstants.radiusMedium),
-              borderSide: BorderSide(
-                  color: AppTheme.getTextSecondary(context)
-                      .withValues(alpha: 0.2)),
-            ),
-            contentPadding: const EdgeInsets.symmetric(
-                horizontal: GlassConstants.spacingMedium,
-                vertical: GlassConstants.spacingInline),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildPreviewSection() {
-    return Container(
-      padding: const EdgeInsets.all(GlassConstants.spacingControl),
-      decoration: BoxDecoration(
-        color: AppTheme.getInputFillColor(context),
-        borderRadius: BorderRadius.circular(GlassConstants.radiusMedium),
-        border: Border.all(
-          color: AppTheme.getBorderColor(context).withValues(alpha: 0.35),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.preview_outlined,
-                  size: GlassConstants.iconSmall,
-                  color: AppTheme.getPrimaryColor(context)),
-              const SizedBox(width: GlassConstants.spacingSmall),
-              Text(
-                '实时预览',
-                style: TextStyle(
-                  color: AppTheme.getTextPrimary(context),
-                  fontSize: GlassConstants.fontBody,
-                  fontWeight: AppTypography.semibold,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: GlassConstants.spacingInline),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _previewUrlController,
-                  enabled: !_isTestingParser,
-                  style: TextStyle(
-                      fontSize: GlassConstants.fontSmall,
-                      color: AppTheme.getTextPrimary(context)),
-                  decoration: InputDecoration(
-                    hintText: '输入测试页面 URL',
-                    hintStyle: TextStyle(
-                      color: AppTheme.getTextSecondary(context)
-                          .withValues(alpha: 0.4),
-                      fontSize: GlassConstants.fontCaption,
-                    ),
-                    filled: true,
-                    fillColor: AppTheme.getSurfaceColor(context)
-                        .withValues(alpha: 0.35),
-                    border: OutlineInputBorder(
-                      borderRadius:
-                          BorderRadius.circular(GlassConstants.radiusMedium),
-                      borderSide: BorderSide(
-                        color: AppTheme.getBorderColor(context)
-                            .withValues(alpha: 0.3),
-                      ),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius:
-                          BorderRadius.circular(GlassConstants.radiusMedium),
-                      borderSide: BorderSide(
-                        color: AppTheme.getBorderColor(context)
-                            .withValues(alpha: 0.3),
-                      ),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: GlassConstants.spacingControl,
-                        vertical: GlassConstants.spacingInline),
-                  ),
-                ),
-              ),
-              const SizedBox(width: GlassConstants.spacingInline),
-              ElevatedButton.icon(
-                onPressed: _isTestingParser ? null : _testParser,
-                icon: _isTestingParser
-                    ? SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: AppProgressIndicator(
-                          strokeWidth: 2,
-                          color: AppTheme.getPrimaryColor(context),
-                        ),
-                      )
-                    : const Icon(Icons.play_arrow_outlined,
-                        size: GlassConstants.iconSmall),
-                label: Text(_isTestingParser ? '测试中' : '测试解析'),
-                style: AppButtonStyles.tinted(context),
-              ),
-            ],
-          ),
-          if (_previewResult != null) ...[
-            const SizedBox(height: GlassConstants.spacingCompact),
-            _buildPreviewResult(_previewResult!),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPreviewResult(_XpathPreviewResult result) {
-    final hasError = result.error != null;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(GlassConstants.spacingCompact),
-      decoration: BoxDecoration(
-        color: AppTheme.getSurfaceColor(context).withValues(alpha: 0.28),
-        borderRadius: BorderRadius.circular(GlassConstants.radiusSmall),
-        border: Border.all(
-          color: (hasError ? AppTheme.errorColor : AppTheme.successColor)
-              .withValues(alpha: 0.35),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildPreviewLine(
-              '状态',
-              [
-                if (result.statusCode != null) 'HTTP ${result.statusCode}',
-                if (result.usedBrowserMode)
-                  result.usedSilentBrowserMode ? '内置浏览器静默' : '内置浏览器',
-                '${result.elapsedMs}ms',
-              ].join(' / '),
-              valueColor:
-                  hasError ? AppTheme.errorColor : AppTheme.successColor),
-          if (result.error != null)
-            _buildPreviewLine('错误', result.error!,
-                valueColor: AppTheme.errorColor),
-          if (result.error == null) ...[
-            _buildPreviewLine('标题', result.title ?? '未提取'),
-            _buildPreviewLine('版本', result.version ?? '未提取'),
-            _buildPreviewLine('简介摘要(200字)',
-                result.summary.isNotEmpty ? result.summary : '未提取'),
-            _buildPreviewLine('简介长度', '${result.descriptionLength} 字'),
-            _buildPreviewLine('HTML简介长度', '${result.descriptionHtmlLength} 字'),
-            _buildPreviewLine('图片数', '${result.imageCount}'),
-            _buildPreviewLine('下载链接数', '${result.downloadCount}'),
-            _buildPreviewLine('标签数', '${result.tagCount}'),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPreviewLine(String label, String value, {Color? valueColor}) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: GlassConstants.spacingTrim),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 96,
-            child: Text(
-              label,
-              style: TextStyle(
-                color:
-                    AppTheme.getTextSecondary(context).withValues(alpha: 0.8),
-                fontSize: GlassConstants.fontSmall,
-              ),
-            ),
-          ),
-          Expanded(
-            child: SelectableText(
-              value,
-              style: TextStyle(
-                color: valueColor ?? AppTheme.getTextPrimary(context),
-                fontSize: GlassConstants.fontSmall,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _XpathPreviewResult {
-  final int? statusCode;
-  final int elapsedMs;
-  final String? title;
-  final String? version;
-  final String summary;
-  final int descriptionLength;
-  final int descriptionHtmlLength;
-  final int imageCount;
-  final int downloadCount;
-  final int tagCount;
-  final String? error;
-  final bool usedBrowserMode;
-  final bool usedSilentBrowserMode;
-
-  const _XpathPreviewResult({
-    this.statusCode,
-    required this.elapsedMs,
-    this.title,
-    this.version,
-    this.summary = '',
-    this.descriptionLength = 0,
-    this.descriptionHtmlLength = 0,
-    this.imageCount = 0,
-    this.downloadCount = 0,
-    this.tagCount = 0,
-    this.error,
-    this.usedBrowserMode = false,
-    this.usedSilentBrowserMode = false,
-  });
 }

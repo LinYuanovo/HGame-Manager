@@ -6,6 +6,11 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../database/database_helper.dart';
 
 class DatabaseBackupService {
+  static Future<void> snapshotToFile(
+      Database database, String destination) async {
+    await database.execute('VACUUM INTO ?', [destination]);
+  }
+
   static Future<List<int>> snapshot(Database database) async {
     final temporary = await Directory.systemTemp.createTemp('hgm_db_snapshot_');
     try {
@@ -19,7 +24,8 @@ class DatabaseBackupService {
 
   static Future<void> restore({
     required String databasePath,
-    required List<int> databaseBytes,
+    List<int>? databaseBytes,
+    String? databaseSourcePath,
     required String settingsPath,
     List<int>? settingsBytes,
     required Future<void> Function() closeDatabase,
@@ -35,7 +41,14 @@ class DatabaseBackupService {
     var settingsReplaced = false;
     var keepRecoveryFiles = false;
     try {
-      await pending.writeAsBytes(databaseBytes, flush: true);
+      if ((databaseBytes == null) == (databaseSourcePath == null)) {
+        throw ArgumentError('必须且只能指定一种数据库备份来源');
+      }
+      if (databaseSourcePath == null) {
+        await pending.writeAsBytes(databaseBytes!, flush: true);
+      } else {
+        await File(databaseSourcePath).copy(pending.path);
+      }
       final candidate = await databaseFactory.openDatabase(pending.path,
           options: OpenDatabaseOptions(readOnly: true, singleInstance: false));
       try {

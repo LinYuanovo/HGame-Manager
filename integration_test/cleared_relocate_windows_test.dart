@@ -155,7 +155,11 @@ void main() {
     ));
 
     final row = find.descendant(
-        of: find.byType(GameListWidget), matching: find.text(title));
+        of: find.byWidgetPredicate((widget) {
+          final key = widget.key;
+          return key is ValueKey && key.value == gameId;
+        }),
+        matching: find.text(title));
     final detail = find.byType(GameDetailDialog);
     final backupBadge = find.text('仅备份');
     final success = find.text('游戏文件夹已重新关联');
@@ -199,8 +203,18 @@ void main() {
     expect(row, findsOneWidget);
     final displayed =
         tester.widget<GameListWidget>(find.byType(GameListWidget));
-    expect(displayed.games.single.path, backup);
-    expect(displayed.games.single.images.single.imagePath, backupCover);
+    final ownerDisplay =
+        displayed.games.singleWhere((game) => game.id == gameId);
+    expect(ownerDisplay.path, legacy ? original : backup);
+    expect(ownerDisplay.pathMissing, legacy);
+    expect(ownerDisplay.images.single.imagePath, backupCover);
+    if (legacy) {
+      expect(displayed.games.singleWhere((game) => game.path == backup).id,
+          isNull);
+    } else {
+      expect(
+          displayed.games.where((game) => game.path == backup), hasLength(1));
+    }
 
     final stored = (await repository.getStoredGameByPath(original))!;
     expect(stored.clearedBackupPath, legacy ? isNull : backup);
@@ -249,9 +263,12 @@ void main() {
       final list = find.byType(GameListWidget);
       if (list.evaluate().length != 1) return false;
       final games = tester.widget<GameListWidget>(list).games;
-      return games.length == 1 && games.single.path == recovered;
+      return games.any((game) => game.id == gameId && game.path == recovered) &&
+          (legacy
+              ? games.any((game) => game.id == null && game.path == backup)
+              : games.every((game) => game.path != backup));
     });
-    expect(backupBadge, findsNothing);
+    expect(backupBadge, legacy ? findsOneWidget : findsNothing);
     await tester.tap(row);
     await _waitFor(tester, () => detail.evaluate().isNotEmpty);
     expect(tester.widget<GameDetailDialog>(detail).game.path, recovered);

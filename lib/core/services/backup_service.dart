@@ -1,11 +1,10 @@
-import 'app_logger.dart';
 // lib/core/services/backup_service.dart
-import 'dart:convert';
 import 'dart:io';
-import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 import '../models/backup_entry.dart';
 import '../utils/game_data_paths.dart';
+import 'app_logger.dart';
+import 'archive_io_service.dart';
 import 'game_data_migration_service.dart';
 
 /// 存档备份服务
@@ -175,59 +174,51 @@ class BackupService {
       return null;
     }
 
-    // 检查存档文件夹大小，防止内存溢出（限制 500MB）
-    int totalSize = 0;
-    await for (final entity
-        in saveDir.list(recursive: true, followLinks: false)) {
-      if (entity is Link) return null;
-      if (entity is File) {
-        final stat = await entity.stat();
-        totalSize += stat.size;
-        if (totalSize > 500 * 1024 * 1024) {
-          AppLogger.instance.info('Backup',
-              '[BackupService] 存档文件夹过大，无法内存压缩: ${totalSize ~/ (1024 * 1024)}MB');
-          return null;
-        }
-      }
-    }
-
     try {
-      final archive = Archive();
-
-      // 添加存档位置元数据文件（带占位符的便携路径）
-      final portablePath = encodeSavePath(savePath, gamePath);
-      final metaBytes = utf8.encode(portablePath);
-      archive.addFile(ArchiveFile(_metaFileName, metaBytes.length, metaBytes));
-
-      // 将存档目录下的所有内容添加到压缩包（不包含存档文件夹本身）
-      await _addDirectoryToArchive(archive, saveDir, '');
-
-      // 编码为 zip
-      final zipBytes = ZipEncoder().encode(archive);
-      if (zipBytes == null) {
-        AppLogger.instance.info('Backup', '[BackupService] Zip 编码失败');
-        return null;
-      }
-
       final staging = await backupDir.createTemp('.backup-');
+      var keepStaging = false;
       try {
         final pending = File(p.join(staging.path, 'backup.zip'));
-        await pending.writeAsBytes(zipBytes, flush: true);
-        await pending.rename(filePath);
+        final zipSize = await ArchiveIoService.createZipFromDirectory(
+          sourceDirectory: savePath,
+          outputPath: pending.path,
+          extraFileName: _metaFileName,
+          extraFileContent: encodeSavePath(savePath, gamePath),
+        );
+        final target = File(filePath);
+        final previous = File(p.join(staging.path, 'previous.zip'));
+        final hadPrevious = await target.exists();
+        if (hadPrevious) await target.rename(previous.path);
+        try {
+          await pending.rename(filePath);
+        } catch (_) {
+          if (hadPrevious && await previous.exists()) {
+            try {
+              await previous.rename(filePath);
+            } catch (error) {
+              keepStaging = true;
+              throw FileSystemException(
+                '备份发布失败，旧备份保留在 ${previous.path}：$error',
+              );
+            }
+          }
+          rethrow;
+        }
+        return BackupEntry(
+          name: name,
+          fileName: fileName,
+          sizeBytes: zipSize,
+          date: now,
+          source: customName == _preRestorePrefix
+              ? BackupSource.preRestore
+              : BackupSource.manual,
+          filePath: filePath,
+        );
       } finally {
-        await staging.delete(recursive: true);
+        if (!keepStaging && await staging.exists()) {
+          await staging.delete(recursive: true);
+        }
       }
-
-      return BackupEntry(
-        name: name,
-        fileName: fileName,
-        sizeBytes: zipBytes.length,
-        date: now,
-        source: customName == _preRestorePrefix
-            ? BackupSource.preRestore
-            : BackupSource.manual,
-        filePath: filePath,
-      );
     } catch (e, stackTrace) {
       AppLogger.instance.error(
           'Backup', '[BackupService] createBackup 错误: $e', e, stackTrace);
@@ -243,6 +234,7 @@ class BackupService {
     required String backupFilePath,
     required String savePath,
   }) async {
+    Directory? stage;
     try {
       final backupFile = File(backupFilePath);
       if (!await backupFile.exists()) {
@@ -252,9 +244,14 @@ class BackupService {
       }
 
       final saveDir = Directory(savePath);
-      final archive = await _readArchive(backupFile);
-      final files =
-          archive.files.where((file) => file.name != _metaFileName).toList();
+      final saveParent = Directory(p.dirname(savePath));
+      await saveParent.create(recursive: true);
+      stage = await saveParent.createTemp('.save-restore-');
+      var files = await ArchiveIoService.validateAndExtract(
+        zipPath: backupFile.path,
+        destinationDirectory: stage.path,
+      );
+      files = files.where((file) => file != _metaFileName).toList();
       await _validateExtraction(files, savePath);
 
       // 如果存档目录存在且有内容，先创建还原前备份
@@ -270,25 +267,14 @@ class BackupService {
         }
       }
 
-      // 解压到存档目录
-      for (final file in files) {
-        final filePath = p.join(savePath, file.name.replaceAll('\\', '/'));
-        if (file.isFile) {
-          final parentDir = Directory(p.dirname(filePath));
-          if (!await parentDir.exists()) {
-            await parentDir.create(recursive: true);
-          }
-          await File(filePath).writeAsBytes(file.content as List<int>);
-        } else {
-          await Directory(filePath).create(recursive: true);
-        }
-      }
-
+      await _publishExtractedFiles(files, stage, savePath, backupFilePath);
       return true;
     } catch (e, stackTrace) {
       AppLogger.instance.error(
           'Backup', '[BackupService] restoreBackup 错误: $e', e, stackTrace);
       return false;
+    } finally {
+      if (stage != null) await _discardRestoreDirectory(stage);
     }
   }
 
@@ -345,7 +331,10 @@ class BackupService {
   }) async {
     final backupDir = await _ensureBackupDir(gamePath);
 
-    final sourceEntity = FileSystemEntity.typeSync(sourcePath);
+    final sourceEntity = await FileSystemEntity.type(
+      sourcePath,
+      followLinks: false,
+    );
 
     // 确定目标文件名
     String name;
@@ -371,22 +360,19 @@ class BackupService {
     }
 
     if (sourceEntity == FileSystemEntityType.directory) {
-      // 将文件夹压缩为 zip
+      final staging = await backupDir.createTemp('.import-');
       try {
-        final sourceDir = Directory(sourcePath);
-        final archive = Archive();
-
-        await _addDirectoryToArchive(archive, sourceDir, '');
-
-        final zipBytes = ZipEncoder().encode(archive);
-        if (zipBytes == null) return null;
-
-        await File(targetPath).writeAsBytes(zipBytes);
+        final pending = File(p.join(staging.path, 'backup.zip'));
+        final zipSize = await ArchiveIoService.createZipFromDirectory(
+          sourceDirectory: sourcePath,
+          outputPath: pending.path,
+        );
+        await pending.rename(targetPath);
 
         return BackupEntry(
           name: name,
           fileName: fileName,
-          sizeBytes: zipBytes.length,
+          sizeBytes: zipSize,
           date: DateTime.now(),
           source: BackupSource.imported,
           filePath: targetPath,
@@ -395,24 +381,37 @@ class BackupService {
         AppLogger.instance.error(
             'Backup', '[BackupService] importBackup（文件夹）错误: $e', e, stackTrace);
         return null;
+      } finally {
+        await staging.delete(recursive: true);
       }
     } else if (sourceEntity == FileSystemEntityType.file) {
-      // 验证是否为有效的 zip 文件
+      Directory? validation;
+      Directory? staging;
       try {
-        final bytes = await File(sourcePath).readAsBytes();
-        final archive = ZipDecoder().decodeBytes(bytes);
-        if (archive.isEmpty) {
+        validation = await Directory.systemTemp.createTemp('hgm-zip-check-');
+        staging = await backupDir.createTemp('.import-');
+        final source = File(sourcePath);
+        if (await source.length() > ArchiveIoService.maxArchiveBytes) {
+          throw const FormatException('ZIP 文件超过 500 MiB 限制');
+        }
+        final pending = File(p.join(staging.path, 'backup.zip'));
+        await source.copy(pending.path);
+        final entries = await ArchiveIoService.validateAndExtract(
+          zipPath: pending.path,
+          destinationDirectory: validation.path,
+        );
+        if (entries.isEmpty) {
           AppLogger.instance.info('Backup', '[BackupService] 空的 zip 文件');
           return null;
         }
 
-        await File(sourcePath).copy(targetPath);
-        final stat = await File(targetPath).stat();
+        final size = await pending.length();
+        await pending.rename(targetPath);
 
         return BackupEntry(
           name: name,
           fileName: fileName,
-          sizeBytes: stat.size,
+          sizeBytes: size,
           date: DateTime.now(),
           source: BackupSource.imported,
           filePath: targetPath,
@@ -421,6 +420,9 @@ class BackupService {
         AppLogger.instance.error(
             'Backup', '[BackupService] importBackup（zip）错误: $e', e, stackTrace);
         return null;
+      } finally {
+        if (validation != null) await _discardRestoreDirectory(validation);
+        if (staging != null) await _discardRestoreDirectory(staging);
       }
     }
 
@@ -456,10 +458,20 @@ class BackupService {
     required String backupFilePath,
     required String savePath,
   }) async {
+    Directory? stage;
     try {
       final saveDir = Directory(savePath);
-      final archive = await _readArchive(File(backupFilePath));
-      await _validateExtraction(archive.files, savePath);
+      final saveParent = Directory(p.dirname(savePath));
+      await saveParent.create(recursive: true);
+      stage = await saveParent.createTemp('.save-restore-');
+      final extracted = await ArchiveIoService.validateAndExtract(
+        zipPath: backupFilePath,
+        destinationDirectory: stage.path,
+      );
+      final archiveFiles = extracted
+          .where((name) => name != _metaFileName && !name.endsWith('/'))
+          .toList();
+      await _validateExtraction(archiveFiles, savePath);
 
       // 如果存档目录存在且有内容，先创建还原前备份
       if (await saveDir.exists()) {
@@ -474,25 +486,17 @@ class BackupService {
         }
       }
 
-      // 收集压缩包中的所有文件（排除元数据文件）
-      final archiveFiles = <ArchiveFile>[];
-      for (final file in archive) {
-        if (file.isFile && file.name != _metaFileName) {
-          archiveFiles.add(file);
-        }
-      }
-
       if (archiveFiles.isEmpty) return false;
 
       // 策略 1：检查顶层文件是否直接存在于 savePath
-      final topLevelFiles = archiveFiles
-          .where((f) => !f.name.contains('/') && !f.name.contains('\\'))
-          .toList();
+      final topLevelFiles =
+          archiveFiles.where((name) => !name.contains('/')).toList();
       if (topLevelFiles.isNotEmpty) {
-        for (final file in topLevelFiles) {
-          if (await File(p.join(savePath, file.name)).exists()) {
+        for (final fileName in topLevelFiles) {
+          if (await File(p.join(savePath, fileName)).exists()) {
             // 直接匹配成功 - 保留结构还原到 savePath
-            await _extractArchiveToPath(archiveFiles, savePath);
+            await _publishExtractedFiles(
+                archiveFiles, stage, savePath, backupFilePath);
             return true;
           }
         }
@@ -501,7 +505,7 @@ class BackupService {
       // 策略 2：递归搜索 savePath 子目录查找匹配文件
       if (await saveDir.exists()) {
         for (final archiveFile in archiveFiles) {
-          final relativeName = archiveFile.name.replaceAll('\\', '/');
+          final relativeName = archiveFile.replaceAll('\\', '/');
           final archiveFileName = p.posix.basename(relativeName);
           // 在 savePath 中递归搜索此文件
           final match = await _findFileInDirectory(saveDir, archiveFileName);
@@ -517,19 +521,23 @@ class BackupService {
                 ? normalizedMatch.substring(
                     0, normalizedMatch.length - suffix.length)
                 : p.dirname(match);
-            await _extractArchiveToPath(archiveFiles, targetDir);
+            await _publishExtractedFiles(
+                archiveFiles, stage, targetDir, backupFilePath);
             return true;
           }
         }
       }
 
       // 策略 3：回退 - 直接解压到 savePath
-      await _extractArchiveToPath(archiveFiles, savePath);
+      await _publishExtractedFiles(
+          archiveFiles, stage, savePath, backupFilePath);
       return true;
     } catch (e, stackTrace) {
       AppLogger.instance.error('Backup',
           '[BackupService] restoreCustomBackup 错误: $e', e, stackTrace);
       return false;
+    } finally {
+      if (stage != null) await _discardRestoreDirectory(stage);
     }
   }
 
@@ -549,51 +557,135 @@ class BackupService {
     return null;
   }
 
-  /// 将压缩包文件解压到目标路径，保留目录结构
-  Future<void> _extractArchiveToPath(
-      List<ArchiveFile> files, String targetPath) async {
+  Future<void> _publishExtractedFiles(
+    List<String> files,
+    Directory staging,
+    String targetPath,
+    String archivePath,
+  ) async {
+    if (files.isEmpty) return;
     await _validateExtraction(files, targetPath);
-    for (final file in files) {
-      final filePath = p.join(targetPath, file.name.replaceAll('\\', '/'));
-      final parentDir = Directory(p.dirname(filePath));
-      if (!await parentDir.exists()) {
-        await parentDir.create(recursive: true);
+    final root = p.normalize(p.absolute(targetPath));
+    final archive = p.normalize(p.absolute(archivePath));
+    if (files
+        .any((name) => p.equals(p.normalize(p.join(root, name)), archive))) {
+      throw const FileSystemException('还原目标不能覆盖备份源文件');
+    }
+
+    final recovery = await staging.parent.createTemp('.save-rollback-');
+    final previousFiles = <File, File?>{};
+    final installedFiles = <File>{};
+    final createdDirectories = <Directory>[];
+    var keepRecovery = false;
+    try {
+      for (final name in files) {
+        final sourcePath = p.join(staging.path, name);
+        final destinationPath = p.join(root, name);
+        final sourceType =
+            await FileSystemEntity.type(sourcePath, followLinks: false);
+        if (name.endsWith('/') &&
+            sourceType == FileSystemEntityType.directory) {
+          await _ensureRestoreDirectory(destinationPath, createdDirectories);
+          continue;
+        }
+        if (sourceType != FileSystemEntityType.file) {
+          throw FileSystemException('还原暂存文件丢失或类型无效', sourcePath);
+        }
+        await _ensureRestoreDirectory(
+            p.dirname(destinationPath), createdDirectories);
+        final destination = File(destinationPath);
+        await _validateExtraction([name], root);
+        final type =
+            await FileSystemEntity.type(destinationPath, followLinks: false);
+        if (type == FileSystemEntityType.file) {
+          final previous = File(p.join(recovery.path, name));
+          await previous.parent.create(recursive: true);
+          await destination.rename(previous.path);
+          previousFiles[destination] = previous;
+        } else if (type == FileSystemEntityType.notFound) {
+          previousFiles[destination] = null;
+        } else {
+          throw FileSystemException('还原文件与现有路径冲突', destinationPath);
+        }
+        await _validateExtraction([name], root);
+        await File(sourcePath).rename(destinationPath);
+        installedFiles.add(destination);
       }
-      await File(filePath).writeAsBytes(file.content as List<int>);
+    } catch (error) {
+      final rollbackErrors = <Object>[];
+      for (final entry in previousFiles.entries.toList().reversed) {
+        final destination = entry.key;
+        try {
+          await _validateExtraction(
+              [p.relative(destination.path, from: root)], root);
+          final type =
+              await FileSystemEntity.type(destination.path, followLinks: false);
+          if (installedFiles.contains(destination) &&
+              type == FileSystemEntityType.file) {
+            await destination.delete();
+          } else if (type != FileSystemEntityType.notFound) {
+            throw FileSystemException('回滚目标路径发生变化', destination.path);
+          }
+          await entry.value?.rename(destination.path);
+        } catch (rollbackError) {
+          rollbackErrors.add(rollbackError);
+        }
+      }
+      for (final directory in createdDirectories.reversed) {
+        try {
+          final type =
+              await FileSystemEntity.type(directory.path, followLinks: false);
+          if (type == FileSystemEntityType.directory) {
+            await directory.delete();
+          } else if (type != FileSystemEntityType.notFound) {
+            throw FileSystemException('回滚目录类型发生变化', directory.path);
+          }
+        } catch (rollbackError) {
+          rollbackErrors.add(rollbackError);
+        }
+      }
+      if (rollbackErrors.isNotEmpty) {
+        keepRecovery = true;
+        throw FileSystemException(
+          '还原失败且回滚未完成；如有旧文件，其相对路径对应目标根 $root，'
+          '恢复目录为 ${recovery.path}。'
+          '还原错误：$error；回滚错误：${rollbackErrors.first}',
+        );
+      }
+      rethrow;
+    } finally {
+      if (!keepRecovery) await _discardRestoreDirectory(recovery);
     }
   }
 
-  /// 验证解压路径是否安全（防止路径遍历攻击）
-  /// 检查解析后的路径是否以目标目录开头，防止通过 ../ 逃逸
-  Future<Archive> _readArchive(File file) async {
-    if (await file.length() > 500 * 1024 * 1024) {
-      throw const FormatException('备份文件超过 500 MiB 限制');
+  Future<void> _ensureRestoreDirectory(
+      String directoryPath, List<Directory> createdDirectories) async {
+    final type = await FileSystemEntity.type(directoryPath, followLinks: false);
+    if (type == FileSystemEntityType.directory) return;
+    if (type != FileSystemEntityType.notFound) {
+      throw FileSystemException('还原目录与现有路径冲突', directoryPath);
     }
-    final decoder = ZipDecoder();
-    final archive = decoder.decodeBytes(await file.readAsBytes());
-    if (decoder.directory.filePosition < 0) {
-      throw const FormatException('备份不是有效的 ZIP 文件');
+    final parent = p.dirname(directoryPath);
+    if (parent == directoryPath) {
+      throw FileSystemException('还原目录不存在', directoryPath);
     }
-    var totalBytes = 0;
-    for (final entry in archive) {
-      totalBytes += entry.size;
-      if (entry.isSymbolicLink || totalBytes > 500 * 1024 * 1024) {
-        throw const FormatException('备份包含链接或解压后超过 500 MiB 限制');
-      }
-      if (entry.isFile &&
-          entry.crc32 != null &&
-          getCrc32(entry.content) != entry.crc32) {
-        throw const FormatException('备份文件校验失败');
-      }
-    }
-    return archive;
+    await _ensureRestoreDirectory(parent, createdDirectories);
+    final directory = await Directory(directoryPath).create();
+    createdDirectories.add(directory);
   }
 
-  Future<void> _validateExtraction(
-      List<ArchiveFile> files, String targetDir) async {
+  Future<void> _discardRestoreDirectory(Directory directory) async {
+    try {
+      if (await directory.exists()) await directory.delete(recursive: true);
+    } on FileSystemException catch (error) {
+      AppLogger.instance.warning('Backup', '清理还原暂存目录失败: $error');
+    }
+  }
+
+  Future<void> _validateExtraction(List<String> files, String targetDir) async {
     final root = p.normalize(p.absolute(targetDir));
-    for (final entry in files) {
-      final name = entry.name.replaceAll('\\', '/');
+    for (final rawName in files) {
+      final name = rawName.replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '');
       final target = p.normalize(p.join(root, name));
       if (name.isEmpty ||
           p.posix.isAbsolute(name) ||
@@ -601,7 +693,7 @@ class BackupService {
           name.contains(':') ||
           name.split('/').contains('..') ||
           !p.isWithin(root, target)) {
-        throw FormatException('备份包含非法路径: ${entry.name}');
+        throw FormatException('备份包含非法路径: $rawName');
       }
       var ancestor = target;
       while (true) {
@@ -621,26 +713,5 @@ class BackupService {
         name != '.' &&
         name != '..' &&
         !RegExp(r'[<>:"/\\|?*\x00-\x1f]').hasMatch(name);
-  }
-
-  /// 递归将目录内容添加到压缩包
-  Future<void> _addDirectoryToArchive(
-      Archive archive, Directory dir, String prefix) async {
-    await for (final entity in dir.list(followLinks: false)) {
-      if (entity is Link) {
-        throw FileSystemException('备份不支持符号链接', entity.path);
-      }
-      final name = prefix.isEmpty
-          ? p.basename(entity.path)
-          : '$prefix${p.separator}${p.basename(entity.path)}';
-
-      if (entity is File) {
-        final bytes = await entity.readAsBytes();
-        archive.addFile(
-            ArchiveFile(name.replaceAll('\\', '/'), bytes.length, bytes));
-      } else if (entity is Directory) {
-        await _addDirectoryToArchive(archive, entity, name);
-      }
-    }
   }
 }

@@ -8,20 +8,6 @@ import '../core/utils/app_settings.dart';
 
 const kValidSeriesTypes = ['RPG', 'ADV', 'ACT', 'SLG', 'AVG', 'FPS', 'TPS'];
 
-String _elementText(Element element) {
-  final buffer = StringBuffer();
-  for (final node in element.nodes) {
-    if (node is Text) {
-      buffer.write(node.text);
-    } else if (node is Element && node.localName == 'br') {
-      buffer.write('\n');
-    } else if (node is Element) {
-      buffer.write(_elementText(node));
-    }
-  }
-  return buffer.toString();
-}
-
 List<String> _dedupeStrings(Iterable<String> values) {
   final result = <String>[];
   final seen = <String>{};
@@ -32,14 +18,6 @@ List<String> _dedupeStrings(Iterable<String> values) {
   }
   return result;
 }
-
-final _copyrightPattern = RegExp(
-    r'Copyright\s*©|All\s+rights\s+reserved|版权所有|ICP备|粤ICP|京ICP',
-    caseSensitive: false);
-final _unzipPattern = RegExp(r'(?:默认)?解压(?:码|密码)|(?<!提取)密码[：:]?\s*\S+');
-
-bool _isCopyrightText(String text) => _copyrightPattern.hasMatch(text);
-bool _containsUnzipCode(String text) => _unzipPattern.hasMatch(text);
 
 String? normalizeSeries(String? series) {
   if (series == null || series.isEmpty) return null;
@@ -61,6 +39,58 @@ class _MarkerPos {
   _MarkerPos(this.marker, this.pos);
 }
 
+class _ParsedGameTitle {
+  final String title;
+  final String? version;
+  final List<String> tags;
+  final String? category;
+
+  const _ParsedGameTitle({
+    required this.title,
+    required this.version,
+    required this.tags,
+    required this.category,
+  });
+}
+
+_ParsedGameTitle _parseGameTitle(String rawTitle) {
+  final tags = extractBracketsFromTitle(rawTitle) ?? [];
+  final cleanTitle = rawTitle
+      .replaceAll(RegExp(r'【[^】]*】'), '')
+      .replaceAll(RegExp(r'\[[^\]]*\]'), '')
+      .trim();
+  final version = extractVersion(cleanTitle);
+  return _ParsedGameTitle(
+    title: version == null ? cleanTitle : removeVersionFromTitle(cleanTitle),
+    version: version,
+    tags: tags,
+    category: normalizeSeries(tags.isNotEmpty ? tags.first : null),
+  );
+}
+
+_ParsedGameTitle? _parseOptionalGameTitle(String? rawTitle) {
+  final title = rawTitle?.trim();
+  if (title == null || title.isEmpty) return null;
+  return _parseGameTitle(title);
+}
+
+void _attachUnzipCodeToLastDownload(
+    List<DownloadLink> downloads, String? unzipCode) {
+  if (unzipCode == null) return;
+  if (downloads.isEmpty) {
+    downloads.add(DownloadLink(url: '', unzipCode: unzipCode));
+    return;
+  }
+  final last = downloads.last;
+  downloads[downloads.length - 1] = DownloadLink(
+    url: last.url,
+    label: last.label,
+    provider: last.provider,
+    password: last.password,
+    unzipCode: unzipCode,
+  );
+}
+
 /// Parser for ACG嘤嘤怪 (acgyyg.ru / acgying.com)
 /// WordPress + LoLiMeow theme with structured post content using badge spans.
 class AcgYingParser extends SiteParser {
@@ -70,20 +100,9 @@ class AcgYingParser extends SiteParser {
   @override
   GameInfo? parseGameInfo(Document document, String url) {
     final titleEl = document.querySelector('h3.post-title');
-    var rawTitle = titleEl?.text.trim();
-    if (rawTitle == null) return null;
-
-    final tags = extractBracketsFromTitle(rawTitle) ?? [];
-    final category = normalizeSeries(tags.isNotEmpty ? tags.first : null);
-
-    final cleanTitle = rawTitle
-        .replaceAll(RegExp(r'【[^】]*】'), '')
-        .replaceAll(RegExp(r'\[[^\]]*\]'), '')
-        .trim();
-
-    final version = extractVersion(cleanTitle);
-    final titleWithoutVersion =
-        version != null ? removeVersionFromTitle(cleanTitle) : cleanTitle;
+    final parsedTitle = _parseOptionalGameTitle(titleEl?.text);
+    final tags = parsedTitle?.tags ?? <String>[];
+    final category = parsedTitle?.category;
 
     final postContent = document.querySelector('div.post-content');
     String? description;
@@ -142,20 +161,20 @@ class AcgYingParser extends SiteParser {
       }
     }
 
-    if (unzipCode != null && downloads.isNotEmpty) {
-      final last = downloads.last;
-      downloads[downloads.length - 1] = DownloadLink(
-        url: last.url,
-        label: last.label,
-        provider: last.provider,
-        password: last.password,
-        unzipCode: unzipCode,
-      );
+    _attachUnzipCodeToLastDownload(downloads, unzipCode);
+    if (parsedTitle == null &&
+        description == null &&
+        descriptionHtml == null &&
+        features.isEmpty &&
+        changelog == null &&
+        screenshots.isEmpty &&
+        downloads.isEmpty) {
+      return null;
     }
 
     return GameInfo(
-      title: titleWithoutVersion,
-      version: version,
+      title: parsedTitle?.title,
+      version: parsedTitle?.version,
       tags: tags,
       category: category,
       description: description,
@@ -170,138 +189,8 @@ class AcgYingParser extends SiteParser {
   }
 
   @override
-  GameMetadata parse(Document document, String url) {
-    final metadata = GameMetadata();
-
-    // Title from h3.post-title
-    final titleEl = document.querySelector('h3.post-title');
-    metadata.title = titleEl?.text.trim();
-
-    // Extract tags and series from title brackets like 【ACT/中文/全动态】
-    if (metadata.title != null) {
-      final bracketMatch = RegExp(r'【([^】]+)】').firstMatch(metadata.title!);
-      if (bracketMatch != null) {
-        final parts = bracketMatch.group(1)!.split('/');
-        final tagList =
-            parts.map((p) => p.trim()).where((p) => p.isNotEmpty).toList();
-        if (tagList.isNotEmpty) {
-          metadata.series = normalizeSeries(tagList.first); // e.g. "ACT"
-        }
-        metadata.tags = tagList;
-      }
-
-      // Remove all bracket parts from title
-      metadata.title = metadata.title!
-          .replaceAll(RegExp(r'【[^】]*】'), '')
-          .replaceAll(RegExp(r'\[[^\]]*\]'), '')
-          .trim();
-    }
-
-    // Extract version from title pattern like "V1.5", "ver2.1", "Build123", "version3.0"
-    if (metadata.title != null) {
-      final versionMatch = RegExp(
-              r'(?:[Vv](?:er(?:sion)?)?|build)\s*(\d[\w.]*)',
-              caseSensitive: false)
-          .firstMatch(metadata.title!);
-      if (versionMatch != null) {
-        metadata.version = 'V${versionMatch.group(1)}';
-        metadata.title = removeVersionFromTitle(metadata.title!);
-      }
-    }
-
-    // Parse post content using text-based section splitting
-    final postContent = document.querySelector('div.post-content');
-    if (postContent != null) {
-      final fullText = _extractTextWithImages(postContent);
-      final sections = _splitSections(fullText);
-
-      metadata.intro = sections['游戏介绍'];
-      metadata.features = sections['游戏特点'];
-      metadata.changelog = sections['更新内容'];
-
-      // Extract download links from the "链接" section
-      final linksSection = sections['链接'];
-      if (linksSection != null) {
-        final downloadUrls = <String>[];
-        // Match URL followed by optional extract code on same or next line
-        final linkPattern = RegExp(
-            r'(https?://[^\s<>"\u3000]+)[\s]*(?:提取码|密码)[：:]\s*(\w+)?',
-            multiLine: true);
-        for (final match in linkPattern.allMatches(linksSection)) {
-          final link = match.group(1)!;
-          if (_isDownloadLink(link)) {
-            final code = match.group(2);
-            if (code != null && code.isNotEmpty) {
-              downloadUrls.add('$link 提取码: $code');
-            } else {
-              downloadUrls.add(link);
-            }
-          }
-        }
-        // Also find standalone URLs that weren't matched above
-        final standaloneMatches =
-            RegExp(r'https?://[^\s<>"\u3000]+').allMatches(linksSection);
-        for (final match in standaloneMatches) {
-          final link = match.group(0)!;
-          if (_isDownloadLink(link) &&
-              !downloadUrls.any((u) => u.contains(link))) {
-            downloadUrls.add(link);
-          }
-        }
-        // Find remaining extract codes not yet paired
-        final codeMatches =
-            RegExp(r'(?:提取码|密码)[：:]\s*(\w+)').allMatches(linksSection);
-        final unpairedCodes = <String>[];
-        for (final m in codeMatches) {
-          final code = m.group(1)!;
-          if (!downloadUrls.any((u) => u.contains(code))) {
-            unpairedCodes.add(code);
-          }
-        }
-
-        if (downloadUrls.isNotEmpty) {
-          var result = downloadUrls.join('\n');
-          if (unpairedCodes.isNotEmpty) {
-            result += '\n提取码: ${unpairedCodes.join(", ")}';
-          }
-          metadata.downloadUrl = result;
-        }
-      }
-
-      // Check for unzip code anywhere in post content
-      final unzipMatch = RegExp(r'解压(?:码|密码)[：:]\s*(.{1,50})', multiLine: true)
-          .firstMatch(fullText);
-      if (unzipMatch != null) {
-        final unzipCode = unzipMatch.group(1)?.trim() ?? '';
-        if (unzipCode.isNotEmpty) {
-          if (metadata.downloadUrl != null &&
-              metadata.downloadUrl!.isNotEmpty) {
-            metadata.downloadUrl = '${metadata.downloadUrl}\n解压码: $unzipCode';
-          } else {
-            metadata.downloadUrl = '解压码: $unzipCode';
-          }
-        }
-      }
-
-      // Extract images from post content
-      final images = postContent.querySelectorAll('img');
-      metadata.imageUrls = images
-          .map((img) => img.attributes['src'] ?? '')
-          .where((src) =>
-              src.isNotEmpty &&
-              src.contains('wp-content/uploads') &&
-              !src.endsWith('.svg') &&
-              !src.endsWith('.ico'))
-          .toList();
-    }
-
-    return metadata;
-  }
-
-  /// Check if a URL is a known download/pan link
-  bool _isDownloadLink(String url) {
-    return isDownloadLink(url);
-  }
+  GameMetadata parse(Document document, String url) =>
+      GameMetadata.fromGameInfo(parseGameInfo(document, url), sourceUrl: url);
 
   /// Extract text from container with inline image markers.
   String _extractTextWithImages(Element container) {
@@ -421,20 +310,9 @@ class FeiXueAcgParser extends SiteParser {
   @override
   GameInfo? parseGameInfo(Document document, String url) {
     final titleEl = document.querySelector('span#thread_subject');
-    var rawTitle = titleEl?.text.trim();
-    if (rawTitle == null) return null;
-
-    final tags = extractBracketsFromTitle(rawTitle) ?? [];
-    final category = normalizeSeries(tags.isNotEmpty ? tags.first : null);
-
-    final cleanTitle = rawTitle
-        .replaceAll(RegExp(r'【[^】]*】'), '')
-        .replaceAll(RegExp(r'\[[^\]]*\]'), '')
-        .trim();
-
-    final version = extractVersion(cleanTitle);
-    final titleWithoutVersion =
-        version != null ? removeVersionFromTitle(cleanTitle) : cleanTitle;
+    final parsedTitle = _parseOptionalGameTitle(titleEl?.text);
+    final tags = parsedTitle?.tags ?? <String>[];
+    var category = parsedTitle?.category;
 
     final typeOption = document.querySelector('div.typeoption table');
     final platforms = <String>[];
@@ -449,11 +327,14 @@ class FeiXueAcgParser extends SiteParser {
           switch (label) {
             case '游玩平台':
               platforms.add(value);
+              if (!tags.contains(value)) tags.add(value);
             case '游戏类型':
               final normalized = normalizeSeries(value);
               if (normalized != null && category == null) {
+                category = normalized;
                 tags.insert(0, normalized);
               }
+              if (!tags.contains(value)) tags.add(value);
             case '游戏语言':
             case '偏好类型':
             case 'XP口味':
@@ -599,20 +480,21 @@ class FeiXueAcgParser extends SiteParser {
       }
     }
 
-    if (unzipCode != null && downloads.isNotEmpty) {
-      final last = downloads.last;
-      downloads[downloads.length - 1] = DownloadLink(
-        url: last.url,
-        label: last.label,
-        provider: last.provider,
-        password: last.password,
-        unzipCode: unzipCode,
-      );
+    _attachUnzipCodeToLastDownload(downloads, unzipCode);
+    if (parsedTitle == null &&
+        tags.isEmpty &&
+        platforms.isEmpty &&
+        description == null &&
+        descriptionHtml == null &&
+        changelog == null &&
+        screenshots.isEmpty &&
+        downloads.isEmpty) {
+      return null;
     }
 
     return GameInfo(
-      title: titleWithoutVersion,
-      version: version,
+      title: parsedTitle?.title,
+      version: parsedTitle?.version,
       tags: tags,
       category: category,
       description: description,
@@ -626,281 +508,8 @@ class FeiXueAcgParser extends SiteParser {
   }
 
   @override
-  GameMetadata parse(Document document, String url) {
-    final metadata = GameMetadata();
-
-    // Title from span#thread_subject
-    final titleEl = document.querySelector('span#thread_subject');
-    if (titleEl != null) {
-      metadata.title = titleEl.text.trim();
-    }
-
-    // Extract tags and series from title brackets like 【SLG/汉化/NTR】
-    if (metadata.title != null) {
-      final bracketMatch = RegExp(r'【([^】]+)】').firstMatch(metadata.title!);
-      if (bracketMatch != null) {
-        final parts = bracketMatch.group(1)!.split('/');
-        final tagList =
-            parts.map((p) => p.trim()).where((p) => p.isNotEmpty).toList();
-        if (tagList.isNotEmpty) {
-          metadata.series = normalizeSeries(tagList.first); // e.g. "SLG"
-        }
-        metadata.tags = tagList;
-      }
-
-      // Remove all bracket parts from title
-      metadata.title = metadata.title!
-          .replaceAll(RegExp(r'【[^】]*】'), '')
-          .replaceAll(RegExp(r'\[[^\]]*\]'), '')
-          .trim();
-    }
-
-    // Extract version from title
-    if (metadata.title != null) {
-      final versionMatch = RegExp(
-              r'(?:[Vv](?:er(?:sion)?)?|build)\s*(\d[\w.]*)',
-              caseSensitive: false)
-          .firstMatch(metadata.title!);
-      if (versionMatch != null) {
-        metadata.version = 'V${versionMatch.group(1)}';
-        metadata.title = removeVersionFromTitle(metadata.title!);
-      }
-    }
-
-    // Extract classification info from typeoption table
-    final typeOption = document.querySelector('div.typeoption table');
-    if (typeOption != null) {
-      final rows = typeOption.querySelectorAll('tr');
-      for (final row in rows) {
-        final th = row.querySelector('th');
-        final td = row.querySelector('td');
-        if (th != null && td != null) {
-          final label = th.text.trim();
-          final value = td.text.trim().replaceAll('\u00A0', '').trim();
-          if (value.isEmpty) continue;
-
-          switch (label) {
-            case '游戏类型':
-              final normalized = normalizeSeries(value);
-              if (normalized != null) metadata.series ??= normalized;
-              if (!metadata.tags.contains(value)) {
-                metadata.tags = [...metadata.tags, value];
-              }
-            case '游玩平台':
-            case '游戏语言':
-            case '偏好类型':
-            case 'XP口味':
-              if (!metadata.tags.contains(value)) {
-                metadata.tags = [...metadata.tags, value];
-              }
-          }
-        }
-      }
-    }
-
-    // Extract main post content from first td.t_f (OP's post only)
-    final postContent = document.querySelector('td.t_f');
-    if (postContent != null) {
-      // Remove hidden tooltip divs that contain attachment metadata
-      for (final tipDiv
-          in postContent.querySelectorAll('div.tip, div.tip_4, div.aimg_tip')) {
-        tipDiv.remove();
-      }
-      // Remove script elements
-      for (final script in postContent.querySelectorAll('script')) {
-        script.remove();
-      }
-
-      // Extract download links from showhide div BEFORE removing it
-      final downloadUrls = <String>[];
-      final showhideDiv = postContent.querySelector('div.showhide');
-      if (showhideDiv != null) {
-        // Use text content to get clean text without HTML tags
-        var showhideText = showhideDiv.text;
-        // Filter out hidden content marker
-        showhideText = showhideText.replaceAll('本帖隱藏的內容', '').trim();
-
-        // Parse each line
-        final lines =
-            showhideText.split('\n').where((l) => l.trim().isNotEmpty).toList();
-        for (final line in lines) {
-          final trimmedLine = line.trim();
-          // Skip promotional codes
-          if (trimmedLine.contains('优惠码')) continue;
-          // Skip VIP-related text
-          if (trimmedLine.contains('VIP') || trimmedLine.contains('免飞猫'))
-            continue;
-
-          // Parse labeled download links like "飞猫直链①：https://..."
-          final labeledMatch =
-              RegExp(r'^([^：:]+)[：:]\s*(https?://.+)$').firstMatch(trimmedLine);
-          if (labeledMatch != null) {
-            final label = labeledMatch.group(1)!.trim();
-            final url = labeledMatch.group(2)!.trim();
-            if (_isDownloadLink(url)) {
-              downloadUrls.add('$label $url');
-            }
-            continue;
-          }
-
-          // Parse standalone URLs
-          final urlMatch = RegExp(r'https?://\S+').firstMatch(trimmedLine);
-          if (urlMatch != null) {
-            final url = urlMatch.group(0)!;
-            if (_isDownloadLink(url) &&
-                !downloadUrls.any((u) => u.contains(url))) {
-              downloadUrls.add(url);
-            }
-          }
-        }
-      }
-
-      // Now remove locked and showhide divs from post content
-      for (final lockedDiv in postContent.querySelectorAll('div.locked')) {
-        lockedDiv.remove();
-      }
-      for (final showhide in postContent.querySelectorAll('div.showhide')) {
-        showhide.remove();
-      }
-
-      var fullText = _extractTextWithImages(postContent);
-
-      // Filter out image attachment patterns
-      fullText = fullText.replaceAll(
-          RegExp(
-              r'[\w.]+\.\w+\s*\([^)]*KB[^)]*\)[^\n]*下載附件[^\n]*(?:\d+\s*天前|\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})\s*上傳'),
-          '');
-      fullText = fullText.replaceAll(
-          RegExp(r'[\w.]+\.\w+\s*\([^)]*KB[^)]*\)[^\n]*下載附件'), '');
-
-      // Find the last upload marker and take content after it
-      final uploadMarker =
-          RegExp(r'(?:\d+\s*天前|\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})\s*上傳');
-      final allMarkers = uploadMarker.allMatches(fullText).toList();
-      if (allMarkers.isNotEmpty) {
-        final lastMarker = allMarkers.last;
-        fullText = fullText.substring(lastMarker.end).trim();
-      }
-
-      // Clean up multiple newlines
-      fullText = fullText.replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
-
-      // Extract intro section after "概要："
-      metadata.intro = _extractSection(fullText, '概要');
-
-      // Filter out promotional codes and decompress passwords from intro
-      if (metadata.intro != null) {
-        var intro = metadata.intro!;
-        // Remove lines containing promotional codes (优惠码、折扣码、优惠卷)
-        intro = intro.replaceAll(RegExp(r'[^\n]*(优惠码|折扣码|优惠卷)[^\n]*'), '');
-        // Remove lines containing decompress passwords (解压码、解压密码、解压口令)
-        intro = intro.replaceAll(RegExp(r'[^\n]*(解压码|解压密码|解压口令)[^\n]*'), '');
-        // Remove lines containing extract codes (提取码)
-        intro = intro.replaceAll(RegExp(r'[^\n]*提取码[^\n]*'), '');
-        // Remove lines containing VIP-related text
-        intro = intro.replaceAll(RegExp(r'[^\n]*(VIP|vip|Vip)[^\n]*'), '');
-        // Remove lines containing 飞猫云 related text
-        intro = intro.replaceAll(RegExp(r'[^\n]*飞猫云[^\n]*'), '');
-        // Clean up multiple newlines after filtering
-        intro = intro.replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
-        metadata.intro = intro.isNotEmpty ? intro : null;
-      }
-
-      // Extract images from post content using zoomfile/file attributes
-      final images = postContent.querySelectorAll('img.zoom, ignore_js_op img');
-      if (images.isEmpty) {
-        // Fallback: all images in post
-        final allImages = postContent.querySelectorAll('img');
-        metadata.imageUrls = allImages
-            .map((img) {
-              // Prefer zoomfile > file > src
-              return img.attributes['zoomfile'] ??
-                  img.attributes['file'] ??
-                  img.attributes['src'] ??
-                  '';
-            })
-            .where((src) =>
-                src.isNotEmpty &&
-                !src.contains('static/image/common') &&
-                !src.endsWith('.svg') &&
-                !src.endsWith('.ico'))
-            .toList();
-      } else {
-        metadata.imageUrls = images
-            .map((img) {
-              return img.attributes['zoomfile'] ??
-                  img.attributes['file'] ??
-                  img.attributes['src'] ??
-                  '';
-            })
-            .where((src) =>
-                src.isNotEmpty &&
-                !src.contains('static/image/common') &&
-                !src.endsWith('.svg') &&
-                !src.endsWith('.ico'))
-            .toList();
-      }
-
-      // If still no links found in showhide, check full text
-      if (downloadUrls.isEmpty) {
-        final linkMatches =
-            RegExp(r'https?://[^\s<>"\u3000\]]+').allMatches(fullText);
-        for (final match in linkMatches) {
-          final link = match.group(0)!;
-          if (_isDownloadLink(link) &&
-              !downloadUrls.any((u) => u.startsWith(link))) {
-            // Look for extract code right after this URL
-            final afterUrl = fullText.substring(match.end).trim();
-            final codeMatch =
-                RegExp(r'^(?:提取码|密码)[：:]\s*(\w+)').firstMatch(afterUrl);
-            if (codeMatch != null) {
-              downloadUrls.add('$link 提取码: ${codeMatch.group(1)}');
-            } else {
-              downloadUrls.add(link);
-            }
-          }
-        }
-      }
-
-      if (downloadUrls.isNotEmpty) {
-        metadata.downloadUrl = downloadUrls.join('\n');
-      }
-    }
-
-    // Extract unzip code from signature (div.sign)
-    final signDiv = document.querySelector('div.sign');
-    if (signDiv != null) {
-      final unzipMatch = RegExp(r'解压(?:码|密码)[：:]\s*(.{1,50})', multiLine: true)
-          .firstMatch(signDiv.text);
-      if (unzipMatch != null) {
-        final unzipCode = unzipMatch.group(1)?.trim() ?? '';
-        if (unzipCode.isNotEmpty) {
-          if (metadata.downloadUrl != null &&
-              metadata.downloadUrl!.isNotEmpty) {
-            metadata.downloadUrl = '${metadata.downloadUrl}\n解压码: $unzipCode';
-          } else {
-            metadata.downloadUrl = '解压码: $unzipCode';
-          }
-        }
-      }
-    }
-
-    // Extract post tags from div.ptg a
-    final ptgLinks = document.querySelectorAll('div.ptg a');
-    for (final a in ptgLinks) {
-      final tag = a.text.trim();
-      if (tag.isNotEmpty && !metadata.tags.contains(tag)) {
-        metadata.tags = [...metadata.tags, tag];
-      }
-    }
-
-    return metadata;
-  }
-
-  /// Check if a URL is a known download/pan link
-  bool _isDownloadLink(String url) {
-    return isDownloadLink(url);
-  }
+  GameMetadata parse(Document document, String url) =>
+      GameMetadata.fromGameInfo(parseGameInfo(document, url), sourceUrl: url);
 
   /// Extract text from container with inline image markers.
   String _extractTextWithImages(Element container) {
@@ -1017,24 +626,14 @@ class VikAcgParser extends SiteParser {
     if (rawTitle.isEmpty) {
       rawTitle = document.querySelector('title')?.text.trim() ?? '';
     }
-    if (rawTitle.isEmpty) return null;
 
     final dashIndex = rawTitle.lastIndexOf(' - ');
     if (dashIndex > 0) {
       rawTitle = rawTitle.substring(0, dashIndex).trim();
     }
-
-    final tags = extractBracketsFromTitle(rawTitle) ?? [];
-    final category = normalizeSeries(tags.isNotEmpty ? tags.first : null);
-
-    final cleanTitle = rawTitle
-        .replaceAll(RegExp(r'【[^】]*】'), '')
-        .replaceAll(RegExp(r'\[[^\]]*\]'), '')
-        .trim();
-
-    final version = extractVersion(cleanTitle);
-    final titleWithoutVersion =
-        version != null ? removeVersionFromTitle(cleanTitle) : cleanTitle;
+    final parsedTitle = _parseOptionalGameTitle(rawTitle);
+    final tags = parsedTitle?.tags ?? <String>[];
+    final category = parsedTitle?.category;
 
     final ogDesc = document.querySelector('meta[property="og:description"]') ??
         document.querySelector('meta[name="description"]');
@@ -1089,9 +688,17 @@ class VikAcgParser extends SiteParser {
     if (unzipCode != null) {
       downloads.add(DownloadLink(url: '', unzipCode: unzipCode));
     }
+    if (parsedTitle == null &&
+        tags.isEmpty &&
+        (description == null || description.isEmpty) &&
+        richIntro.html.isEmpty &&
+        screenshots.isEmpty &&
+        downloads.isEmpty) {
+      return null;
+    }
     return GameInfo(
-      title: titleWithoutVersion,
-      version: version,
+      title: parsedTitle?.title,
+      version: parsedTitle?.version,
       tags: tags,
       category: category,
       description: description,
@@ -1165,217 +772,8 @@ class VikAcgParser extends SiteParser {
   }
 
   @override
-  GameMetadata parse(Document document, String url) {
-    final metadata = GameMetadata();
-
-    // Title from og:title meta or <title>
-    final ogTitle = document.querySelector('meta[property="og:title"]');
-    if (ogTitle != null) {
-      var title = ogTitle.attributes['content']?.trim() ?? '';
-      // Remove site suffix like " - 维咔VikACG[V站]"
-      final dashIndex = title.lastIndexOf(' - ');
-      if (dashIndex > 0) {
-        title = title.substring(0, dashIndex).trim();
-      }
-      metadata.title = title.isEmpty ? null : title;
-    }
-    metadata.title ??= document.querySelector('title')?.text.trim();
-
-    // Extract tags and series from title brackets like [SLG/中文]
-    if (metadata.title != null) {
-      final bracketMatch = RegExp(r'\[([^\]]+)\]').firstMatch(metadata.title!);
-      if (bracketMatch != null) {
-        final parts = bracketMatch.group(1)!.split('/');
-        final tagList =
-            parts.map((p) => p.trim()).where((p) => p.isNotEmpty).toList();
-        if (tagList.isNotEmpty) {
-          metadata.series = normalizeSeries(tagList.first); // e.g. "SLG"
-        }
-        metadata.tags = tagList;
-      }
-
-      // Remove all bracket parts from title
-      metadata.title = metadata.title!
-          .replaceAll(RegExp(r'【[^】]*】'), '')
-          .replaceAll(RegExp(r'\[[^\]]*\]'), '')
-          .trim();
-    }
-
-    // Extract version from title
-    if (metadata.title != null) {
-      final versionMatch = RegExp(
-              r'(?:[Vv](?:er(?:sion)?)?|build)\s*(\d[\w.]*)',
-              caseSensitive: false)
-          .firstMatch(metadata.title!);
-      if (versionMatch != null) {
-        metadata.version = 'V${versionMatch.group(1)}';
-        metadata.title = removeVersionFromTitle(metadata.title!);
-      }
-    }
-
-    // Description from og:description or meta description
-    final ogDesc = document.querySelector('meta[property="og:description"]') ??
-        document.querySelector('meta[name="description"]');
-    if (ogDesc != null) {
-      metadata.intro = ogDesc.attributes['content']?.trim();
-    }
-
-    // Extract tags from article:tag meta tags
-    final tagMetas = document.querySelectorAll('meta[property="article:tag"]');
-    for (final meta in tagMetas) {
-      final tag = meta.attributes['content']?.trim() ?? '';
-      if (tag.isNotEmpty && !metadata.tags.contains(tag)) {
-        metadata.tags = [...metadata.tags, tag];
-      }
-    }
-
-    // Also extract tags from rendered tag links a[href^="/post/tag/"]
-    final tagLinks = document.querySelectorAll('a[href^="/post/tag/"]');
-    for (final a in tagLinks) {
-      var tag = a.text.trim();
-      if (tag.startsWith('#')) {
-        tag = tag.substring(1).trim();
-      }
-      if (tag.isNotEmpty && !metadata.tags.contains(tag)) {
-        metadata.tags = [...metadata.tags, tag];
-      }
-    }
-
-    // Extract images
-    final imageUrls = <String>[];
-
-    // Cover image from og:image
-    final ogImage = document.querySelector('meta[property="og:image"]');
-    if (ogImage != null) {
-      final imgUrl = ogImage.attributes['content'];
-      if (imgUrl != null && imgUrl.isNotEmpty) {
-        imageUrls.add(imgUrl);
-      }
-    }
-
-    // Content images from img.render-arco-image and div.arco-image img
-    final contentImages = document.querySelectorAll(
-      'img.render-arco-image, div.arco-image img',
-    );
-    for (final img in contentImages) {
-      final src = img.attributes['src'] ?? '';
-      if (src.isNotEmpty && !imageUrls.contains(src)) {
-        imageUrls.add(src);
-      }
-    }
-    metadata.imageUrls = imageUrls;
-
-    // Extract game intro from rendered content paragraphs
-    final contentContainer = _findContentContainer(document);
-    final paragraphs = contentContainer.querySelectorAll('p, div.arco-image');
-    final introBuffer = StringBuffer();
-    bool collecting = false;
-    bool foundStartMarker = false;
-
-    // Pre-scan: if any paragraph has images, start collecting from beginning
-    bool hasImages = false;
-    for (final p in paragraphs) {
-      if (p.querySelector('img') != null) {
-        hasImages = true;
-        break;
-      }
-    }
-    if (hasImages) {
-      collecting = true;
-      foundStartMarker = true;
-    }
-
-    for (final p in paragraphs) {
-      final imgEl = p.querySelector('img');
-      if (imgEl != null) {
-        final src = imgEl.attributes['src'] ?? '';
-        if (src.isNotEmpty) {
-          introBuffer.writeln('[图片:$src]');
-          foundStartMarker = true;
-          collecting = true;
-        }
-        continue;
-      }
-      final text = _elementText(p).trim();
-      if (_isCopyrightText(text)) continue;
-      if (RegExp(r'^网页链接\(.+\)$').hasMatch(text)) continue;
-      if (RegExp(r'^游戏(?:介绍|内容|概述)[：:]\s*').hasMatch(text)) {
-        collecting = true;
-        foundStartMarker = true;
-        final afterMarker = text.replaceFirst(
-          RegExp(r'^游戏(?:介绍|内容|概述)[：:]\s*'),
-          '',
-        );
-        if (afterMarker.isNotEmpty) {
-          introBuffer.writeln(afterMarker);
-        }
-        continue;
-      }
-      if (collecting) {
-        if (text.contains('游戏特点') ||
-            text.contains('更新内容') ||
-            RegExp(r'^下载(?:链接|地址)?[：:]?\s*$').hasMatch(text) ||
-            RegExp(r'^链接[：:]?\s*$').hasMatch(text)) {
-          collecting = false;
-          continue;
-        }
-        if (text.isNotEmpty && !_containsUnzipCode(text)) {
-          introBuffer.writeln(text);
-        }
-      }
-    }
-    // Fallback: if no start marker found, collect all text before first stop marker
-    if (!foundStartMarker) {
-      for (final p in paragraphs) {
-        final imgEl = p.querySelector('img');
-        if (imgEl != null) {
-          final src = imgEl.attributes['src'] ?? '';
-          if (src.isNotEmpty) introBuffer.writeln('[图片:$src]');
-          continue;
-        }
-        final text = _elementText(p).trim();
-        if (_isCopyrightText(text)) continue;
-        if (RegExp(r'^网页链接\(.+\)$').hasMatch(text)) continue;
-        if (text.contains('游戏特点') ||
-            text.contains('更新内容') ||
-            RegExp(r'^下载(?:链接|地址)?[：:]?\s*$').hasMatch(text) ||
-            RegExp(r'^链接[：:]?\s*$').hasMatch(text)) {
-          break;
-        }
-        if (text.isNotEmpty && !_containsUnzipCode(text))
-          introBuffer.writeln(text);
-      }
-    }
-    if (introBuffer.isNotEmpty) {
-      final collected = introBuffer.toString().trim();
-      // Prefer paragraph-collected intro over meta description if it's longer
-      if (metadata.intro == null ||
-          metadata.intro!.isEmpty ||
-          collected.length > metadata.intro!.length) {
-        metadata.intro = collected;
-      }
-    }
-
-    // Extract unzip code from content container
-    final contentText = _elementText(contentContainer);
-    final unzipMatch = RegExp(
-            r'(?:默认)?解压(?:码|密码)[：:]?\s*(.{1,50})|(?<!提取)密码[：:]?\s*(\S+)',
-            multiLine: true)
-        .firstMatch(contentText);
-    if (unzipMatch != null) {
-      final unzipCode =
-          (unzipMatch.group(1) ?? unzipMatch.group(2))?.trim() ?? '';
-      if (unzipCode.isNotEmpty) {
-        if (metadata.downloadUrl != null && metadata.downloadUrl!.isNotEmpty) {
-          metadata.downloadUrl = '${metadata.downloadUrl}\n解压码: $unzipCode';
-        } else {
-          metadata.downloadUrl = '解压码: $unzipCode';
-        }
-      }
-    }
-
-    return metadata;
-  }
+  GameMetadata parse(Document document, String url) =>
+      GameMetadata.fromGameInfo(parseGameInfo(document, url), sourceUrl: url);
 }
 
 /// Register all site parsers into the ParserRegistry.

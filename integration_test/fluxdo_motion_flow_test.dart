@@ -171,7 +171,7 @@ void main() {
     await tester.tap(origin.first);
     await settle();
     final viewer = find.byWidgetPredicate(
-        (widget) => widget.runtimeType.toString() == '_ImageViewerDialog');
+        (widget) => widget.runtimeType.toString() == 'DetailImageViewerDialog');
     expect(find.descendant(of: viewer, matching: find.text('1 / 2')),
         findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);

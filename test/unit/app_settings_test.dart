@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgame_manager/core/utils/app_settings.dart';
@@ -67,6 +68,24 @@ void main() {
     expect(reloaded.getInt('second'), 2);
     expect(reloaded.getInt('sequence'), 2);
     expect(reloaded.getBool('instant'), true);
+  });
+
+  test('加载时清除旧扫描指纹，同时保留普通偏好并避免继续写入设置文件', () async {
+    await File(tempSettingsPath).writeAsString(jsonEncode({
+      'scan_metadata_fingerprints_v1':
+          jsonEncode({'C:\\library\\game': '旧缓存值'}),
+      'theme_mode': 'dark',
+    }));
+
+    final settings = await AppSettings.loadFromFileForTest(tempSettingsPath);
+    await settings.flush();
+    final saved =
+        jsonDecode(await File(tempSettingsPath).readAsString()) as Map;
+
+    expect(settings.getString('theme_mode'), 'dark');
+    expect(saved['theme_mode'], 'dark');
+    expect(saved.containsKey('scan_metadata_fingerprints_v1'), isFalse);
+    expect(saved.length, 1);
   });
 
   tearDown(() async {

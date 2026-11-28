@@ -1,7 +1,9 @@
-import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
-import 'app_logger.dart';
+import 'package:ffi/ffi.dart';
+import 'package:win32/win32.dart' as win32;
 
 class RunningProcess {
   final int pid;
@@ -9,30 +11,13 @@ class RunningProcess {
   final String name;
   final String? executablePath;
 
-  const RunningProcess({
-    required this.pid,
-    required this.name,
-    this.parentPid,
-    this.executablePath,
-  });
-
-  factory RunningProcess.fromWindowsMap(Map<String, dynamic> map) {
-    return RunningProcess(
-      pid: _asInt(map['ProcessId']) ?? 0,
-      parentPid: _asInt(map['ParentProcessId']),
-      name: map['Name']?.toString() ?? '',
-      executablePath: map['ExecutablePath']?.toString(),
-    );
-  }
+  const RunningProcess(
+      {required this.pid,
+      required this.name,
+      this.parentPid,
+      this.executablePath});
 
   String get normalizedName => name.toLowerCase();
-
-  static int? _asInt(Object? value) {
-    if (value == null) return null;
-    if (value is int) return value;
-    if (value is num) return value.toInt();
-    return int.tryParse(value.toString());
-  }
 }
 
 abstract class ProcessProbe {
@@ -41,72 +26,101 @@ abstract class ProcessProbe {
 
 class WindowsProcessProbe implements ProcessProbe {
   const WindowsProcessProbe();
-  static const _logTag = 'WindowsProcessProbe';
 
   @override
-  Future<List<RunningProcess>> snapshot() async {
-    if (!Platform.isWindows) {
-      AppLogger.instance.warning(_logTag, '当前平台不是 Windows，进程快照返回空列表');
-      return const [];
-    }
-
-    late final ProcessResult result;
-    try {
-      result = await Process.run(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-Command',
-          'Get-CimInstance Win32_Process | '
-              'Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | '
-              'ConvertTo-Json -Compress',
-        ],
-      );
-    } catch (e, stackTrace) {
-      AppLogger.instance
-          .error(_logTag, '进程快照查询失败：无法启动 powershell.exe', e, stackTrace);
-      return const [];
-    }
-
-    if (result.exitCode != 0) {
-      AppLogger.instance.warning(
-        _logTag,
-        '进程快照查询失败：exitCode=${result.exitCode}, stderr=${result.stderr}',
-      );
-      return const [];
-    }
-
-    final output = result.stdout.toString().trim();
-    if (output.isEmpty) {
-      AppLogger.instance.warning(_logTag, '进程快照查询结果为空');
-      return const [];
-    }
-
-    try {
-      final decoded = jsonDecode(output);
-      if (decoded is List) {
-        return decoded
-            .whereType<Map>()
-            .map((item) =>
-                RunningProcess.fromWindowsMap(Map<String, dynamic>.from(item)))
-            .where((process) => process.pid > 0 && process.name.isNotEmpty)
-            .toList();
-      }
-      if (decoded is Map) {
-        final process =
-            RunningProcess.fromWindowsMap(Map<String, dynamic>.from(decoded));
-        return process.pid > 0 && process.name.isNotEmpty
-            ? [process]
-            : const [];
-      }
-    } catch (e, stackTrace) {
-      AppLogger.instance.error(_logTag, '进程快照 JSON 解析失败', e, stackTrace);
-      return const [];
-    }
-
-    AppLogger.instance.warning(_logTag, '进程快照 JSON 格式异常：既不是数组也不是对象');
-    return const [];
-  }
+  Future<List<RunningProcess>> snapshot() => Platform.isWindows
+      ? Isolate.run(_windowsSnapshot)
+      : Future.value(const <RunningProcess>[]);
 }
+
+// 对应 Windows SDK 的 PROCESSENTRY32W，指针大小字段随 ABI 对齐。
+final class _ProcessEntry extends Struct {
+  @Uint32()
+  external int size;
+  @Uint32()
+  external int usage;
+  @Uint32()
+  external int pid;
+  @UintPtr()
+  external int defaultHeap;
+  @Uint32()
+  external int module;
+  @Uint32()
+  external int threads;
+  @Uint32()
+  external int parentPid;
+  @Int32()
+  external int basePriority;
+  @Uint32()
+  external int flags;
+  @Array(260)
+  external Array<Uint16> name;
+}
+
+typedef _NextNative = Int32 Function(IntPtr, Pointer<_ProcessEntry>);
+typedef _Next = int Function(int, Pointer<_ProcessEntry>);
+
+List<RunningProcess> _windowsSnapshot() => using((arena) {
+      final kernel = DynamicLibrary.open('kernel32.dll');
+      final createSnapshot = kernel.lookupFunction<
+          IntPtr Function(Uint32, Uint32),
+          int Function(int, int)>('CreateToolhelp32Snapshot');
+      final first = kernel.lookupFunction<_NextNative, _Next>('Process32FirstW',
+          isLeaf: true);
+      final next = kernel.lookupFunction<_NextNative, _Next>('Process32NextW',
+          isLeaf: true);
+      final lastError = kernel
+          .lookupFunction<Uint32 Function(), int Function()>('GetLastError',
+              isLeaf: true);
+      lastError();
+      const snapshotProcesses = 2;
+      final handle = createSnapshot(snapshotProcesses, 0);
+      if (handle == win32.INVALID_HANDLE_VALUE) {
+        throw OSError('无法取得进程快照', lastError());
+      }
+      try {
+        final entry = arena<_ProcessEntry>()
+          ..ref.size = sizeOf<_ProcessEntry>();
+        const pathCapacity = 32768;
+        final buffer = arena<Uint16>(pathCapacity).cast<Utf16>();
+        final length = arena<Uint32>();
+        final processes = <RunningProcess>[];
+        var found = first(handle, entry);
+        if (found == 0) throw OSError('无法读取进程快照', lastError());
+        while (found != 0) {
+          final info = entry.ref;
+          if (info.pid > 0) {
+            final units = <int>[];
+            for (int index = 0; index < 260 && info.name[index] != 0; index++) {
+              units.add(info.name[index]);
+            }
+            String? fullPath;
+            final process = win32.OpenProcess(
+                win32.PROCESS_QUERY_LIMITED_INFORMATION, 0, info.pid);
+            if (process != 0) {
+              try {
+                length.value = pathCapacity;
+                if (win32.QueryFullProcessImageName(
+                        process, 0, buffer, length) !=
+                    0) {
+                  fullPath = buffer.toDartString(length: length.value);
+                }
+              } finally {
+                win32.CloseHandle(process);
+              }
+            }
+            processes.add(RunningProcess(
+                pid: info.pid,
+                parentPid: info.parentPid,
+                name: String.fromCharCodes(units),
+                executablePath: fullPath));
+          }
+          found = next(handle, entry);
+        }
+        final end = lastError();
+        if (end != win32.ERROR_NO_MORE_FILES) throw OSError('进程快照读取中断', end);
+        return processes;
+      } finally {
+        win32.CloseHandle(handle);
+      }
+    });

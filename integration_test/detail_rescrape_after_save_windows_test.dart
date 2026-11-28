@@ -114,6 +114,11 @@ void main() {
         scrapedTitle: '原自动名称',
         sourceUrl: 'http://127.0.0.1:${server.port}/old'));
     final game = (await repository.getGameById(id))!;
+    await GameDataPaths.ensureDataDir(folder.path);
+    await GameDataPaths.sourceUrlFile(folder.path)
+        .writeAsString(game.sourceUrl!);
+    await GameDataPaths.metadataFile(folder.path)
+        .writeAsString('{"source_url":"${game.sourceUrl}"}');
     late ProviderContainer container;
     final savingRepository =
         failSave ? _FailingSaveRepository(database) : repository;
@@ -141,15 +146,32 @@ void main() {
           tester,
           () =>
               find.text('立即刮削').evaluate().isNotEmpty ||
-              find.textContaining('保存失败').evaluate().isNotEmpty ||
+              find
+                  .byKey(const ValueKey('detail-save-error'))
+                  .evaluate()
+                  .isNotEmpty ||
               _editEnabled(tester));
       if (failSave) {
         await _waitFor(
-            tester, () => find.textContaining('保存失败').evaluate().isNotEmpty);
+            tester,
+            () => find
+                .byKey(const ValueKey('detail-save-error'))
+                .evaluate()
+                .isNotEmpty);
         expect(find.text('立即刮削'), findsNothing);
         expect(requests, 0);
+        expect(
+            tester
+                .widget<TextField>(find.byWidgetPredicate((widget) =>
+                    widget is TextField &&
+                    widget.decoration?.hintText == '输入来源链接'))
+                .controller!
+                .text,
+            editSource(newSource));
         final unchanged = await repository.getGameById(id);
         expect(unchanged?.sourceUrl, game.sourceUrl);
+        expect(await GameDataPaths.sourceUrlFile(folder.path).readAsString(),
+            game.sourceUrl);
         expect(unchanged?.title, game.title);
         return;
       }
@@ -167,6 +189,12 @@ void main() {
         expect(saved.id, id);
         expect(saved.sourceUrl,
             editSource(newSource).trim().isEmpty ? null : game.sourceUrl);
+        if (editSource(newSource).trim().isEmpty) {
+          expect(
+              await GameDataPaths.sourceUrlFile(folder.path).exists(), isFalse);
+          expect(await GameDataPaths.metadataFile(folder.path).readAsString(),
+              isNot(contains(game.sourceUrl!)));
+        }
         return;
       }
       expect(find.text('立即刮削'), findsOneWidget);

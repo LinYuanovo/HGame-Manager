@@ -26,6 +26,9 @@ class LayoutConstants {
   // Detail page
   static const double detailAvatarSize = 180;
   static const double detailInfoPanelWidth = 320;
+  static const double detailVideoLoadingHeight = 200;
+  static const double detailVideoWidth = 800;
+  static const double detailVideoHeight = detailVideoWidth / galleryTileAspect;
   static const double reviewDialogWidth = 1120;
   static const double reviewDialogHeight = 820;
   static const double reviewSplitWidth = 880;
@@ -1377,7 +1380,6 @@ class _GlassCardState extends State<GlassCard>
   }
 
   void _setupBorderAnimation() {
-    _borderController?.removeListener(_onBorderTick);
     if (widget.enableBorderBreathing &&
         !AppMotion.reduced(context) &&
         TickerMode.valuesOf(context).enabled) {
@@ -1391,15 +1393,10 @@ class _GlassCardState extends State<GlassCard>
       _borderAnimation = Tween<double>(begin: 0.15, end: 0.35)
           .chain(CurveTween(curve: Curves.easeInOut))
           .animate(_borderController!);
-      _borderController!.addListener(_onBorderTick);
     } else {
       _borderController?.stop();
       _borderAnimation = null;
     }
-  }
-
-  void _onBorderTick() {
-    if (mounted) setState(() {});
   }
 
   @override
@@ -1446,60 +1443,68 @@ class _GlassCardState extends State<GlassCard>
                 child: AppControlScale(
                   pressed: _isPressed && widget.onTap != null,
                   hovered: _isHovered && widget.enableHoverEffect,
-                  child: AnimatedContainer(
-                    duration:
-                        AppMotion.duration(context, GlassConstants.animFast),
-                    curve: GlassConstants.animCurve,
-                    margin: widget.margin,
-                    padding: widget.padding,
-                    decoration: BoxDecoration(
-                      color: widget.color ??
-                          (isDark
-                              ? (_isHovered
-                                  ? AppTheme.darkSurfaceColor
-                                      .withValues(alpha: 0.88)
-                                  : AppTheme.darkSurfaceColor
-                                      .withValues(alpha: 0.65))
-                              : (_isHovered
-                                  ? Colors.white.withValues(alpha: 0.88)
-                                  : Colors.white.withValues(alpha: 0.65))),
-                      borderRadius: BorderRadius.circular(widget.borderRadius),
-                      border: Border.all(
-                        color: _isHovered || _isFocused
-                            ? AppTheme.getPrimaryColor(context)
-                                .withValues(alpha: 0.25)
-                            : widget.enableBorderBreathing
-                                ? AppTheme.getPrimaryColor(context).withValues(
-                                    alpha: _borderAnimation?.value ?? 0.35)
-                                : (isDark
-                                    ? AppTheme.darkGlassBorderWhite
-                                        .withValues(alpha: 0.35)
-                                    : Colors.white.withValues(alpha: 0.35)),
-                        width: 1,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: _isHovered
-                              ? AppTheme.getPrimaryColor(context)
-                                  .withValues(alpha: 0.12)
-                              : Colors.black
-                                  .withValues(alpha: isDark ? 0.2 : 0.05),
-                          blurRadius: _isHovered ? 28 : 16,
-                          spreadRadius: _isHovered ? 2 : 1,
-                          offset: Offset(0, _isHovered ? 6 : 4),
-                        ),
-                        BoxShadow(
-                          color: (_isHovered
-                                  ? AppTheme.getSecondaryColor(context)
-                                  : AppTheme.getPrimaryColor(context))
-                              .withValues(alpha: _isHovered ? 0.06 : 0.03),
-                          blurRadius: _isHovered ? 50 : 40,
-                          spreadRadius: 0,
-                          offset: const Offset(0, 10),
-                        ),
-                      ],
-                    ),
+                  child: AnimatedBuilder(
+                    animation: _borderAnimation ??
+                        const AlwaysStoppedAnimation<double>(0.35),
                     child: widget.child,
+                    builder: (context, content) => AnimatedContainer(
+                      duration:
+                          AppMotion.duration(context, GlassConstants.animFast),
+                      curve: GlassConstants.animCurve,
+                      margin: widget.margin,
+                      padding: widget.padding,
+                      decoration: BoxDecoration(
+                        color: widget.color ??
+                            (isDark
+                                ? (_isHovered
+                                    ? AppTheme.darkSurfaceColor
+                                        .withValues(alpha: 0.88)
+                                    : AppTheme.darkSurfaceColor
+                                        .withValues(alpha: 0.65))
+                                : (_isHovered
+                                    ? Colors.white.withValues(alpha: 0.88)
+                                    : Colors.white.withValues(alpha: 0.65))),
+                        borderRadius:
+                            BorderRadius.circular(widget.borderRadius),
+                        border: Border.all(
+                          color: _isHovered || _isFocused
+                              ? AppTheme.getPrimaryColor(context).withValues(
+                                  alpha: 0.25)
+                              : widget.enableBorderBreathing
+                                  ? AppTheme.getPrimaryColor(context)
+                                      .withValues(
+                                          alpha:
+                                              _borderAnimation?.value ?? 0.35)
+                                  : (isDark
+                                      ? AppTheme.darkGlassBorderWhite
+                                          .withValues(alpha: 0.35)
+                                      : Colors.white.withValues(alpha: 0.35)),
+                          width: 1,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: _isHovered
+                                ? AppTheme.getPrimaryColor(context)
+                                    .withValues(alpha: 0.12)
+                                : Colors.black
+                                    .withValues(alpha: isDark ? 0.2 : 0.05),
+                            blurRadius: _isHovered ? 28 : 16,
+                            spreadRadius: _isHovered ? 2 : 1,
+                            offset: Offset(0, _isHovered ? 6 : 4),
+                          ),
+                          BoxShadow(
+                            color: (_isHovered
+                                    ? AppTheme.getSecondaryColor(context)
+                                    : AppTheme.getPrimaryColor(context))
+                                .withValues(alpha: _isHovered ? 0.06 : 0.03),
+                            blurRadius: _isHovered ? 50 : 40,
+                            spreadRadius: 0,
+                            offset: const Offset(0, 10),
+                          ),
+                        ],
+                      ),
+                      child: content,
+                    ),
                   ),
                 ),
               ),

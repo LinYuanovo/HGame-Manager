@@ -1,0 +1,15 @@
+name: Repository Hygiene
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tracked files and credential literals
+        shell: pwsh
+        run: ./tools/check_repository_hygiene.ps1

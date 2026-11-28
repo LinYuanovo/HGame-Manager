@@ -10,9 +10,11 @@ import 'core/utils/app_settings.dart';
 import 'core/providers/providers.dart';
 import 'core/services/app_logger.dart';
 import 'core/services/app_data_migration_service.dart';
+import 'core/services/cleared_state_migration_service.dart';
 import 'core/services/app_update_service.dart';
 import 'core/services/play_time_tracker.dart';
 import 'core/utils/app_version.dart';
+import 'core/repositories/game_repository.dart';
 import 'ui/controllers/window_controller.dart';
 import 'ui/pages/home_page.dart';
 import 'ui/theme/app_theme.dart';
@@ -61,6 +63,16 @@ Future<void> main(List<String> args) async {
           'Startup', '数据目录迁移检查完成: elapsedMs=${startup.elapsedMilliseconds}');
     }
     final prefs = await AppSettings.load();
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      try {
+        await ClearedStateMigrationService(
+          repository: GameRepository(),
+          settings: prefs,
+        ).migrateIfNeeded();
+      } catch (error, stackTrace) {
+        log.error('Startup', '通关状态迁移失败，继续启动', error, stackTrace);
+      }
+    }
     log.info('Startup', '设置加载完成: elapsedMs=${startup.elapsedMilliseconds}');
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       windowController = WindowController(prefs);

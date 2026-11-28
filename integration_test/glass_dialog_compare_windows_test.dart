@@ -48,7 +48,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1200, 760));
 
     final captureKey = GlobalKey();
-    const outDir = 'docs/validation/images';
+    const outDir = 'build/test-artifacts/dialog-compare';
 
     Future<void> capture(String fileName) async {
       await tester.pumpAndSettle();

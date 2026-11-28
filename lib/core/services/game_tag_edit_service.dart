@@ -9,6 +9,7 @@ import '../utils/path_reference_rewriter.dart';
 import 'app_logger.dart';
 import 'cleared_metadata_backup_service.dart';
 import 'folder_move_progress.dart';
+import 'folder_rename_service.dart';
 import 'folder_transfer_service.dart';
 
 /// 保存游戏标签，同时保持目录元数据与数据库一致。
@@ -34,7 +35,7 @@ class GameTagEditService {
         GamePathUtils.comparisonKey(game.path)) {
       final stored = await repository.getStoredGameByPath(storedPath);
       final backupPath = stored?.isCleared == true
-          ? await repository.findBackupPathForGame(stored!)
+          ? await repository.findBackupPathForGame(stored!, forMutation: true)
           : null;
       if (backupPath == null ||
           GamePathUtils.comparisonKey(backupPath) !=
@@ -96,6 +97,51 @@ class GameTagEditService {
     }
     await _saveDirectoryGame(updated, metadataChanges);
     return await repository.getGameById(game.id!) ?? updated;
+  }
+
+  Future<({Game saved, String? warning})> saveDetails({
+    required Game previous,
+    required Game edited,
+    required List<Tag> tags,
+    required Map<String, dynamic> metadataChanges,
+    required String? destinationPath,
+    required String? sourceUrl,
+    required String? missingOriginalPath,
+  }) async {
+    final saved = await saveTags(edited, tags,
+        metadataChanges: metadataChanges, destinationPath: destinationPath);
+    String? warning;
+    if (destinationPath != null) {
+      try {
+        await FolderRenameService(gameRepository: repository)
+            .syncRelatedBackupName(previous, saved);
+      } catch (error, stack) {
+        AppLogger.instance.error('GameTags', '关联备份同步失败', error, stack);
+        warning = '游戏资料已保存，关联备份未能同步，请手动核对';
+      }
+    }
+    try {
+      final recordPath = missingOriginalPath ?? saved.path;
+      if (await Directory(recordPath).exists()) {
+        if (sourceUrl == null) {
+          for (final file in [
+            GameDataPaths.sourceUrlFile(recordPath),
+            GameDataPaths.legacySourceUrlFile(recordPath),
+          ]) {
+            if (await file.exists()) await file.delete();
+          }
+        } else {
+          await GameDataPaths.ensureDataDir(recordPath);
+          await GameDataPaths.sourceUrlFile(recordPath)
+              .writeAsString(sourceUrl, flush: true);
+        }
+      }
+    } catch (error, stack) {
+      AppLogger.instance.error('GameTags', '来源文件未同步', error.runtimeType, stack);
+      warning =
+          warning == null ? '游戏资料已保存，来源文件未同步，请检查游戏目录' : '游戏资料已保存，请核对来源文件和关联备份';
+    }
+    return (saved: saved, warning: warning);
   }
 
   Future<Game> _saveDirectoryGame(

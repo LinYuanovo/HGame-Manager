@@ -34,7 +34,6 @@ class MetadataTranslationService {
     return createProxyClient(
       proxyMode: settings.getString('proxy_mode'),
       proxyUrl: settings.getString('proxy_url'),
-      allowInvalidCertificates: false,
     );
   }
 

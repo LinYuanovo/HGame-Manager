@@ -117,37 +117,62 @@ Future<String?> readWindowsSystemProxy() async {
   }
 }
 
-Future<http.Client> createProxyClient(
-    {String? proxyMode,
-    String? proxyUrl,
-    bool allowInvalidCertificates = true}) async {
-  final mode = proxyMode ?? 'none';
+Future<http.Client> createProxyClient({
+  String? proxyMode,
+  String? proxyUrl,
+  bool autoUncompress = true,
+}) async {
+  return _createProxyClient(
+    proxyMode: proxyMode ?? 'none',
+    proxyUrl: proxyUrl,
+    autoUncompress: autoUncompress,
+    systemProxyLookup: readWindowsSystemProxy,
+    environmentProxyFinder: HttpClient.findProxyFromEnvironment,
+  );
+}
+
+@visibleForTesting
+Future<http.Client> createProxyClientForTesting({
+  String? proxyMode,
+  String? proxyUrl,
+  bool autoUncompress = true,
+  required Future<String?> Function() systemProxyLookup,
+  required String Function(Uri) environmentProxyFinder,
+}) =>
+    _createProxyClient(
+      proxyMode: proxyMode ?? 'none',
+      proxyUrl: proxyUrl,
+      autoUncompress: autoUncompress,
+      systemProxyLookup: systemProxyLookup,
+      environmentProxyFinder: environmentProxyFinder,
+    );
+
+Future<http.Client> _createProxyClient({
+  required String proxyMode,
+  String? proxyUrl,
+  bool autoUncompress = true,
+  required Future<String?> Function() systemProxyLookup,
+  required String Function(Uri) environmentProxyFinder,
+}) async {
+  final mode = proxyMode;
+  final httpClient = HttpClient()..autoUncompress = autoUncompress;
 
   if (mode == 'none') {
+    httpClient.findProxy = (_) => 'DIRECT';
     AppLogger.instance.info('Proxy', 'No proxy configured');
-    final httpClient = HttpClient()..autoUncompress = true;
-    return IOClient(httpClient);
-  }
-
-  final httpClient = HttpClient()..autoUncompress = true;
-
-  if (mode == 'system') {
-    final systemProxy = await readWindowsSystemProxy();
+  } else if (mode == 'system') {
+    final systemProxy = await systemProxyLookup();
     if (systemProxy != null) {
       httpClient.findProxy = (uri) => 'PROXY $systemProxy';
       AppLogger.instance.info('Proxy', '使用系统代理');
     } else {
-      httpClient.findProxy = HttpClient.findProxyFromEnvironment;
+      httpClient.findProxy = environmentProxyFinder;
       AppLogger.instance.warning('Proxy',
           'System proxy not set, falling back to environment variables');
     }
   } else if (mode == 'custom' && proxyUrl != null && proxyUrl.isNotEmpty) {
     httpClient.findProxy = (uri) => 'PROXY $proxyUrl';
     AppLogger.instance.info('Proxy', '使用自定义代理');
-  }
-
-  if (allowInvalidCertificates) {
-    httpClient.badCertificateCallback = (cert, host, port) => true;
   }
 
   return IOClient(httpClient);

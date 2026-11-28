@@ -28,8 +28,8 @@ export default defineConfig({
   description: '基于 Flutter 开发的 Windows 本地 HGame 管理器 —— 使用文档与图文教程',
   cleanUrls: true,
   lastUpdated: true,
-  // 历史审阅与工作记录留在仓库中，不作为当前使用指南发布或参与搜索
-  srcExclude: ['dark-theme-preview.html', 'superpowers/**', 'reviews/**', 'work/**', 'validation/**', 'development/*-plan.md', 'development/*-handoff.md'],
+  // 本地审阅、验收和工作记录不发布为使用指南，也不参与搜索
+  srcExclude: ['dark-theme-preview.html', 'superpowers/**', 'reviews/**', 'work/**', 'validation/**', 'design/**', 'development/*-plan.md', 'development/*-handoff.md'],
 
   head: [
     ['link', { rel: 'icon', type: 'image/png', href: '/HGame-Manager/logo.png' }],

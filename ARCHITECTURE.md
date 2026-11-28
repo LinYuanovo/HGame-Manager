@@ -49,6 +49,7 @@ lib/
 │   │   ├── game_tag_edit_service.dart # 资料、标签和同步改名
 │   │   ├── metadata_translation_service.dart # 元信息翻译与原文快照
 │   │   ├── database_backup_service.dart # 数据库快照与还原
+│   │   ├── database_backup_workflow_service.dart # 整库备份归档与恢复编排
 │   │   ├── backup_service.dart  # 游戏存档备份与还原
 │   │   ├── app_data_migration_service.dart # 应用数据迁移
 │   │   ├── webdav_service.dart  # WebDAV 同步服务
@@ -364,7 +365,7 @@ enum NavRoute {
 ### SavePathService
 - 自动扫描游戏存档位置
 - 已玩、通关页分别快照自己的 Provider 候选；`scanGameSavePaths` 将显式选择限制为候选交集，区分本体、仅备份、已有位置和新发现，按游戏 ID 写回。扫描过程中目录或已保存位置改变时，不用先前的探测结果覆盖它。
-- 首次升级和读取通关页共用 `ClearedGamePathUtils.isClearedMigrationPath` 推断旧记录：旧 `Cleared` 路径段或已配置的通关根目录才是依据；普通库的 `Backup` 路径段不等于通关。迁移不反向清除已标记的状态。
+- `ClearedStateMigrationService` 在主窗启动及保存通关根目录变化后检查旧状态；迁移完成后记录版本与根目录集合，重复执行不再写入。`clearedGamesProvider` 只读取记录与本地目录，以记录 ID 区分同名游戏，展示备份不会改写本体路径。旧 `Cleared` 路径段或已配置的通关根目录用于识别待迁移记录；迁移不反向清除已有通关标记。
 - 基于 AppData\LocalLow 和 AppData\Local 目录
 - 智能识别游戏名（排除引擎 EXE）
 - 置信度评分排序
@@ -376,7 +377,8 @@ enum NavRoute {
 - 自动检测并导入"存档"文件夹
 - 备份重命名和批量删除
 - 还原前先读取并校验 ZIP，再创建「还原前备份」；保护备份失败时停止覆盖
-- 检查解压路径、链接、CRC 与 500 MiB 大小限制，防止越界写入；写盘失败不保证逐文件回滚，可使用保护备份恢复
+- 检查 ZIP 路径、本地成员头、链接、CRC、条目数及压缩/展开大小；解码和编码在后台 isolate 中分块处理，单条目不整块驻留内存
+- 存档恢复按文件暂存原内容并安装；中途失败会逆序恢复已覆盖文件、删除新增文件和新建目录。回滚本身失败时保留恢复目录并记录位置；成功恢复仍保留未列出的现有文件
 
 ### FolderRenameService / ClearedMetadataBackupService
 - 前者按可配置规则组合游戏 ID、厂商、系列、标题和版本，过滤非法目录名，并调用共享搬运服务
@@ -402,11 +404,12 @@ enum NavRoute {
 - 写库失败时尝试回滚，瞬时锁冲突自动重试 2 次；回滚未完成时报告文件实际位置和清理提示
 - 搬运失败/取消时数据库保持不变
 
-### DatabaseBackupService
-- 本地导出和 WebDAV 备份共用 `VACUUM INTO` 一致性数据库快照，包含 WAL 中已经提交的记录
-- 导入前检查 SQLite 完整性、核心表、版本与设置格式，保留原文件直到数据库和图片处理全部成功
-- 导入失败回滚数据库与设置；回滚失败保留恢复目录并报出位置
-- `DatabaseHelper.runMaintenance` 阻止新的数据库访问跨越替换阶段；文件系统与 SQLite 之间仍不具备断电原子性
+### DatabaseBackupWorkflowService / DatabaseBackupService
+- 本地与 WebDAV 备份共用归档流程；本地包可嵌入完整图片，WebDAV 包写增量清单并由传输层上传缺失图片
+- 支持纯数据库文件及含 `database.db`、可选 `settings.json` 和图片清单的 ZIP；核心成员重复、数据库缺失或格式异常时拒绝导入
+- `DatabaseBackupService` 使用 `VACUUM INTO` 取得包含已提交 WAL 记录的一致快照，替换前校验 SQLite 完整性、核心表、版本和设置格式
+- `DatabaseHelper.runMaintenance` 覆盖还原、设置重载、数据库重开与图片后处理；失败时恢复原数据库和设置，回滚失败保留恢复目录并报告位置
+- `BackupImageRecordService` 在数据库事务中替换图片路径与正文引用，并在旧备份未包含完整图片时合并仍存在的本地图片；数据库文件替换与图片文件系统操作仍不具备断电级跨资源原子性
 
 ### 列表封面
 
@@ -416,6 +419,7 @@ enum NavRoute {
 - 下载器写入及共享刮削发布同路径图片后同时失效原图和省内存缓存；列表以图片路径、图片记录 ID 和刷新状态更新组件
 
 ### ScrapeApplyService
+- 三个内置论坛解析器以 `GameInfo` 提取字段，旧接口投影为 `GameMetadata`。有可用片段但无标题时，详情入口可接收部分结果，刮削中心要求非空标题；旧接口的未知域 Generic 行为独立保留。
 - 五种刮削入口均调用 `applyScrapeResult` 完成字段合并、元数据写入、标签、配图和目录整理；Steam 单个/批量添加保留简介视频本地化
 - 手动名称同步保存到数据库和元数据，优先于重刮与翻译结果；自动名称单独保留供恢复，目录整理使用最终名称
 - 纯函数：stripVersionFromTitle、resolveCategoryName、mergeGameInfo、buildMetadataJson、buildNumberedUrlMapping
@@ -433,6 +437,7 @@ enum NavRoute {
 - 目录移动统一经 `GameMoveService` 和底层 `FolderTransferService`；尚未入库的文件夹保持未入库，同名目标与陈旧记录均拒绝覆盖。
 
 ### GameTagEditService
+- 详情保存成功后同步关联备份名和来源文件；清空来源时同时清理新旧位置的 `source_url.txt` 并清空元数据来源，避免重扫时带回旧地址。后处理失败会区分资料已保存与文件未同步。
 - 详情页直接编辑标签和全局资料编辑共用，数据库资料与标签在一个事务内保存，并同步游戏元数据。
 - 同步改名通过 `FolderTransferService` 搬运，在一次数据库事务内提交名称、标签及路径引用，失败还原元数据和目录；扫描服务同步普通标签的新增与移除。
 - 本体已删除时，标签未变的通关资料仍可编辑，并同步现有通关备份。
@@ -453,6 +458,7 @@ enum NavRoute {
 - 详情成功保存新的非空来源并重读记录后，「立即刮削」复用 `_rescrapeGame`，不会关闭详情或另起批量扫描；确认/自动保存仍取该次任务的偏好。保存资料与后续抓取分别反馈。
 
 ### WebdavService
+- 单次列表或传输操作从应用设置创建代理客户端；该操作内复用客户端并在流消费结束后关闭。下载保留手动 gzip 解码与长度校验。
 - 游戏级 WebDAV 备份文件夹管理
 - `listBackups`、`listGameFolders`、`listGameBackups` 共享 PROPFIND 状态判断；正常空目录返回空集合，失败以分类错误传给设置页、单游戏云备份页或上传预检。单游戏子目录不存在和备份根目录首次创建分别处理。
 - 模糊匹配云端游戏文件夹（双向近似匹配+置信度）
@@ -499,6 +505,8 @@ enum NavRoute {
 - `GuideInlineImage` 按游戏、图位和路径识别请求。可读取的图保留原比例和预览入口；失败仅影响该图位，用户重试时清除相应图片缓存，切换游戏后丢弃旧请求结果。
 
 ## UI 组件
+
+游玩计时由 `WindowsProcessProbe` 在后台 isolate 中调用 Windows Toolhelp，枚举进程、父 PID 和名称，并在权限允许时读取完整路径。绑定与运行时沿用 `PlayTimeTracker` 的轮询节奏；某个进程路径不可读不影响其他候选，一次快照失败也不会被当成游戏正常退出。
 
 工具页通过 `ToolLaunchService` 按记录标识跟踪启动请求与实际进程退出码。服务在页面切换时保留，启动中和运行中的同一记录不会重复启动，其他工具可独立运行。修改路径或移除记录不终止外部进程；过期的退出回调不覆盖新的启动状态。
 
@@ -567,6 +575,7 @@ class GlassConstants {
 
 ### AppSettings
 - 基于 JSON 文件的配置存储
+- `scan_metadata_cache_v2.json` 是同目录的可重建扫描缓存。指纹关联记录和元数据状态；只登记已提交或能确认跳过的结果，整库还原成功后使缓存和恢复前的扫描实例失效。旧指纹键在读取配置时移除。
 - 存储位置: `<exe_dir>/hgame_manager_data/settings.json`
 - 替代 SharedPreferences，保持数据本地化
 - 设置表单比较打开时的基线，只把更改过的键交给 `commitValues`。它与去抖自动保存、`flush`、窗口状态保存共用写入队列；先写同目录临时文件并替换原文件，成功才在内存发布表单值。写入失败向调用者报告，其他即时偏好仍保留。
@@ -605,6 +614,7 @@ class GlassConstants {
 - `auto_update_enabled` / `auto_update_frequency` / `last_successful_update_check` - 应用更新检查配置
 - `xpath_parsers` / `metadata_translation` - 自定义站点解析器与元信息翻译配置
 - `proxy_mode` / `proxy_url` / `proxy_test_url` - 网络代理模式、地址及测试目标；测试目标留空时使用 `https://www.google.com/`
+- 共享 HTTP 工厂按上述模式选择路由，HTTPS 的证书验证始终遵循客户端的受信任证书配置。系统代理查找失败而回退到环境变量时也适用。
 - `cookie_*` / `domain_*` / `webdav_*` - 站点凭据、自定义域名及 WebDAV 配置
 - `guide_window_hotkey_toggle` / `guide_window_hotkey_pin` / `guide_window_hotkey_scroll_up` / `guide_window_hotkey_scroll_down` - 攻略浮窗全局快捷键（HotKey JSON 格式）
 
@@ -620,6 +630,8 @@ class GlassConstants {
 - Steam
 
 ### 抓取流程
+
+自定义 XPath 由 `XPathEvaluator` 解析。对支持的路径、位置及属性谓词做精确匹配；语法错误交给预览显示，位置未命中时不使用相邻下标替代。
 1. 根据入口调用站点 API 或 HTTP 获取页面，必要时经内置浏览器完成验证或渲染
 2. 解析为游戏信息；五种入口根据任务开始时的设置进入确认或自动保存，再交给 `applyScrapeResult`
 3. 保存游戏信息、元数据、来源和已刮削标记，更新标签与配图
@@ -673,7 +685,7 @@ npm run docs:build     # 输出到 docs/.vitepress/dist
 - 部署工作流：`.github/workflows/deploy-docs.yml`（push 到 master 且文档、`pubspec.yaml`、Node 依赖或工作流变更时自动构建部署，也支持手动触发）
 - 线上地址：`https://linyuanovo.github.io/HGame-Manager/`
 - 本地提交和构建不会修改线上站点，相关提交推送后由工作流部署；导航版本取构建时的源码版本
-- `docs/reviews/`、`docs/work/`、`docs/superpowers/` 为历史记录，通过 `srcExclude` 排除出文档站和搜索
+- `docs/work/`、`docs/reviews/`、`docs/validation/`、`docs/design/`、`docs/superpowers/` 为本地工作资料，不纳入 Git；历史提交中的审阅记录可按提交和原路径恢复。正式行为、配置和开发约束维护在当前指南、架构与开发文档中。
 - 首次部署需在仓库 **Settings → Pages → Source** 选择 **GitHub Actions**
 
 ## 文件路径

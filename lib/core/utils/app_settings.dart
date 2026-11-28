@@ -32,7 +32,7 @@ class AppSettings {
   static const String renameRulesKey = 'rename_rules';
   static const String startupMigratedGameIdsKey =
       'startup_migrated_game_ids_v1';
-  static const String scanMetadataFingerprintsKey =
+  static const String _legacyScanMetadataFingerprintsKey =
       'scan_metadata_fingerprints_v1';
   static const String backupImagesKey = 'backup_images';
   static const String posterCoverAspectRatioKey = 'poster_cover_aspect_ratio';
@@ -63,6 +63,8 @@ class AppSettings {
   static AppSettings? _cachedInstance;
 
   AppSettings._(this._filePath);
+
+  String get dataDirectory => File(_filePath).parent.path;
 
   /// Load (or create) the settings file from disk.
   /// Returns a cached instance if one already exists.
@@ -121,6 +123,12 @@ class AppSettings {
       AppLogger.instance.error('Settings',
           '[AppSettings] Load error: ${e.runtimeType}', null, stackTrace);
       _data = {};
+    }
+    // 旧指纹可能包含尚未提交的结果，改用独立缓存时从可信状态重建。
+    if (_data.containsKey(_legacyScanMetadataFingerprintsKey)) {
+      _data.remove(_legacyScanMetadataFingerprintsKey);
+      _dirty = true;
+      await _saveToFile();
     }
   }
 

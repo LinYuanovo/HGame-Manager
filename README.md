@@ -173,7 +173,7 @@ build/windows/x64/runner/Release/hgame_manager.exe
 - **目录搬运**：显示移动进度，支持取消；同步更新相关路径，写库失败时回滚
 - **手动命名**：编辑名称时可同步重命名文件夹；重刮、翻译及重新扫描保留手动名称，需要时可恢复抓取名称
 - **路径管理**：在游戏列表右键可移动游戏文件夹；若已在资源管理器改动目录，可右键重新定位原记录，保留收藏和游玩数据
-- **通关记录**：可保留游戏信息和备份，在移走或删除本体后继续查看；已玩页和通关页各自扫描本页游戏的存档位置
+- **通关记录**：可在移走或删除本体后查看资料和备份；浏览列表保留每个版本的独立记录，移动本体后可使用「重新定位」。已玩页和通关页各自扫描本页游戏的存档位置
 
 ![游戏页面](https://raw.githubusercontent.com/LinYuanovo/pic_bed/refs/heads/main/HGame-Manager/games_page.png)
 
@@ -295,4 +295,4 @@ HGame-Manager/
 
 如果你喜欢这个项目，可以赞助支持
 
-![赞助](https://raw.githubusercontent.com/LinYuanovo/HGame-Manager/refs/heads/master/docs/guide/images/image53.png)
+![赞助](https://raw.githubusercontent.com/LinYuanovo/HGame-Manager/refs/heads/master/docs/guide/images/image53.webp)

@@ -10,7 +10,7 @@
 例如 MTool 是用 bat 启动的，那就选择 bat 文件，并不是非要 exe 文件。
 :::
 
-![导入工具](./images/image32.png)
+![导入工具](./images/image32.webp)
 
 双击工具卡片、使用键盘 `Tab` 聚焦卡片后按回车/空格，或右键菜单点击「启动该工具」即可启动工具。卡片显示「运行中」表示工具进程还未退出；切到别页再回来不会重复启动。
 
@@ -20,8 +20,8 @@
 
 1. 导入 [**LEProc.exe**](https://github.com/xupefei/Locale-Emulator/releases)（Locale-Emulator）
 
-    ![导入 LEProc.exe](./images/image45.png)
+    ![导入 LEProc.exe](./images/image45.webp)
 
 2. 打开需要转区启动的游戏详情页，右键「开始游玩」并勾选「转区启动」，后续启动该游戏会使用此设置
 
-    ![转区启动](./images/image46.png)
+    ![转区启动](./images/image46.webp)

@@ -4,6 +4,41 @@ import 'package:hgame_manager/ui/theme/app_theme.dart';
 import 'package:hgame_manager/ui/widgets/markdown_editor.dart';
 
 void main() {
+  testWidgets('呼吸边框独立更新，页面隐藏后停止调度', (tester) async {
+    var builds = 0;
+    final child = Builder(builder: (_) {
+      builds++;
+      return const Text('卡片正文');
+    });
+    Widget card({required bool visible}) => MaterialApp(
+          home: TickerMode(
+            enabled: visible,
+            child: GlassCard(enableBorderBreathing: true, child: child),
+          ),
+        );
+    await tester.pumpWidget(card(visible: true));
+    Color border() {
+      final surface = tester.widget<AnimatedContainer>(find
+          .descendant(
+            of: find.byType(GlassCard),
+            matching: find.byType(AnimatedContainer),
+          )
+          .last);
+      return ((surface.decoration! as BoxDecoration).border! as Border)
+          .top
+          .color;
+    }
+
+    final initial = border();
+    final before = builds;
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(border(), isNot(initial));
+    expect(builds, before);
+    await tester.pumpWidget(card(visible: false));
+    await tester.pumpAndSettle();
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
   testWidgets('Markdown 预览切换保持编辑区域宽度', (tester) async {
     final controller = TextEditingController(text: '# 标题\n\n预览正文');
     await tester.pumpWidget(MaterialApp(

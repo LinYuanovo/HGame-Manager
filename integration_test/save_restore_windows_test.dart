@@ -124,7 +124,11 @@ void main() {
     await tester.tap(confirm);
     await waitFor(find.textContaining('还原未完成'));
     expect(downloads, 1);
-    expect(await slot.readAsBytes(), [3]);
+    expect(await slot.readAsBytes(), [1]);
+    expect(await File(path.join(game.savePath!, 'blocked')).readAsBytes(), [2]);
+    expect(
+        await File(path.join(game.savePath!, 'blocked', 'next.dat')).exists(),
+        isFalse);
     expect(
         await File(
                 path.join(GameDataPaths.backupDir(game.path).path, '还原前备份.zip'))
