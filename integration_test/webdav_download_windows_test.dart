@@ -5,6 +5,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path/path.dart' as path;
 
 import 'package:hgame_manager/core/services/webdav_service.dart';
+import 'package:http/io_client.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -41,7 +42,7 @@ void main() {
           }
         });
         try {
-          final success = await WebdavService().downloadBackup(
+          final success = await _directService().downloadBackup(
             serverUrl: 'http://127.0.0.1:${server.port}',
             username: '',
             password: '',
@@ -65,3 +66,11 @@ void main() {
     }
   }
 }
+
+WebdavService _directService() => WebdavService(
+      clientFactory: ({required autoUncompress}) async => IOClient(
+        HttpClient()
+          ..autoUncompress = autoUncompress
+          ..findProxy = (_) => 'DIRECT',
+      ),
+    );

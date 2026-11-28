@@ -16,11 +16,11 @@
    https://www.vikacg.cc/p/567658
    ```
 
-   ![填写来源链接](./images/image1.png)
+   ![填写来源链接](./images/image1.webp)
 
 3. 将 `source_url.txt` 放在游戏启动文件（.exe）的**同级目录**，或游戏目录内的 `HGMDatas/` 下：
 
-   ![放置位置](./images/image2.png)
+   ![放置位置](./images/image2.webp)
 
 4. 回到软件，进入「刮削」页面 → 扫描游戏库 → 刮削元数据。抓取完成后，在确认表单中核对并保存结果。
 
@@ -49,39 +49,41 @@
 1. 在游戏目录下同样创建 `source_url.txt`
 2. 在软件内点击「设置」→「刮削」→「自定义解析器」→「添加站点」，弹出页面如下：
 
-![添加站点](./images/image3.png)
+![添加站点](./images/image3.webp)
 
 ### Step 1 - 填写域名
 
 打开帖子页面，复制浏览器地址栏中 `http://` 后面的域名部分（如 `acgcu.com`），粘贴到自定义解析器的「域名」栏。
 
-![填写域名](./images/image4.png)
+![填写域名](./images/image4.webp)
 
 ### Step 2 - 获取 Cookie
 
 在帖子页面按 <kbd>F12</kbd> 打开开发者工具 → 点击「网络」→ 点击「文档」（或者是 document）→ 刷新页面。在请求列表中点击任意一条请求，复制其 Cookie 值，粘贴到软件的 Cookie 栏。
 
-![打开开发者工具](./images/image5.png)
+![打开开发者工具](./images/image5.webp)
 
-![复制 Cookie](./images/image6.png)
+![复制 Cookie](./images/image6.webp)
 
 ### Step 3 - 获取标题 XPath
 
 点击开发者工具左上角的「选择元素」按钮，然后点击帖子标题。在右侧代码区域找到高亮（灰色）的那段代码，右键 → 复制 → 复制完整 XPath，粘贴到「标题 XPath」栏。
 
-![复制标题 XPath](./images/image7.png)
+![复制标题 XPath](./images/image7.webp)
+
+如果页面有稳定的属性，优先用它来定位，例如 `//h1[@id="post-title"]` 或 `//h1[contains(@class, "article-title")]`。解析器支持 `/`、`//`、元素名、`*`、正整数下标、属性等值及 `contains(@属性, '文字')`。提取图片地址时可在路径末尾加 `/@src`。保存前使用「测试」核对字段；位置已经变化时请更新表达式，程序不会猜测相邻下标。不支持的语法会在预览中提示。
 
 ### Step 4 - 获取介绍 XPath
 
 用同样方式选中游戏介绍内容（注意蓝色框要覆盖全部介绍文字，而非仅一小段），右键灰色代码 → 复制 → 复制完整 XPath，粘贴到「内容/介绍 XPath」栏。
 
-![复制介绍 XPath](./images/image8.png)
+![复制介绍 XPath](./images/image8.webp)
 
 ### Step 5 - 保存
 
 填写完成后保存即可。同一站点只需配置一次，后续无需重复添加。
 
-![保存解析器](./images/image9.png)
+![保存解析器](./images/image9.webp)
 
 ::: tip
 配置好自定义解析器后，回到刮削中心即可正常刮削该站点的游戏信息。
@@ -95,9 +97,9 @@
 2. 点击右上角的「添加单个游戏」（加号）按钮
 3. 选择「不刮削」，浏览并选择游戏本身所在的文件夹，点击导入
 
-![点击添加按钮](./images/image10.png)
+![点击添加按钮](./images/image10.webp)
 
-![选择游戏文件夹](./images/image11.png)
+![选择游戏文件夹](./images/image11.webp)
 
 ::: tip 批量添加
 一次添加多个游戏时，使用「批量添加游戏」并选择包含这些游戏文件夹的父目录。例如 Test 下有 Game1、Game2，批量添加时选择 Test；单个添加 Game1 时直接选择 Game1。
@@ -109,15 +111,15 @@
 
 导入本地游戏后，在游戏详情页点击右上角「管理图片」可以导入本地图片或网络图片：
 
-![管理图片](./images/image12.png)
+![管理图片](./images/image12.webp)
 
 随后可以自己「编辑」信息，简介内部也能「插入」你所添加的图片：
 
-![编辑信息](./images/image13.png)
+![编辑信息](./images/image13.webp)
 
 效果展示：
 
-![效果展示](./images/image14.png)
+![效果展示](./images/image14.webp)
 
 ### 游戏改名与文件夹位置
 
@@ -133,9 +135,9 @@
 刮削中心扫描时默认跳过已刮削的游戏（按 metadata.json 中的 `scraped_at` 标识判断）。如需对已刮削的游戏重新刮削，请先在刮削页勾选「包含已刮削的游戏」。
 :::
 
-![编辑来源链接](./images/image15.png)
+![编辑来源链接](./images/image15.webp)
 
-![重新刮削](./images/image16.png)
+![重新刮削](./images/image16.webp)
 
 ## 方式四：导入本地游戏并从 DLsite 刮削信息
 
@@ -146,7 +148,7 @@
 5. 选中游戏
 6. 导入选中
 
-![DLsite 刮削](./images/image17.png)
+![DLsite 刮削](./images/image17.webp)
 
 遇到 DLsite 的用户限定作品时，可以在「设置 → 刮削 → Cookie 设置 → DLsite」填入登录后的 Cookie 并点击底部「保存」。获取方法：在浏览器登录 `www.dlsite.com` 并打开任意作品页，按 `F12` →「网络（Network）」→ 刷新页面 → 点开作品页请求 → 复制 Request Headers 里的 Cookie 即可。
 
@@ -156,28 +158,28 @@
 
 - 从 Steam 找到游戏位置（找到游戏右键 → 管理 → 浏览本地文件）
 
-  ![浏览本地文件](./images/image18.png)
+  ![浏览本地文件](./images/image18.webp)
 
 - 选中地址栏复制
 
-  ![复制路径](./images/image19.png)
+  ![复制路径](./images/image19.webp)
 
 - 回到软件点击右上角的「添加单个游戏」（加号）按钮，切换到 Steam 选项
 - 复制地址选择游戏文件夹
 - 搜索 → 选中游戏 → 导入选中
 
-![Steam 刮削](./images/image20.png)
+![Steam 刮削](./images/image20.webp)
 
 
 ## 方式六：批量导入并自由选择从Steam/DLsite刮削信息
 
 - 点击「游戏」页面右上角的「批量添加游戏」按钮并选择父文件夹（该文件夹需要包含你的多个游戏）
 
-  ![批量导入](./images/image38.png)
+  ![批量导入](./images/image38.webp)
 
 - 在弹出的窗口可以自行选择该游戏是否从 Steam/DLsite 刮削信息（需要该游戏本身能够从该渠道获取到信息）或是不导入信息，同时修改更准确的游戏名称（不修改默认以文件夹名为关键词搜索）
 
-  ![选择刮削源](./images/image39.png)
+  ![选择刮削源](./images/image39.webp)
 
 - 点击「开始」后，Steam / DLsite 先抓取候选资料；抓取完成会自动打开「确认刮削结果」。
 - 已入库的目录和本批次重复目录会自动跳过，完成后分别显示成功、跳过和失败数量。
@@ -191,7 +193,7 @@
 - 拖入 1 个或多个文件夹 → 打开同一个批量添加窗口，按实际数量列出游戏
 - 也可以直接拖入游戏的 `.exe` 文件：软件会把它所在的文件夹作为游戏目录，并自动用 exe 文件名作为刮削搜索关键词
 
-  ![拖入文件夹](./images/image56.png)
+  ![拖入文件夹](./images/image56.webp)
 
 拖入后弹出与「方式六」相同的窗口，可为每个游戏选择刮削源（Steam / DLsite / 不刮削）并修改搜索关键词，确认后开始导入。
 

@@ -171,7 +171,7 @@ void main() {
     await tester.tap(origin.first);
     await settle();
     final viewer = find.byWidgetPredicate(
-        (widget) => widget.runtimeType.toString() == '_ImageViewerDialog');
+        (widget) => widget.runtimeType.toString() == 'DetailImageViewerDialog');
     expect(find.descendant(of: viewer, matching: find.text('1 / 2')),
         findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
@@ -297,6 +297,25 @@ void main() {
       prompt: '管理扫描时忽略的游戏路径',
       action: find.widgetWithText(ElevatedButton, '编辑黑名单'),
     );
+    const removed = '测试库/路径甲';
+    const retained = '测试库/路径乙';
+    await settings.setString('game_blacklist', '$removed\n$retained');
+    final editBlacklist = find.widgetWithText(ElevatedButton, '编辑黑名单');
+    await tester.tap(editBlacklist);
+    await settle();
+    final firstPath = find.widgetWithText(ListTile, removed);
+    await tester
+        .tap(find.descendant(of: firstPath, matching: find.byTooltip('移除')));
+    await settle();
+    expect(settings.getString('game_blacklist'), retained);
+    await tester.tap(find.widgetWithText(TextButton, '关闭').hitTestable().last);
+    await settle();
+    await tester.tap(editBlacklist);
+    await settle();
+    expect(find.text(removed), findsNothing);
+    expect(find.text(retained), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, '关闭').hitTestable().last);
+    await settle();
     await verifyPromptActionRow(
       targetItem: '右键菜单管理',
       prompt: '管理游戏列表右键菜单中显示的选项',

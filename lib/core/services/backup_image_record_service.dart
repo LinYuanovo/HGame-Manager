@@ -22,6 +22,24 @@ class PreservedGameImages {
 }
 
 class BackupImageRecordService {
+  Future<List<String>> referencedImagePaths(
+    Database db, {
+    int limit = 50000,
+  }) async {
+    final rows = await db.query(
+      'game_images',
+      columns: ['image_path'],
+      limit: limit + 1,
+    );
+    if (rows.length > limit) {
+      throw const FormatException('备份图片引用数量超过条目限制');
+    }
+    return rows
+        .map((row) => row['image_path'] as String? ?? '')
+        .where((imagePath) => imagePath.isNotEmpty)
+        .toList();
+  }
+
   Future<List<PreservedGameImages>> capture(Database db) async {
     final games = await db.query(
       'games',
@@ -70,6 +88,30 @@ class BackupImageRecordService {
       );
     }
     return result;
+  }
+
+  Future<void> replaceReferences(
+    Database db,
+    Map<String, String> restoredPaths,
+  ) async {
+    if (restoredPaths.isEmpty) return;
+    await db.transaction((txn) async {
+      for (final entry in restoredPaths.entries) {
+        await txn.update(
+          'game_images',
+          {'image_path': entry.value},
+          where: 'image_path = ?',
+          whereArgs: [entry.key],
+        );
+        for (final column in ['intro', 'features', 'changelog', 'guide']) {
+          await txn.rawUpdate(
+            'UPDATE games SET $column = REPLACE($column, ?, ?) '
+            'WHERE instr($column, ?) > 0',
+            [entry.key, entry.value, entry.key],
+          );
+        }
+      }
+    });
   }
 
   Future<int> merge(

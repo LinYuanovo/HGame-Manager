@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../models/models.dart';
@@ -41,12 +42,13 @@ class PlayTimeTracker {
 
   static Future<bool> startTracking(
     Game game, {
-    required List<RunningProcess> processSnapshotBefore,
+    required List<RunningProcess>? processSnapshotBefore,
     String? launchedPath,
     String? trackingHintPath,
     bool launcherWasLocked = false,
     int? startedProcessId,
   }) {
+    if (processSnapshotBefore == null) return Future.value(false);
     return _default.start(
       game,
       processSnapshotBefore: processSnapshotBefore,
@@ -137,10 +139,14 @@ class PlayTimeTracker {
     _timer = null;
 
     if (_currentGame != null && _targetProcess != null) {
-      final runningTarget = await _findRunningTarget();
-      if (runningTarget != null) {
-        _targetProcess = runningTarget;
-        _addElapsedUntil(_now());
+      try {
+        final runningTarget = await _findRunningTarget();
+        if (runningTarget != null) {
+          _targetProcess = runningTarget;
+          _addElapsedUntil(_now());
+        }
+      } on OSError catch (error) {
+        AppLogger.instance.warning(_logTag, '无法核对进程，保存上次确认的游玩时长：$error');
       }
     }
 
@@ -187,21 +193,25 @@ class PlayTimeTracker {
     final deadline = _now().add(bindTimeout);
 
     while (true) {
-      final snapshotAfter = await _processProbe.snapshot();
-      final target = _selectTargetProcess(
-        game: game,
-        before: processSnapshotBefore,
-        after: snapshotAfter,
-        launchedPath: launchedPath,
-        trackingHintPath: trackingHintPath,
-        launcherWasLocked: launcherWasLocked,
-        startedProcessId: startedProcessId,
-      );
-      if (target != null) return target;
+      try {
+        final snapshotAfter = await _processProbe.snapshot();
+        final target = _selectTargetProcess(
+          game: game,
+          before: processSnapshotBefore,
+          after: snapshotAfter,
+          launchedPath: launchedPath,
+          trackingHintPath: trackingHintPath,
+          launcherWasLocked: launcherWasLocked,
+          startedProcessId: startedProcessId,
+        );
+        if (target != null) return target;
+      } on OSError catch (error) {
+        AppLogger.instance.warning(_logTag, '暂时无法检查启动进程：$error');
+      }
       if (!_now().isBefore(deadline)) {
         AppLogger.instance.warning(
           _logTag,
-          '绑定轮询结束仍未找到目标进程：gameId=${game.id}, afterCount=${snapshotAfter.length}',
+          '绑定轮询结束仍未找到目标进程：gameId=${game.id}',
         );
         return null;
       }
@@ -363,6 +373,8 @@ class PlayTimeTracker {
       if (_sessionSeconds - _lastSaveSeconds >= saveInterval.inSeconds) {
         await _saveProgress();
       }
+    } on OSError catch (error) {
+      AppLogger.instance.warning(_logTag, '暂时无法确认进程状态，下次继续检查：$error');
     } finally {
       _isProcessing = false;
     }

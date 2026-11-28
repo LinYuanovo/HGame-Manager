@@ -11,7 +11,7 @@ import 'save_path_service.dart';
 class GameLaunchResult {
   final bool launched;
   final Game game;
-  final List<RunningProcess> processSnapshotBefore;
+  final List<RunningProcess>? processSnapshotBefore;
   final String? launchedPath;
   final String? trackingHintPath;
   final bool launcherWasLocked;
@@ -69,13 +69,18 @@ class GameLaunchService {
 
   Future<GameLaunchResult> launch(Game game,
       {String? manualLauncherPath}) async {
-    final snapshotBefore = await processProbe.snapshot();
+    List<RunningProcess>? snapshotBefore;
+    try {
+      snapshotBefore = await processProbe.snapshot();
+    } on OSError catch (error) {
+      AppLogger.instance.warning(_logTag, '启动前无法取得进程快照，本次游戏不计时：$error');
+    }
     AppLogger.instance.info(
       _logTag,
       '准备启动游戏：gameId=${game.id}, title=${game.title}, path=${game.path}, '
       'manualLauncherPath=$manualLauncherPath, useLocaleEmulator=${game.useLocaleEmulator}, '
       'launcherLocked=${game.launcherLocked}, storedLauncher=${game.gameLauncher}, '
-      'beforeProcessCount=${snapshotBefore.length}',
+      'beforeProcessCount=${snapshotBefore?.length}',
     );
 
     if (manualLauncherPath != null) {
@@ -122,7 +127,7 @@ class GameLaunchService {
   Future<GameLaunchResult> _launchManual(
     Game game,
     String launcherPath,
-    List<RunningProcess> snapshotBefore,
+    List<RunningProcess>? snapshotBefore,
   ) async {
     try {
       AppLogger.instance.info(
@@ -161,7 +166,7 @@ class GameLaunchService {
 
   Future<GameLaunchResult?> _launchWithLocaleEmulator(
     Game game,
-    List<RunningProcess> snapshotBefore,
+    List<RunningProcess>? snapshotBefore,
   ) async {
     final leProcPath = await findLeProcPath();
     if (leProcPath == null) return null;
@@ -207,7 +212,7 @@ class GameLaunchService {
 
   Future<GameLaunchResult> _launchNormal(
     Game game,
-    List<RunningProcess> snapshotBefore,
+    List<RunningProcess>? snapshotBefore,
   ) async {
     final lockedLauncher = game.gameLauncher;
     if (game.launcherLocked &&
@@ -317,7 +322,7 @@ class GameLaunchService {
   Future<GameLaunchResult> _launchCandidate({
     required Game game,
     required String launcherPath,
-    required List<RunningProcess> snapshotBefore,
+    required List<RunningProcess>? snapshotBefore,
     required bool locked,
     required bool updateStoredLauncher,
   }) async {

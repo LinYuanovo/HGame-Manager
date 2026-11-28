@@ -17,7 +17,7 @@ Future<File> _writeZip(
   }
   final bytes = ZipEncoder().encode(archive);
   final file = File(path.join(directory.path, name));
-  await file.writeAsBytes(bytes!);
+  await file.writeAsBytes(bytes);
   return file;
 }
 
@@ -113,7 +113,7 @@ void main() {
       expect(await saveFile.readAsString(), 'original');
     });
 
-    test('写盘中断后可以从保护备份读回原始存档', () async {
+    test('多文件还原中断时回滚已替换和新建文件', () async {
       final gamePath = path.join(tempDir.path, 'game');
       final savePath = path.join(tempDir.path, 'saves');
       await Directory(gamePath).create();
@@ -126,6 +126,7 @@ void main() {
         'source.zip',
         {
           'slot.dat': 'replacement'.codeUnits,
+          'added/new.dat': 'new'.codeUnits,
           'blocked/child.dat': 'new'.codeUnits,
         },
       );
@@ -137,30 +138,49 @@ void main() {
       );
 
       expect(restored, isFalse);
-      expect(await saveFile.readAsString(), 'replacement');
+      expect(await saveFile.readAsString(), 'original');
+      expect(await File(path.join(savePath, 'added', 'new.dat')).exists(),
+          isFalse);
+      expect(await Directory(path.join(savePath, 'added')).exists(), isFalse);
+      expect(await File(path.join(savePath, 'blocked')).readAsString(), 'file');
+      final restoreArtifacts =
+          await Directory(tempDir.path).list().where((entry) {
+        final name = path.basename(entry.path);
+        return name.startsWith('.save-restore-') ||
+            name.startsWith('.save-rollback-');
+      }).toList();
+      expect(restoreArtifacts, isEmpty);
       final protectionFile = File(path.join(
         GameDataPaths.backupDir(gamePath).path,
         '还原前备份.zip',
       ));
       expect(await protectionFile.exists(), isTrue);
+    });
 
-      final recoveryPath = path.join(tempDir.path, 'recovered');
-      await Directory(recoveryPath).create();
-      final recovered = await service.restoreBackup(
+    test('成功还原时覆盖归档文件并保留未列出的现有文件', () async {
+      final gamePath = path.join(tempDir.path, 'game');
+      final savePath = path.join(tempDir.path, 'saves');
+      await Directory(gamePath).create();
+      await Directory(savePath).create();
+      final saveFile = File(path.join(savePath, 'slot.dat'));
+      final extraFile = File(path.join(savePath, 'extra.dat'));
+      await saveFile.writeAsString('old');
+      await extraFile.writeAsString('keep');
+      final sourceZip = await _writeZip(
+        tempDir,
+        'source.zip',
+        {'slot.dat': 'new'.codeUnits},
+      );
+
+      final restored = await service.restoreBackup(
         gamePath: gamePath,
-        backupFilePath: protectionFile.path,
-        savePath: recoveryPath,
+        backupFilePath: sourceZip.path,
+        savePath: savePath,
       );
 
-      expect(recovered, isTrue);
-      expect(
-        await File(path.join(recoveryPath, 'slot.dat')).readAsString(),
-        'original',
-      );
-      expect(
-        await File(path.join(recoveryPath, 'blocked')).readAsString(),
-        'file',
-      );
+      expect(restored, isTrue);
+      expect(await saveFile.readAsString(), 'new');
+      expect(await extraFile.readAsString(), 'keep');
     });
 
     test('无存档路径元数据的旧版 ZIP 仍可还原', () async {
@@ -199,6 +219,28 @@ void main() {
       );
 
       expect(restored, isTrue);
+    });
+
+    test('还原目标包含备份源时拒绝覆盖源 ZIP', () async {
+      final gamePath = path.join(tempDir.path, 'game');
+      final savePath = path.join(tempDir.path, 'saves');
+      await Directory(gamePath).create();
+      await Directory(savePath).create();
+      final sourceZip = await _writeZip(
+        Directory(savePath),
+        'source.zip',
+        {'source.zip': 'payload'.codeUnits},
+      );
+      final sourceBytes = await sourceZip.readAsBytes();
+
+      final restored = await service.restoreBackup(
+        gamePath: gamePath,
+        backupFilePath: sourceZip.path,
+        savePath: savePath,
+      );
+
+      expect(restored, isFalse);
+      expect(await sourceZip.readAsBytes(), sourceBytes);
     });
   });
 }

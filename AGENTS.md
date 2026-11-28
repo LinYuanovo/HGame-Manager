@@ -152,5 +152,7 @@ AppTheme.warningOrange  // 橙色
 - 当前行为以实际代码为准：功能与使用说明更新到 `README.md`、`docs/guide/` 和 `docs/faq.md`；架构、配置键、数据库及调用链同步更新 `ARCHITECTURE.md`；开发约束同步更新本文件。
 - 文档站新增指南时，在 `docs/.vitepress/config.mts` 添加侧边栏入口。新页面须有实际内容，不留空导航项。
 - `CHANGELOG.md` 只记录已经明确归入对应版本的内容，未提交、未发布的功能不能写成已发布。历史条目保留原意，不因后续重构而改写。
-- `docs/reviews/`、`docs/work/`、`docs/superpowers/`、`docs/validation/` 及开发计划/交接文档是历史记录，不作为当前行为依据。
-- 部分教程截图和 `使用教程.docx` 是历史快照；界面变更先更新正文，并在仍以旧图为主时保留提示。纯文档改动运行 `npm run docs:build` 验证，不必运行 Flutter 测试。
+- 任务计划、交接、审阅与验收材料存放在本地 `docs/work/`；`docs/reviews/`、`docs/superpowers/`、`docs/validation/`、`docs/design/`、`kubai-tasks/` 也受忽略。当前行为维护在正式指南、架构和开发文档，不另提交过程任务卡。
+- 手动排障工具放在 `tools/manual/`，生成内容写入 `build/manual-output/`；自动回归样本放在 `test/fixtures/` 并最小化、匿名化。截图与运行数据库写入 `build/test-artifacts/` 或隔离临时目录。
+- 提交前运行 `pwsh -NoProfile -File tools/check_repository_hygiene.ps1`，检查追踪内容和新增候选；凭据只能从本地配置或环境读取，检查结果不得输出凭据原值。
+- 部分教程截图来自旧版本；界面变更先更新正文，并在仍以旧图为主时保留提示。纯文档改动运行 `npm run docs:build` 验证，不必运行 Flutter 测试。

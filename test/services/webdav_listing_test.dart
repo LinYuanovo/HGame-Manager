@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgame_manager/core/services/backup_image_service.dart';
 import 'package:hgame_manager/core/services/webdav_service.dart';
+import 'package:http/io_client.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -183,7 +184,7 @@ void main() {
         return _respond(request, 201);
       }, (url, requests) async {
         expect(
-            await WebdavService().uploadMissingBackupImages(
+            await _directService().uploadMissingBackupImages(
                 serverUrl: url,
                 username: 'test',
                 password: 'test',
@@ -249,7 +250,7 @@ void main() {
           return _respond(request, status);
         }, (url, requests) async {
           expect(
-              await WebdavService().uploadMissingBackupImages(
+              await _directService().uploadMissingBackupImages(
                   serverUrl: url,
                   username: 'test',
                   password: 'test',
@@ -271,17 +272,25 @@ void main() {
 }
 
 Future<List<WebDavFile>> _listApp(String url, [Duration? timeout]) =>
-    WebdavService(listTimeout: timeout ?? const Duration(seconds: 20))
+    _directService(timeout ?? const Duration(seconds: 20))
         .listBackups(serverUrl: url, username: 'u', password: 'p');
 
 Future<List<String>> _listFolders(String url, [Duration? timeout]) =>
-    WebdavService(listTimeout: timeout ?? const Duration(seconds: 20))
+    _directService(timeout ?? const Duration(seconds: 20))
         .listGameFolders(serverUrl: url, username: 'u', password: 'p');
 
 Future<List<WebDavFile>> _listGame(String url, [Duration? timeout]) =>
-    WebdavService(listTimeout: timeout ?? const Duration(seconds: 20))
-        .listGameBackups(
-            serverUrl: url, username: 'u', password: 'p', gameFolder: 'sample');
+    _directService(timeout ?? const Duration(seconds: 20)).listGameBackups(
+        serverUrl: url, username: 'u', password: 'p', gameFolder: 'sample');
+
+WebdavService _directService([Duration? timeout]) => WebdavService(
+      listTimeout: timeout ?? const Duration(seconds: 20),
+      clientFactory: ({required autoUncompress}) async => IOClient(
+        HttpClient()
+          ..autoUncompress = autoUncompress
+          ..findProxy = (_) => 'DIRECT',
+      ),
+    );
 
 Future<void> _withServer(Future<void> Function(HttpRequest request) handler,
     Future<void> Function(String url, List<String> requests) body) async {

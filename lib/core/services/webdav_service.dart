@@ -3,9 +3,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
-import 'package:http/io_client.dart';
 import 'package:xml/xml.dart';
 import 'backup_image_service.dart';
+import '../utils/app_settings.dart';
+import '../utils/proxy_client.dart';
 
 class WebDavFile {
   final String name;
@@ -50,8 +51,51 @@ class WebDavListException implements Exception {
 class WebdavService {
   static const String _backupFolder = 'hgame_manager_backups';
   final Duration listTimeout;
+  final Duration _transferTimeout;
+  final Future<http.Client> Function({required bool autoUncompress})
+      _clientFactory;
 
-  WebdavService({this.listTimeout = const Duration(seconds: 20)});
+  WebdavService({
+    this.listTimeout = const Duration(seconds: 20),
+    Duration transferTimeout = const Duration(seconds: 30),
+    Future<http.Client> Function({required bool autoUncompress})? clientFactory,
+  })  : _transferTimeout = transferTimeout,
+        _clientFactory = clientFactory ?? _createProxyClient;
+
+  static Future<http.Client> _createProxyClient(
+      {required bool autoUncompress}) async {
+    final settings = await AppSettings.load();
+    return createProxyClient(
+      proxyMode: settings.getString('proxy_mode'),
+      proxyUrl: settings.getString('proxy_url'),
+      autoUncompress: autoUncompress,
+    );
+  }
+
+  Future<T> _withClient<T>(
+    Future<T> Function(http.Client client) action, {
+    bool autoUncompress = true,
+  }) async {
+    final client = await _clientFactory(autoUncompress: autoUncompress);
+    try {
+      return await action(client);
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<T> _withListClient<T>(Future<T> Function(http.Client) action) async {
+    try {
+      return await _withClient(action);
+    } on TimeoutException {
+      throw const WebDavListException(
+          WebDavListErrorKind.timeout, '读取云端目录超时，请重试');
+    } on WebDavListException {
+      rethrow;
+    } catch (error) {
+      throw _listFailure(error);
+    }
+  }
 
   Uri _buildUri(String serverUrl, String path) {
     final base = Uri.parse(serverUrl);
@@ -83,17 +127,18 @@ class WebdavService {
     required String username,
     required String password,
   }) async {
-    return _listAppBackups(serverUrl, username, password, true);
+    return _withListClient((client) =>
+        _listAppBackups(client, serverUrl, username, password, true));
   }
 
-  Future<List<WebDavFile>> _listAppBackups(String serverUrl, String username,
-      String password, bool createMissingRoot) async {
+  Future<List<WebDavFile>> _listAppBackups(http.Client client, String serverUrl,
+      String username, String password, bool createMissingRoot) async {
     final response =
-        await _propfind(serverUrl, _backupFolder, username, password);
+        await _propfind(client, serverUrl, _backupFolder, username, password);
     if (response.statusCode == 207) return _parseFiles(response.body);
     if (response.statusCode == 404 && createMissingRoot) {
-      return _createMissingRoot(serverUrl, username, password,
-          () => _listAppBackups(serverUrl, username, password, false));
+      return _createMissingRoot(client, serverUrl, username, password,
+          () => _listAppBackups(client, serverUrl, username, password, false));
     }
     if (response.statusCode == 404) {
       throw const WebDavListException(
@@ -119,15 +164,17 @@ class WebdavService {
       final fileName = localFilePath.split(Platform.pathSeparator).last;
       final remotePath = '$_backupFolder/$fileName';
 
-      await _createFolder(serverUrl, username, password);
-
-      final uploaded = await _uploadFile(
-        serverUrl: serverUrl,
-        username: username,
-        password: password,
-        remotePath: remotePath,
-        localPath: localFilePath,
-      );
+      final uploaded = await _withClient((client) async {
+        await _createFolder(client, serverUrl, username, password);
+        return _uploadFile(
+          client: client,
+          serverUrl: serverUrl,
+          username: username,
+          password: password,
+          remotePath: remotePath,
+          localPath: localFilePath,
+        );
+      });
 
       if (uploaded) {
         AppLogger.instance
@@ -153,45 +200,50 @@ class WebdavService {
     if (assets.isEmpty) return true;
 
     try {
-      await _createFolder(serverUrl, username, password);
-      await _createFolderAtPath(
-        serverUrl,
-        username,
-        password,
-        '$_backupFolder/images',
-      );
-      final existing = await _listBackupImageNames(
-        serverUrl,
-        username,
-        password,
-      );
-      final missing = assets
-          .where(
-              (asset) => !existing.contains(asset.archivePath.split('/').last))
-          .toList();
-      if (missing.isEmpty) return true;
+      return await _withClient((client) async {
+        await _createFolder(client, serverUrl, username, password);
+        await _createFolderAtPath(
+          client,
+          serverUrl,
+          username,
+          password,
+          '$_backupFolder/images',
+        );
+        final existing = await _listBackupImageNames(
+          client,
+          serverUrl,
+          username,
+          password,
+        );
+        final missing = assets
+            .where((asset) =>
+                !existing.contains(asset.archivePath.split('/').last))
+            .toList();
+        if (missing.isEmpty) return true;
 
-      var nextIndex = 0;
-      Future<bool> uploadWorker() async {
-        while (nextIndex < missing.length) {
-          final asset = missing[nextIndex++];
-          final uploaded = await _uploadFile(
-            serverUrl: serverUrl,
-            username: username,
-            password: password,
-            remotePath: '$_backupFolder/${asset.archivePath}',
-            localPath: asset.filePath,
-          );
-          if (!uploaded) return false;
+        var nextIndex = 0;
+        Future<bool> uploadWorker() async {
+          while (nextIndex < missing.length) {
+            final asset = missing[nextIndex++];
+            final uploaded = await _uploadFile(
+              client: client,
+              serverUrl: serverUrl,
+              username: username,
+              password: password,
+              remotePath: '$_backupFolder/${asset.archivePath}',
+              localPath: asset.filePath,
+            );
+            if (!uploaded) return false;
+          }
+          return true;
         }
-        return true;
-      }
 
-      final workerCount = missing.length < 3 ? missing.length : 3;
-      final results = await Future.wait(
-        List.generate(workerCount, (_) => uploadWorker()),
-      );
-      return results.every((result) => result);
+        final workerCount = missing.length < 3 ? missing.length : 3;
+        final results = await Future.wait(
+          List.generate(workerCount, (_) => uploadWorker()),
+        );
+        return results.every((result) => result);
+      });
     } catch (e, stackTrace) {
       AppLogger.instance.error('WebDAV',
           '[WebDAV] uploadMissingBackupImages error: $e', e, stackTrace);
@@ -227,39 +279,42 @@ class WebdavService {
       var nextIndex = 0;
       var failed = false;
 
-      Future<void> downloadWorker() async {
-        while (!failed && nextIndex < remotePaths.length) {
-          final remotePath = remotePaths[nextIndex++];
-          final fileName = remotePath.split('/').last;
-          final localPath =
-              '${destination.path}${Platform.pathSeparator}$fileName';
-          final localFile = File(localPath);
-          if (!await localFile.exists()) {
-            final downloaded = await _downloadFile(
-              serverUrl: serverUrl,
-              username: username,
-              password: password,
-              remotePath: '$_backupFolder/$remotePath',
-              localPath: localPath,
-            );
-            if (!downloaded) {
-              failed = true;
-              return;
+      return await _withClient<Map<String, String>?>((client) async {
+        Future<void> downloadWorker() async {
+          while (!failed && nextIndex < remotePaths.length) {
+            final remotePath = remotePaths[nextIndex++];
+            final fileName = remotePath.split('/').last;
+            final localPath =
+                '${destination.path}${Platform.pathSeparator}$fileName';
+            final localFile = File(localPath);
+            if (!await localFile.exists()) {
+              final downloaded = await _downloadFile(
+                client: client,
+                serverUrl: serverUrl,
+                username: username,
+                password: password,
+                remotePath: '$_backupFolder/$remotePath',
+                localPath: localPath,
+              );
+              if (!downloaded) {
+                failed = true;
+                return;
+              }
             }
+            localPaths[remotePath] = localPath;
           }
-          localPaths[remotePath] = localPath;
         }
-      }
 
-      final workerCount = remotePaths.length < 3 ? remotePaths.length : 3;
-      await Future.wait(List.generate(workerCount, (_) => downloadWorker()));
-      if (failed) return null;
+        final workerCount = remotePaths.length < 3 ? remotePaths.length : 3;
+        await Future.wait(List.generate(workerCount, (_) => downloadWorker()));
+        if (failed) return null;
 
-      return {
-        for (final entry in manifest.entries)
-          if (localPaths[entry.value] != null)
-            entry.key: localPaths[entry.value]!,
-      };
+        return {
+          for (final entry in manifest.entries)
+            if (localPaths[entry.value] != null)
+              entry.key: localPaths[entry.value]!,
+        };
+      }, autoUncompress: false);
     } catch (e, stackTrace) {
       AppLogger.instance.error(
           'WebDAV', '[WebDAV] downloadBackupImages error: $e', e, stackTrace);
@@ -268,12 +323,13 @@ class WebdavService {
   }
 
   Future<Set<String>> _listBackupImageNames(
+    http.Client client,
     String serverUrl,
     String username,
     String password,
   ) async {
-    final response =
-        await _propfind(serverUrl, '$_backupFolder/images', username, password);
+    final response = await _propfind(
+        client, serverUrl, '$_backupFolder/images', username, password);
     if (response.statusCode == 207) {
       return _parseFiles(response.body).map((file) => file.name).toSet();
     }
@@ -281,6 +337,7 @@ class WebdavService {
   }
 
   Future<bool> _uploadFile({
+    required http.Client client,
     required String serverUrl,
     required String username,
     required String password,
@@ -288,18 +345,30 @@ class WebdavService {
     required String localPath,
   }) async {
     final file = File(localPath);
-    final request =
-        http.StreamedRequest('PUT', _buildUri(serverUrl, remotePath));
+    final timeout = Completer<http.StreamedResponse>();
+    Timer? timer;
+    void markProgress() {
+      if (timeout.isCompleted) return;
+      timer?.cancel();
+      timer = Timer(_transferTimeout,
+          () => timeout.completeError(TimeoutException('WebDAV 上传超时')));
+    }
+
+    final request = _FileUploadRequest(
+        _buildUri(serverUrl, remotePath), file, markProgress);
     request.headers.addAll({
       ..._authHeaders(username, password),
       'Content-Type': 'application/octet-stream',
     });
     request.contentLength = await file.length();
-    final responseFuture = request.send();
-    await request.sink.addStream(file.openRead());
-    await request.sink.close();
-    final response = await responseFuture;
-    await response.stream.drain<void>();
+    final http.StreamedResponse response;
+    markProgress();
+    try {
+      response = await Future.any([client.send(request), timeout.future]);
+    } finally {
+      timer?.cancel();
+    }
+    await response.stream.timeout(_transferTimeout).drain<void>();
     AppLogger.instance.info('WebDAV',
         'PUT ${_buildUri(serverUrl, remotePath)} status=${response.statusCode}, bytes=${request.contentLength}');
     return response.statusCode == 200 ||
@@ -308,27 +377,25 @@ class WebdavService {
   }
 
   Future<bool> _downloadFile({
+    required http.Client client,
     required String serverUrl,
     required String username,
     required String password,
     required String remotePath,
     required String localPath,
   }) async {
-    final client = IOClient(HttpClient()..autoUncompress = false);
     Directory? staging;
     try {
       final request = http.Request('GET', _buildUri(serverUrl, remotePath));
       request.headers.addAll(_authHeaders(username, password));
-      final response =
-          await client.send(request).timeout(const Duration(seconds: 30));
+      final response = await client.send(request).timeout(_transferTimeout);
       if (response.statusCode != 200) return false;
       final destination = File(localPath);
       await destination.parent.create(recursive: true);
       staging = await destination.parent.createTemp('.webdav-');
       final pending = File('${staging.path}${Platform.pathSeparator}download');
       var receivedBytes = 0;
-      final received =
-          response.stream.timeout(const Duration(seconds: 30)).map((chunk) {
+      final received = response.stream.timeout(_transferTimeout).map((chunk) {
         receivedBytes += chunk.length;
         return chunk;
       });
@@ -346,7 +413,6 @@ class WebdavService {
       await pending.rename(localPath);
       return true;
     } finally {
-      client.close();
       if (staging != null) await staging.delete(recursive: true);
     }
   }
@@ -360,12 +426,16 @@ class WebdavService {
   }) async {
     try {
       if (!_isSafeName(remoteFileName)) return false;
-      return await _downloadFile(
-        serverUrl: serverUrl,
-        username: username,
-        password: password,
-        remotePath: '$_backupFolder/$remoteFileName',
-        localPath: localPath,
+      return await _withClient(
+        (client) => _downloadFile(
+          client: client,
+          serverUrl: serverUrl,
+          username: username,
+          password: password,
+          remotePath: '$_backupFolder/$remoteFileName',
+          localPath: localPath,
+        ),
+        autoUncompress: false,
       );
     } catch (e, stackTrace) {
       AppLogger.instance
@@ -382,10 +452,12 @@ class WebdavService {
   }) async {
     try {
       final uri = _buildUri(serverUrl, '$_backupFolder/$remoteFileName');
-      final response = await http.delete(
-        uri,
-        headers: _authHeaders(username, password),
-      );
+      final response = await _withClient((client) => client
+          .delete(
+            uri,
+            headers: _authHeaders(username, password),
+          )
+          .timeout(_transferTimeout));
 
       if (response.statusCode == 200 || response.statusCode == 204) {
         AppLogger.instance.info('WebDAV', '[WebDAV] Deleted: $remoteFileName');
@@ -413,17 +485,18 @@ class WebdavService {
     required String username,
     required String password,
   }) async {
-    return _listFolders(serverUrl, username, password, true);
+    return _withListClient(
+        (client) => _listFolders(client, serverUrl, username, password, true));
   }
 
-  Future<List<String>> _listFolders(String serverUrl, String username,
-      String password, bool createMissingRoot) async {
+  Future<List<String>> _listFolders(http.Client client, String serverUrl,
+      String username, String password, bool createMissingRoot) async {
     final response =
-        await _propfind(serverUrl, _backupFolder, username, password);
+        await _propfind(client, serverUrl, _backupFolder, username, password);
     if (response.statusCode == 207) return _parseFolders(response.body);
     if (response.statusCode == 404 && createMissingRoot) {
-      return _createMissingRoot(serverUrl, username, password,
-          () => _listFolders(serverUrl, username, password, false));
+      return _createMissingRoot(client, serverUrl, username, password,
+          () => _listFolders(client, serverUrl, username, password, false));
     }
     if (response.statusCode == 404) {
       throw const WebDavListException(
@@ -440,11 +513,13 @@ class WebdavService {
     required String gameFolder,
   }) async {
     final sanitizedFolder = sanitizeGameTitle(gameFolder);
-    final response = await _propfind(
-        serverUrl, '$_backupFolder/$sanitizedFolder', username, password);
-    if (response.statusCode == 207) return _parseFiles(response.body);
-    if (response.statusCode == 404) return [];
-    _throwListStatus(response.statusCode);
+    return _withListClient((client) async {
+      final response = await _propfind(client, serverUrl,
+          '$_backupFolder/$sanitizedFolder', username, password);
+      if (response.statusCode == 207) return _parseFiles(response.body);
+      if (response.statusCode == 404) return <WebDavFile>[];
+      _throwListStatus(response.statusCode);
+    });
   }
 
   /// 上传备份文件到 WebDAV 上的游戏文件夹
@@ -466,16 +541,18 @@ class WebdavService {
       final fileName = localFilePath.split(Platform.pathSeparator).last;
       final remotePath = '$_backupFolder/$sanitizedFolder/$fileName';
 
-      // 先创建游戏文件夹
-      await _createSubFolder(serverUrl, username, password, sanitizedFolder);
-
-      final uploaded = await _uploadFile(
-        serverUrl: serverUrl,
-        username: username,
-        password: password,
-        remotePath: remotePath,
-        localPath: localFilePath,
-      );
+      final uploaded = await _withClient((client) async {
+        await _createSubFolder(
+            client, serverUrl, username, password, sanitizedFolder);
+        return _uploadFile(
+          client: client,
+          serverUrl: serverUrl,
+          username: username,
+          password: password,
+          remotePath: remotePath,
+          localPath: localFilePath,
+        );
+      });
 
       if (uploaded) {
         AppLogger.instance
@@ -504,12 +581,16 @@ class WebdavService {
     try {
       final sanitizedFolder = sanitizeGameTitle(gameFolder);
       if (!_isSafeName(remoteFileName)) return false;
-      return await _downloadFile(
-        serverUrl: serverUrl,
-        username: username,
-        password: password,
-        remotePath: '$_backupFolder/$sanitizedFolder/$remoteFileName',
-        localPath: localPath,
+      return await _withClient(
+        (client) => _downloadFile(
+          client: client,
+          serverUrl: serverUrl,
+          username: username,
+          password: password,
+          remotePath: '$_backupFolder/$sanitizedFolder/$remoteFileName',
+          localPath: localPath,
+        ),
+        autoUncompress: false,
       );
     } catch (e, stackTrace) {
       AppLogger.instance
@@ -530,10 +611,12 @@ class WebdavService {
       final sanitizedFolder = sanitizeGameTitle(gameFolder);
       final uri = _buildUri(
           serverUrl, '$_backupFolder/$sanitizedFolder/$remoteFileName');
-      final response = await http.delete(
-        uri,
-        headers: _authHeaders(username, password),
-      );
+      final response = await _withClient((client) => client
+          .delete(
+            uri,
+            headers: _authHeaders(username, password),
+          )
+          .timeout(_transferTimeout));
 
       if (response.statusCode == 200 || response.statusCode == 204) {
         AppLogger.instance.info('WebDAV', '[WebDAV] 游戏备份已删除: $remoteFileName');
@@ -551,17 +634,17 @@ class WebdavService {
   }
 
   /// 在 hgame_manager_backups/ 下创建子文件夹
-  Future<void> _createSubFolder(String serverUrl, String username,
-      String password, String folderName) async {
+  Future<void> _createSubFolder(http.Client client, String serverUrl,
+      String username, String password, String folderName) async {
     try {
       // 确保父目录存在
-      await _createFolder(serverUrl, username, password);
+      await _createFolder(client, serverUrl, username, password);
 
       final uri = _buildUri(serverUrl, '$_backupFolder/$folderName');
       final request = http.Request('MKCOL', uri);
       request.headers.addAll(_authHeaders(username, password));
-      final response = await request.send();
-      await response.stream.drain<void>();
+      final response = await client.send(request).timeout(_transferTimeout);
+      await response.stream.drain<void>().timeout(_transferTimeout);
     } catch (e, stackTrace) {
       AppLogger.instance
           .error('WebDAV', '[WebDAV] _createSubFolder 错误: $e', e, stackTrace);
@@ -668,9 +751,10 @@ class WebdavService {
     }
   }
 
-  Future<void> _createFolder(
-      String serverUrl, String username, String password) async {
+  Future<void> _createFolder(http.Client client, String serverUrl,
+      String username, String password) async {
     await _createFolderAtPath(
+      client,
       serverUrl,
       username,
       password,
@@ -679,6 +763,7 @@ class WebdavService {
   }
 
   Future<void> _createFolderAtPath(
+    http.Client client,
     String serverUrl,
     String username,
     String password,
@@ -688,8 +773,8 @@ class WebdavService {
       final uri = _buildUri(serverUrl, remotePath);
       final request = http.Request('MKCOL', uri);
       request.headers.addAll(_authHeaders(username, password));
-      final response = await request.send();
-      await response.stream.drain<void>();
+      final response = await client.send(request).timeout(_transferTimeout);
+      await response.stream.drain<void>().timeout(_transferTimeout);
       AppLogger.instance
           .info('WebDAV', '[WebDAV] MKCOL status: ${response.statusCode}');
     } catch (e, stackTrace) {
@@ -698,9 +783,8 @@ class WebdavService {
     }
   }
 
-  Future<http.Response> _propfind(String serverUrl, String remotePath,
-      String username, String password) async {
-    final client = http.Client();
+  Future<http.Response> _propfind(http.Client client, String serverUrl,
+      String remotePath, String username, String password) async {
     try {
       final request =
           http.Request('PROPFIND', _buildUri(serverUrl, remotePath));
@@ -717,8 +801,6 @@ class WebdavService {
       rethrow;
     } catch (e) {
       throw _listFailure(e);
-    } finally {
-      client.close();
     }
   }
 
@@ -741,19 +823,17 @@ class WebdavService {
         WebDavListErrorKind.unavailable, '读取云端目录失败，请检查网络后重试');
   }
 
-  Future<List<T>> _createMissingRoot<T>(String serverUrl, String username,
-      String password, Future<List<T>> Function() retry) async {
+  Future<List<T>> _createMissingRoot<T>(
+      http.Client client,
+      String serverUrl,
+      String username,
+      String password,
+      Future<List<T>> Function() retry) async {
     final uri = _buildUri(serverUrl, _backupFolder);
     final request = http.Request('MKCOL', uri);
     request.headers.addAll(_authHeaders(username, password));
-    final client = http.Client();
-    late final http.StreamedResponse response;
-    try {
-      response = await client.send(request).timeout(listTimeout);
-      await response.stream.drain<void>().timeout(listTimeout);
-    } finally {
-      client.close();
-    }
+    final response = await client.send(request).timeout(listTimeout);
+    await response.stream.drain<void>().timeout(listTimeout);
     if (response.statusCode == 201) return [];
     if (response.statusCode == 405) return retry();
     throw const WebDavListException(
@@ -902,5 +982,21 @@ class WebdavService {
       }
     }
     return null;
+  }
+}
+
+class _FileUploadRequest extends http.BaseRequest {
+  final File file;
+  final void Function() markProgress;
+
+  _FileUploadRequest(Uri uri, this.file, this.markProgress) : super('PUT', uri);
+
+  @override
+  http.ByteStream finalize() {
+    super.finalize();
+    return http.ByteStream(file.openRead().map((chunk) {
+      markProgress();
+      return chunk;
+    }));
   }
 }

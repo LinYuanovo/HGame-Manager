@@ -7,12 +7,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'core/utils/app_settings.dart';
+import 'core/utils/app_paths.dart';
+import 'core/database/database_helper.dart';
 import 'core/providers/providers.dart';
 import 'core/services/app_logger.dart';
 import 'core/services/app_data_migration_service.dart';
+import 'core/services/cleared_state_migration_service.dart';
 import 'core/services/app_update_service.dart';
 import 'core/services/play_time_tracker.dart';
 import 'core/utils/app_version.dart';
+import 'core/repositories/game_repository.dart';
 import 'ui/controllers/window_controller.dart';
 import 'ui/pages/home_page.dart';
 import 'ui/theme/app_theme.dart';
@@ -20,6 +24,7 @@ import 'core/providers/theme_provider.dart';
 import 'ui/widgets/app_update_dialog.dart';
 import 'ui/widgets/app_update_progress_toast.dart';
 import 'ui/windows/guide_window.dart';
+import 'ui/windows/startup_data_recovery.dart';
 
 Future<void> main(List<String> args) async {
   final originalDebugPrint = debugPrint;
@@ -38,7 +43,6 @@ Future<void> main(List<String> args) async {
     return;
   }
   await initAppVersion();
-  await AppLogger.instance.init();
   _setupErrorHandling();
   final startup = Stopwatch()..start();
   final log = AppLogger.instance;
@@ -52,15 +56,32 @@ Future<void> main(List<String> args) async {
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
-      try {
-        await AppDataMigrationService().migrateIfNeeded();
-      } catch (error, stackTrace) {
-        log.error('AppDataMigration', '启动应用数据迁移检查失败，继续启动', error, stackTrace);
+      while (true) {
+        try {
+          await AppPaths.rootDir;
+          await AppDataMigrationService().migrateIfNeeded();
+          await DatabaseHelper.database;
+          break;
+        } catch (error, stackTrace) {
+          log.error('AppDataMigration', '数据目录尚未就绪', error, stackTrace);
+          if (!await recoverStartupData(error)) return;
+        }
       }
       log.info(
           'Startup', '数据目录迁移检查完成: elapsedMs=${startup.elapsedMilliseconds}');
     }
+    await log.init();
     final prefs = await AppSettings.load();
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      try {
+        await ClearedStateMigrationService(
+          repository: GameRepository(),
+          settings: prefs,
+        ).migrateIfNeeded();
+      } catch (error, stackTrace) {
+        log.error('Startup', '通关状态迁移失败，继续启动', error, stackTrace);
+      }
+    }
     log.info('Startup', '设置加载完成: elapsedMs=${startup.elapsedMilliseconds}');
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       windowController = WindowController(prefs);
@@ -225,6 +246,7 @@ class _HGameManagerAppState extends ConsumerState<HGameManagerApp> {
       case AppUpdatePromptAction.install:
         await installAppUpdate(dialogContext, version: latestEntry.version);
       case AppUpdatePromptAction.later:
+      case AppUpdatePromptAction.discardCache:
       case null:
         break;
     }
@@ -239,17 +261,23 @@ class _HGameManagerAppState extends ConsumerState<HGameManagerApp> {
     if (pending == null || !mounted) return false;
     final dialogContext = _navigatorKey.currentContext;
     if (dialogContext == null) return false;
-    final retry = await showAppUpdateResumeDialog(
+    final action = await showAppUpdateResumeDialog(
       dialogContext,
       version: pending.version,
     );
-    if (!mounted) return true;
-    if (retry == true) {
-      await installAppUpdate(dialogContext, version: pending.version);
-      return true;
-    }
-    if (retry == false) {
-      await AppUpdateService.discardPendingInstall(pending);
+    if (!dialogContext.mounted) return true;
+    switch (action) {
+      case AppUpdatePromptAction.install:
+        await installAppUpdate(dialogContext, version: pending.version);
+        return true;
+      case AppUpdatePromptAction.manualDownload:
+        await openAppUpdateQuarkPan(dialogContext);
+        return true;
+      case AppUpdatePromptAction.discardCache:
+        await AppUpdateService.discardPendingInstall(pending);
+      case AppUpdatePromptAction.later:
+      case null:
+        break;
     }
     return false;
   }

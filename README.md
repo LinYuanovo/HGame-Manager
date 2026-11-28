@@ -117,7 +117,7 @@ build/windows/x64/runner/Release/hgame_manager.exe
 
 兼容旧版放在游戏根目录的 `source_url.txt`、`metadata.json` 和配图；手动准备 `source_url.txt` 时，直接放在游戏启动程序同级目录也行。注意别把游戏自带的 `image/`、`images/` 移进 `HGMDatas`。
 
-软件自身的数据库和配置存在 EXE 同级的 `hgame_manager_data/` 中，和各个游戏里的 `HGMDatas/` 分开管理。
+便携安装的数据库和设置保存在 EXE 同级的 `hgame_manager_data/`；首次从受限目录启动时，使用 `%LOCALAPPDATA%\HGame-Manager\hgame_manager_data`。它们与各游戏的 `HGMDatas/` 分开存放。已有两份数据时，按[启动提示](docs/guide/getting-started.md)选择要使用的库。
 
 ### 刮削整理后的目录
 
@@ -161,7 +161,7 @@ build/windows/x64/runner/Release/hgame_manager.exe
 - **游玩追踪**：自动记录游玩次数、最后游玩时间和累计时长
 - **富文本编辑**：内置 Markdown 编辑器，支持直接插入和预览图片
 - **多种添加方式**：支持单个添加、批量导入，或直接把文件夹 / EXE 拖进窗口，按需选择 Steam、DLsite 或不刮削
-- **通关归档**：通关游戏单独归档并保留资料与备份，删掉本地本体后也能继续翻看记录
+- **通关归档**：同名游戏的不同版本保留独立记录；移走或删除本体后仍可查看资料与备份。已玩页和通关页可分别扫描本页游戏的存档位置
 
 ![游戏页面](https://raw.githubusercontent.com/LinYuanovo/pic_bed/refs/heads/main/HGame-Manager/games_page.png)
 
@@ -267,4 +267,4 @@ HGame-Manager/
 
 如果你喜欢这个项目，可以赞助支持
 
-![赞助](https://raw.githubusercontent.com/LinYuanovo/HGame-Manager/refs/heads/master/docs/guide/images/image53.png)
+![赞助](https://raw.githubusercontent.com/LinYuanovo/HGame-Manager/refs/heads/master/docs/guide/images/image53.webp)

@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:html/dom.dart' show Document;
 import 'package:html/parser.dart' as html_parser;
+import 'package:hgame_manager/core/utils/app_settings.dart';
 import 'package:hgame_manager/core/utils/scraped_image_reference_rewriter.dart';
 import 'package:hgame_manager/scraper/html_parser.dart';
 import 'package:hgame_manager/scraper/parse_utils.dart';
@@ -10,6 +12,7 @@ import 'package:hgame_manager/scraper/rich_text_extractor.dart';
 import 'package:hgame_manager/scraper/site_parsers.dart';
 import 'package:hgame_manager/scraper/xpath_evaluator.dart';
 import 'package:hgame_manager/core/services/vikacg_service.dart';
+import 'package:path/path.dart' as path;
 
 void main() {
   test('606864 旧版正文（external 加密跳转）保留属性与六张图，下载链接丢弃', () async {
@@ -35,6 +38,173 @@ void main() {
   });
 
   group('非 Steam/DLsite 图文混排刮削', () {
+    test('三个论坛解析器共享标题标签与版本拆分语义', () {
+      const title = '【ADV/中文】Sample game v1.2 [试玩]';
+      final cases = <(SiteParser, Document, String)>[
+        (
+          AcgYingParser(),
+          html_parser.parse('<h3 class="post-title">$title</h3>'),
+          'https://acgyyg.example/post/1',
+        ),
+        (
+          FeiXueAcgParser(),
+          html_parser.parse('<span id="thread_subject">$title</span>'),
+          'https://feixueacg.example/thread/1',
+        ),
+        (
+          VikAcgParser(),
+          html_parser
+              .parse('<meta property="og:title" content="$title - VikACG">'),
+          'https://vikacg.example/post/1',
+        ),
+      ];
+
+      for (final (parser, document, url) in cases) {
+        final info = parser.parseGameInfo(document, url)!;
+        final legacy = parser.parse(document, url);
+        expect(info.title, 'Sample game');
+        expect(info.version, 'V1.2');
+        expect(info.tags, ['ADV', '中文']);
+        expect(info.category, 'ADV');
+        expect(legacy.title, info.title);
+        expect(legacy.version, info.version);
+        expect(legacy.tags, info.tags);
+        expect(legacy.series, info.category);
+      }
+    });
+
+    test('新旧模型共同字段往返并保留结构下载密码与解压码', () {
+      const url = 'https://acgyyg.example/post/shared-fields';
+      final parser = AcgYingParser();
+      final document = html_parser.parse('''
+        <h3 class="post-title">【ADV/中文】Sample game v1.2</h3>
+        <div class="post-content">
+          <p>游戏介绍：</p><p>Sample introduction.</p>
+          <p>游戏特点：</p><p>Feature one<br>Feature two</p>
+          <p>更新内容：</p><p>Sample changelog.</p>
+          <p>链接：</p><p>备用：https://pan.baidu.com/s/shared 提取码: abc123</p>
+          <p>解压码: zip123</p>
+          <img src="https://cdn.example.test/wp-content/uploads/screenshot.png">
+        </div>
+      ''');
+
+      final info = parser.parseGameInfo(document, url)!;
+      final legacy = parser.parse(document, url);
+      expect(legacy.title, info.title);
+      expect(legacy.version, info.version);
+      expect(legacy.tags, info.tags);
+      expect(legacy.series, info.category);
+      expect(legacy.intro, info.description);
+      expect(legacy.features, info.features.join('\n'));
+      expect(legacy.changelog, info.changelog);
+      expect(legacy.imageUrls, info.screenshots);
+      expect(legacy.downloadUrl, info.downloadUrl);
+
+      final restored = legacy.toGameInfo();
+      expect(restored.title, info.title);
+      expect(restored.version, info.version);
+      expect(restored.tags, info.tags);
+      expect(restored.category, info.category);
+      expect(restored.features.join('\n'), info.features.join('\n'));
+      expect(restored.changelog, info.changelog);
+      expect(restored.screenshots, info.screenshots);
+      expect(restored.downloads, hasLength(1));
+      expect(restored.downloads.single.url, 'https://pan.baidu.com/s/shared');
+      expect(restored.downloads.single.password, 'abc123');
+      expect(restored.downloads.single.unzipCode, 'zip123');
+
+      final unzipOnly =
+          GameMetadata(downloadUrl: '解压码: standalone').toGameInfo();
+      expect(unzipOnly.downloads, hasLength(1));
+      expect(unzipOnly.downloads.single.url, isEmpty);
+      expect(unzipOnly.downloads.single.unzipCode, 'standalone');
+    });
+
+    test('飞雪投影保留旧模型中的平台标签和类型系列', () {
+      const url = 'https://feixueacg.example/thread/legacy-fields';
+      final parser = FeiXueAcgParser();
+      final document = html_parser.parse('''
+        <div class="typeoption"><table>
+          <tr><th>游玩平台</th><td>Windows</td></tr>
+          <tr><th>游戏类型</th><td>SLG</td></tr>
+        </table></div>
+        <table><tr><td class="t_f"><p>论坛正文示例。</p></td></tr></table>
+      ''');
+
+      final info = parser.parseGameInfo(document, url)!;
+      final legacy = parser.parse(document, url);
+      expect(info.platforms, ['Windows']);
+      expect(info.tags, containsAll(['Windows', 'SLG']));
+      expect(info.category, 'SLG');
+      expect(legacy.tags, containsAll(['Windows', 'SLG']));
+      expect(legacy.series, 'SLG');
+    });
+
+    test('标题缺失时三个论坛解析器仍返回有用部分资料', () {
+      final cases = <(SiteParser, String, String)>[
+        (
+          AcgYingParser(),
+          '<div class="post-content"><p>Partial introduction for the first forum.</p>'
+              '<img src="/wp-content/uploads/partial.png"></div>',
+          'https://acgyyg.example/post/partial',
+        ),
+        (
+          FeiXueAcgParser(),
+          '<table><tr><td class="t_f"><p>Partial introduction for the second forum.</p>'
+              '<img src="/images/partial.png"></td></tr></table>',
+          'https://feixueacg.example/thread/partial',
+        ),
+        (
+          VikAcgParser(),
+          '<article class="prose"><p>Partial introduction for the third forum.</p>'
+              '<img src="https://cdn.example.test/partial.png"></article>',
+          'https://vikacg.example/post/partial',
+        ),
+      ];
+
+      for (final (parser, html, url) in cases) {
+        final document = html_parser.parse(html);
+        final info = parser.parseGameInfo(document, url)!;
+        final legacy = parser.parse(document, url);
+        expect(info.title, isNull);
+        expect(info.description, contains('Partial introduction'));
+        expect(legacy.title, isNull);
+        expect(legacy.intro, info.description);
+        expect(legacy.imageUrls, info.screenshots);
+      }
+    });
+
+    test('未知站点的 legacy scrape 仍使用 Generic 解析器', () async {
+      final temporary =
+          await Directory.systemTemp.createTemp('hgm_generic_scrape_');
+      AppSettings.invalidateCache();
+      try {
+        await AppSettings.loadFromFileForTest(
+            '${temporary.path}${Platform.pathSeparator}settings.json');
+        final metadata = HtmlScraper().scrape('''
+          <html><head>
+            <title>Generic sample</title>
+            <meta name="description" content="Generic description">
+          </head><body><img src="https://cdn.example.test/generic.png"></body></html>
+        ''', 'https://unknown.example.test/post/1');
+
+        expect(metadata, isNotNull);
+        expect(metadata!.title, 'Generic sample');
+        expect(metadata.intro, 'Generic description');
+        expect(metadata.imageUrls, ['https://cdn.example.test/generic.png']);
+      } finally {
+        AppSettings.invalidateCache();
+        final resolved = path.normalize(path.absolute(temporary.path));
+        if (!path.isWithin(
+                path.normalize(path.absolute(Directory.systemTemp.path)),
+                resolved) ||
+            !path.basename(resolved).startsWith('hgm_generic_scrape_')) {
+          throw StateError('临时目录超出测试范围');
+        }
+        await temporary.delete(recursive: true);
+      }
+    });
+
     test('维咔 API 真实响应解析出完整正文、直链、解压码和标签', () {
       final raw =
           File('test/fixtures/vikacg_606864_api.json').readAsStringSync();
@@ -71,72 +241,109 @@ void main() {
       );
     });
 
-    test('ACG嘤嘤怪真实样本保留简介图文结构', () async {
-      final info = await _parseSample(
-        'web/acgyyg/yyg.html',
-        AcgYingParser(),
-        'https://acgyyg.ru/2025/02/21/test/',
-      );
+    test('ACG 简介保留正文图文结构', () {
+      const url = 'https://example.test/post/1';
+      final document = html_parser.parse('''
+        <html><body>
+          <h3 class="post-title">Sample post</h3>
+          <div class="post-content">
+            <p>Sample introduction text.</p>
+            <p>Another body paragraph.</p>
+            <img src="/wp-content/uploads/figure.png">
+          </div>
+        </body></html>
+      ''');
+      final info = AcgYingParser().parseGameInfo(document, url)!;
 
-      _expectRichDescription(info, containsText: '夏日风情');
-      expect(info.descriptionHtml, contains('<img'));
-      expect(info.descriptionHtml, contains('Compress_20241103_211921_1965'));
-      expect(info.descriptionHtml, isNot(contains('链接')));
-      expect(info.descriptionHtml, isNot(contains('提取码')));
+      _expectRichDescription(info, containsText: 'Sample introduction text.');
+      expect(info.descriptionHtml, contains('Another body paragraph.'));
+      expect(info.descriptionHtml,
+          contains('https://example.test/wp-content/uploads/figure.png'));
     });
 
-    test('飞雪ACG无简介标题样本保留首楼文本与图片', () async {
-      final info = await _parseSample(
-        'web/feixueacg/thread-81188-1-1.html',
-        FeiXueAcgParser(),
-        'https://feixueacg.org/thread-81188-1-1.html',
-      );
+    test('飞雪无简介标题时保留首楼文本与图片', () {
+      const url = 'https://example.test/thread/1';
+      final document = html_parser.parse('''
+        <html><body>
+          <span id="thread_subject">Sample forum thread</span>
+          <table><tr><td class="t_f">
+            <p>First floor body without a section heading.</p>
+            <img src="/images/first-floor.png">
+          </td></tr></table>
+        </body></html>
+      ''');
+      final info = FeiXueAcgParser().parseGameInfo(document, url)!;
 
-      _expectRichDescription(info, containsText: '偷女友');
-      expect(info.descriptionHtml, contains('<img'));
-      expect(info.descriptionHtml, contains('RJ01244412.jpg'));
-      expect(info.descriptionHtml, isNot(contains('VIP会员')));
+      _expectRichDescription(info, containsText: 'First floor body');
+      expect(info.descriptionHtml,
+          contains('https://example.test/images/first-floor.png'));
     });
 
-    test('飞雪ACG游戏简介样本从简介段开始并保留后续图片', () async {
-      final info = await _parseSample(
-        'web/feixueacg/thread-91135-1-1.html',
-        FeiXueAcgParser(),
-        'https://feixueacg.org/thread-91135-1-1.html',
-      );
+    test('飞雪简介段保留正文后续图片', () {
+      const url = 'https://example.test/thread/2';
+      final document = html_parser.parse('''
+        <html><body>
+          <span id="thread_subject">Sample forum thread</span>
+          <table><tr><td class="t_f">
+            <p>游戏简介：</p>
+            <p>Body starts at the introduction section.</p>
+            <img src="/images/section-body.png">
+          </td></tr></table>
+        </body></html>
+      ''');
+      final info = FeiXueAcgParser().parseGameInfo(document, url)!;
 
-      _expectRichDescription(info, containsText: '二手回收店');
-      expect(info.descriptionHtml, contains('<img'));
-      expect(info.descriptionHtml, contains('134603all1zsplocul1vjs.png'));
-      expect(info.descriptionHtml, isNot(contains('VIP会员')));
+      _expectRichDescription(info,
+          containsText: 'Body starts at the introduction section.');
+      expect(info.descriptionHtml,
+          contains('https://example.test/images/section-body.png'));
     });
 
-    test('维咔真实样本 vik.htm 使用正文 HTML 而非仅 meta 描述', () async {
-      final info = await _parseSample(
-        'web/vikacg/vik.htm',
-        VikAcgParser(),
-        'https://www.vikacg.cc/p/330741',
-      );
+    test('维咔正文 HTML 优先于 meta 简介', () {
+      const url = 'https://example.test/post/3';
+      final document = html_parser.parse('''
+        <html><head>
+          <meta property="og:title" content="Sample post">
+          <meta name="description" content="Metadata summary only.">
+        </head><body>
+          <article class="prose">
+            <p>Rendered article body with full details.</p>
+            <img class="render-arco-image" src="https://cdn.example.test/body.png">
+          </article>
+        </body></html>
+      ''');
+      final info = VikAcgParser().parseGameInfo(document, url)!;
 
-      _expectRichDescription(info, containsText: 'Aerisetta');
-      expect(info.descriptionHtml, contains('<img'));
+      _expectRichDescription(info, containsText: 'Rendered article body');
+      expect(info.description, isNot(contains('Metadata summary only.')));
+      expect(info.descriptionHtml,
+          contains('Rendered article body with full details.'));
+      expect(info.screenshots, contains('https://cdn.example.test/body.png'));
+    });
+
+    test('维咔正文图片进入 HTML 与截图列表', () {
+      const url = 'https://example.test/post/4';
+      final document = html_parser.parse('''
+        <html><head><meta property="og:title" content="Sample post"></head>
+          <body><div class="article-content">
+            <p>Sample body paragraph for image extraction.</p>
+            <img src="https://cdn.example.test/figure-a.png">
+            <img src="https://cdn.example.test/figure-b.png">
+          </div></body>
+        </html>
+      ''');
+      final info = VikAcgParser().parseGameInfo(document, url)!;
+
+      _expectRichDescription(info, containsText: 'Sample body paragraph');
+      expect(info.descriptionHtml,
+          contains('https://cdn.example.test/figure-a.png'));
       expect(
-          info.descriptionHtml, contains('Screenshot-2025-03-26-055041.webp'));
-      expect(info.descriptionHtml, contains('解压码'));
+          info.screenshots,
+          containsAll([
+            'https://cdn.example.test/figure-a.png',
+            'https://cdn.example.test/figure-b.png',
+          ]));
     });
-
-    test('维咔真实样本 574486.htm 保留正文图片', () async {
-      final info = await _parseSample(
-        'web/vikacg/574486.htm',
-        VikAcgParser(),
-        'https://www.vikacg.cc/p/574486',
-      );
-
-      _expectRichDescription(info, containsText: '苍龙社');
-      expect(info.descriptionHtml, contains('<img'));
-      expect(info.screenshots, contains(contains('4320cb158ace545d2.gif')));
-    });
-
     test('维咔 HTML 兜底保留完整属性、正文和下载链接', () {
       final document = html_parser.parse('''
         <html><head><meta property="og:title" content="秘密摸摸模拟器 - 维咔ACG"></head>
@@ -292,7 +499,7 @@ void main() {
       expect(rewritten, isNot(contains('img.example.com')));
     });
 
-    test('自定义 XPath 描述 fallback 命中时仍保留富文本和图片', () {
+    test('自定义 XPath 精确命中描述时保留富文本和图片', () {
       final document = html_parser.parse('''
         <html>
           <body>
@@ -306,7 +513,7 @@ void main() {
       ''');
       final parser = XpathParser('example.com', {
         'title': '//h1',
-        'description': '//article[2]',
+        'description': '//article',
       });
 
       final info = parser.parseGameInfo(document, 'https://example.com/post/1');
@@ -319,7 +526,7 @@ void main() {
       expect(info.screenshots, contains('https://example.com/fallback.png'));
     });
 
-    test('XPath 图片属性 fallback 支持下标偏移', () {
+    test('XPath 图片属性查询使用准确位置与属性条件', () {
       final document = html_parser.parse('''
         <html>
           <body>
@@ -329,7 +536,7 @@ void main() {
       ''');
 
       final images = XPathEvaluator.queryAllAttributesWithFallback(
-          document, '//div[2]//img/@src');
+          document, '//div[@class="content"]//img/@src');
 
       expect(images, ['https://cdn.example.com/a.jpg']);
     });

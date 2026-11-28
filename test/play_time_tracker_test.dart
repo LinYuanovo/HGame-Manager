@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgame_manager/core/models/models.dart';
@@ -57,6 +58,35 @@ void main() {
   });
 
   group('PlayTimeTracker', () {
+    test('快照暂时失败后继续追踪，成功观测后保存确认的时长', () async {
+      final repo = _FakePlayTimeRepository();
+      const target = RunningProcess(
+          pid: 40,
+          name: 'Game.exe',
+          executablePath: r'C:\Games\Retry\Game.exe');
+      final probe = _FakeProcessProbe([
+        [target],
+        [target]
+      ]);
+      var now = DateTime(2026, 1, 1, 12);
+      final tracker = PlayTimeTracker(
+          repository: repo,
+          processProbe: probe,
+          now: () => now,
+          bindTimeout: Duration.zero);
+      expect(
+          await tracker.start(Game(id: 9, path: r'C:\Games\Retry'),
+              processSnapshotBefore: const [],
+              trackingHintPath: target.executablePath),
+          isTrue);
+      probe.failNext = true;
+      now = now.add(const Duration(seconds: 15));
+      await tracker.handleTickForTesting();
+      now = now.add(const Duration(seconds: 15));
+      await tracker.handleTickForTesting();
+      await tracker.stop();
+      expect(repo.durationDeltas, [30]);
+    });
     test('does not record play when no process can be bound', () async {
       final repo = _FakePlayTimeRepository();
       final probe = _FakeProcessProbe([
@@ -315,6 +345,7 @@ class _FakePlayTimeRepository implements PlayTimeRepository {
 }
 
 class _FakeProcessProbe implements ProcessProbe {
+  bool failNext = false;
   final Queue<List<RunningProcess>> _snapshots;
   List<RunningProcess> _lastSnapshot = const [];
 
@@ -323,6 +354,10 @@ class _FakeProcessProbe implements ProcessProbe {
 
   @override
   Future<List<RunningProcess>> snapshot() async {
+    if (failNext) {
+      failNext = false;
+      throw const OSError('测试：快照失败');
+    }
     if (_snapshots.isNotEmpty) {
       _lastSnapshot = _snapshots.removeFirst();
     }

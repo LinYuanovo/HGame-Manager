@@ -9,6 +9,7 @@ import 'package:hotkey_manager/hotkey_manager.dart';
 import '../models/models.dart';
 import '../repositories/game_repository.dart';
 import '../utils/app_settings.dart';
+import '../utils/app_paths.dart';
 import '../utils/app_version.dart';
 
 /// 攻略浮窗内容载荷
@@ -203,6 +204,7 @@ class GuideWindowService {
           arguments: jsonEncode({
             ...payload.toJson(),
             'mainWindowId': _mainWindowId ?? '',
+            'dataRoot': await AppPaths.rootDir,
             'appVersion': appVersion,
           }),
         ),

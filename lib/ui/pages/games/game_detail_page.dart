@@ -6,13 +6,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
+import 'detail_video.dart';
+import 'detail_image_dialogs.dart';
+import 'detail_info_row.dart';
+import 'detail_review_dialog.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../../core/models/models.dart';
@@ -49,7 +50,6 @@ import '../../../core/utils/game_data_paths.dart';
 import '../../../core/utils/media_reference_parser.dart';
 import '../../widgets/image_manager_dialog.dart';
 import '../../widgets/picture_motion.dart';
-import '../../widgets/rating_input.dart';
 import '../../widgets/review_preview_button.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/tag_input_dialog.dart';
@@ -96,6 +96,7 @@ class GameDetailDialog extends ConsumerStatefulWidget {
 }
 
 class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
+  final _videos = DetailVideos();
   bool _isEditing = false;
   late TextEditingController _titleController;
   late TextEditingController _versionController;
@@ -650,7 +651,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     _gameLauncherController.dispose();
     _makerController.dispose();
     _guideController.dispose();
-    _PlayerCache.disposeAll();
+    _videos.dispose();
     super.dispose();
   }
 
@@ -1361,7 +1362,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     // 显示图片选择对话框
     final selectedImage = await showAppDialog<GameImage>(
       context: context,
-      builder: (context) => _ImageSelectionDialog(images: images),
+      builder: (context) => DetailImageSelectionDialog(images: images),
     );
     if (selectedImage == null) return;
 
@@ -1510,7 +1511,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
             ),
             const SizedBox(height: GlassConstants.spacingInline),
           ],
-          _InfoRow(
+          DetailInfoRow(
               icon: Icons.folder_outlined,
               label: '路径',
               value: _recordPath,
@@ -1605,11 +1606,11 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
             ),
           ] else if (_currentGame.version != null) ...[
             const SizedBox(height: GlassConstants.spacingInline),
-            _InfoRow(
+            DetailInfoRow(
                 icon: Icons.tag, label: '版本', value: _currentGame.version!),
           ],
           const SizedBox(height: GlassConstants.spacingInline),
-          _InfoRow(
+          DetailInfoRow(
             icon: _currentGame.isPlayed
                 ? Icons.check_circle
                 : Icons.circle_outlined,
@@ -1623,7 +1624,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           ),
           if (_currentGame.lastPlayedTime != null) ...[
             const SizedBox(height: GlassConstants.spacingInline),
-            _InfoRow(
+            DetailInfoRow(
                 icon: Icons.access_time,
                 label: '最后游玩',
                 value: _formatDate(_currentGame.lastPlayedTime!)),
@@ -1810,7 +1811,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           ] else if (_currentGame.savePath != null &&
               _currentGame.savePath!.isNotEmpty) ...[
             const SizedBox(height: GlassConstants.spacingInline),
-            _InfoRow(
+            DetailInfoRow(
                 icon: Icons.folder_special,
                 label: '存档',
                 value: _currentGame.savePath!,
@@ -3577,7 +3578,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         context,
         (routeContext) {
           _pictureViewerContext = routeContext;
-          return _ImageViewerDialog(
+          return DetailImageViewerDialog(
             images: images,
             initialIndex: index,
             anchorFor: (path) =>
@@ -3918,8 +3919,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
             Padding(
               padding: const EdgeInsets.symmetric(
                   vertical: GlassConstants.spacingSmall),
-              child: _InlineVideoPlayer(
-                  videoPath: videoPath, cached: _getOrCreatePlayer(videoPath)),
+              child: _videos.view(videoPath),
             ),
           );
         }
@@ -4353,10 +4353,6 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     );
   }
 
-  _CachedVideoPlayer _getOrCreatePlayer(String videoPath) {
-    return _PlayerCache.getOrCreate(videoPath);
-  }
-
   Widget _buildImageGallery(List<GameImage> images) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -4574,7 +4570,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         if (newChangelog != null) 'changelog': newChangelog,
         if (newGuide != null) 'guide': newGuide,
         if (newDownloadUrl != null) 'download_url': newDownloadUrl,
-        if (newSourceUrl != null) 'source_url': newSourceUrl,
+        'source_url': newSourceUrl,
       };
       String? updatedIntroHtml;
       if (newIntro != null) {
@@ -4593,40 +4589,23 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         FolderRenameService.validateFolderName(name);
         destinationPath = path.join(path.dirname(_currentGame.path), name);
       }
-      final saved = await GameTagEditService(
+      final result = await GameTagEditService(
         repository: repo,
         clearedMetadataBackupService:
             ref.read(clearedMetadataBackupServiceProvider),
-      ).saveTags(updatedGame, _editedTags,
-          metadataChanges: metadataChanges, destinationPath: destinationPath);
+      ).saveDetails(
+          previous: previousGame,
+          edited: updatedGame,
+          tags: _editedTags,
+          metadataChanges: metadataChanges,
+          destinationPath: destinationPath,
+          missingOriginalPath: _missingOriginalPath,
+          sourceUrl: newSourceUrl);
       saveCommitted = true;
+      final saved = result.saved;
       _currentGame = saved;
-      String? backupWarning;
-      if (destinationPath != null) {
-        try {
-          await FolderRenameService(gameRepository: repo)
-              .syncRelatedBackupName(previousGame, saved);
-        } catch (error) {
-          AppLogger.instance.error('GameDetail', '关联备份同步失败', error);
-          backupWarning = '游戏资料已保存，关联备份未能同步，请手动核对';
-        }
-      }
+      final backupWarning = result.warning;
       if (updatedIntroHtml != null) _introHtml = updatedIntroHtml;
-
-      // Sync source_url.txt
-      if (newSourceUrl != null && await Directory(_recordPath).exists()) {
-        try {
-          final sourceUrlFile = GameDataPaths.sourceUrlFile(_recordPath);
-          await GameDataPaths.ensureDataDir(_recordPath);
-          await sourceUrlFile.writeAsString(newSourceUrl, flush: true);
-        } catch (error, stackTrace) {
-          AppLogger.instance.error(
-              'GameDetail', '游戏资料已保存，来源文件未同步', error.runtimeType, stackTrace);
-          backupWarning = backupWarning == null
-              ? '游戏资料已保存，来源文件未同步，请检查游戏目录'
-              : '游戏资料已保存，请核对来源文件和关联备份';
-        }
-      }
 
       if (mounted) {
         _refreshAllProviders();
@@ -5459,7 +5438,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
   void _showReviewDetail(BuildContext context) {
     showGlassDialog<void>(
       context: context,
-      child: _DetailReviewDialog(
+      child: DetailReviewDialog(
         game: _currentGame,
         onSubmit: _commitReview,
       ),
@@ -5481,737 +5460,6 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     _refreshAllProviders();
     AppTheme.showGlassToast(context,
         message: rating == null ? '评论已删除' : '评论已保存');
-  }
-}
-
-class _InfoRow extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String value;
-  final Color? valueColor;
-  final bool isPath;
-  final bool isLink;
-
-  const _InfoRow({
-    required this.icon,
-    required this.label,
-    required this.value,
-    this.valueColor,
-    this.isPath = false,
-    this.isLink = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon,
-            size: GlassConstants.iconInline,
-            color: AppTheme.getDetailTextPrimary(context)),
-        const SizedBox(width: GlassConstants.spacingSmall),
-        Text('$label:',
-            style: TextStyle(
-                fontSize: GlassConstants.fontSmall,
-                color: AppTheme.getDetailTextPrimary(context))),
-        const SizedBox(width: GlassConstants.spacingTight),
-        Expanded(
-          child: isLink
-              ? InkWell(
-                  onTap: () async {
-                    try {
-                      await launchUrl(Uri.parse(value));
-                    } catch (_) {
-                      // 外部浏览器打开失败时静默处理
-                    }
-                  },
-                  child: Text(value,
-                      style: TextStyle(
-                          fontSize: GlassConstants.fontSmall,
-                          color: AppTheme.getPrimaryColor(context),
-                          decoration: TextDecoration.underline),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis),
-                )
-              : SelectableText(
-                  value,
-                  contextMenuBuilder: buildAppEditableTextContextMenu,
-                  style: TextStyle(
-                      fontSize: GlassConstants.fontSmall,
-                      color:
-                          valueColor ?? AppTheme.getDetailTextPrimary(context)),
-                  maxLines: isPath ? 2 : 1,
-                ),
-        ),
-      ],
-    );
-  }
-}
-
-class _DetailReviewDialog extends StatefulWidget {
-  final Game game;
-  final Future<void> Function(double? rating, String review) onSubmit;
-
-  const _DetailReviewDialog({required this.game, required this.onSubmit});
-
-  @override
-  State<_DetailReviewDialog> createState() => _DetailReviewDialogState();
-}
-
-class _DetailReviewDialogState extends State<_DetailReviewDialog> {
-  late double _rating;
-  late TextEditingController _reviewController;
-  bool _busy = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _rating = widget.game.rating;
-    _reviewController = TextEditingController(text: widget.game.review ?? '');
-  }
-
-  @override
-  void dispose() {
-    _reviewController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit({bool delete = false}) async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await widget.onSubmit(delete ? null : _rating, _reviewController.text);
-      if (mounted) Navigator.of(context).pop();
-    } catch (error, stackTrace) {
-      AppLogger.instance
-          .error('GameDetail', '写入评论失败', error.runtimeType, stackTrace);
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _error = delete ? '评论未删除，请稍后重试' : '评论未保存，请稍后重试';
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return PopScope(
-        canPop: !_busy,
-        child: SizedBox(
-          width: LayoutConstants.compactFormDialogWidth,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.comment_outlined,
-                        color: AppTheme.getPrimaryColor(context),
-                        size: GlassConstants.iconControl),
-                    const SizedBox(width: GlassConstants.spacingSmall),
-                    Expanded(
-                      child: Text(
-                        widget.game.title ?? '未命名游戏',
-                        style: AppTypography.dialogTitle(context),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.close,
-                          size: GlassConstants.iconControl),
-                      tooltip: '关闭评论',
-                      onPressed:
-                          _busy ? null : () => Navigator.of(context).pop(),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: GlassConstants.spacingComfortable),
-                Text('评分',
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontControl,
-                        fontWeight: AppTypography.semibold,
-                        color: AppTheme.getDetailTextPrimary(context))),
-                const SizedBox(height: GlassConstants.spacingSmall),
-                RatingInput(
-                    value: _rating,
-                    onChanged: (value) {
-                      if (!_busy) setState(() => _rating = value);
-                    }),
-                if (_rating > 0)
-                  Padding(
-                    padding:
-                        const EdgeInsets.only(top: GlassConstants.spacingTiny),
-                    child: Text(
-                      _rating == _rating.roundToDouble()
-                          ? '${_rating.toInt()} / 5'
-                          : '$_rating / 5',
-                      style: TextStyle(
-                          fontSize: GlassConstants.fontSmall,
-                          color: AppTheme.getTextSecondary(context)),
-                    ),
-                  ),
-                const SizedBox(height: GlassConstants.spacingComfortable),
-                Text('评论',
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontControl,
-                        fontWeight: AppTypography.semibold,
-                        color: AppTheme.getDetailTextPrimary(context))),
-                const SizedBox(height: GlassConstants.spacingSmall),
-                TextField(
-                  contextMenuBuilder: buildAppEditableTextContextMenu,
-                  controller: _reviewController,
-                  autofocus: true,
-                  readOnly: _busy,
-                  maxLines: 5,
-                  style: AppTypography.control(context),
-                  decoration:
-                      InputDecoration(hintText: '写下你的评论...', errorText: _error),
-                ),
-                const SizedBox(height: GlassConstants.spacingLarge),
-                Align(
-                    alignment: Alignment.centerRight,
-                    child: Wrap(
-                      alignment: WrapAlignment.end,
-                      spacing: GlassConstants.spacingSmall,
-                      runSpacing: GlassConstants.spacingSmall,
-                      children: [
-                        TextButton.icon(
-                          style: AppButtonStyles.muted(context),
-                          onPressed: _busy ? null : () => _submit(delete: true),
-                          icon: const Icon(Icons.delete_outline,
-                              size: GlassConstants.iconSmall,
-                              color: AppTheme.errorColor),
-                          label: const Text('删除',
-                              style: TextStyle(color: AppTheme.errorColor)),
-                        ),
-                        OutlinedButton(
-                          style: AppButtonStyles.outline(
-                              color: AppTheme.getTextSecondary(context)),
-                          onPressed:
-                              _busy ? null : () => Navigator.of(context).pop(),
-                          child: const Text('取消'),
-                        ),
-                        ElevatedButton(
-                          style: AppButtonStyles.solid(
-                              color: AppTheme.getPrimaryColor(context)),
-                          onPressed: _busy ? null : _submit,
-                          child: Text(_busy ? '处理中…' : '保存'),
-                        ),
-                      ],
-                    )),
-              ],
-            ),
-          ),
-        ));
-  }
-}
-
-class _ImageViewerDialog extends StatefulWidget {
-  final List<GameImage> images;
-  final int initialIndex;
-  final Object? Function(String) anchorFor;
-
-  const _ImageViewerDialog(
-      {required this.images,
-      required this.initialIndex,
-      required this.anchorFor});
-
-  @override
-  State<_ImageViewerDialog> createState() => _ImageViewerDialogState();
-}
-
-class _ImageViewerDialogState extends State<_ImageViewerDialog> {
-  late int _currentIndex;
-  late FocusNode _focusNode;
-  double _scale = 1.0;
-  bool _panning = false;
-  Offset _offset = Offset.zero;
-  static const double _minScale = 0.2;
-  static const double _maxScale = 5.0;
-  static const double _scaleStep = 0.2;
-
-  @override
-  void initState() {
-    super.initState();
-    _currentIndex = widget.initialIndex;
-    _focusNode = FocusNode();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focusNode.requestFocus();
-    });
-  }
-
-  @override
-  void dispose() {
-    _focusNode.dispose();
-    super.dispose();
-  }
-
-  void _previous() {
-    if (_currentIndex > 0) {
-      setState(() {
-        _currentIndex--;
-        _scale = 1.0;
-        _offset = Offset.zero;
-      });
-    }
-  }
-
-  void _next() {
-    if (_currentIndex < widget.images.length - 1) {
-      setState(() {
-        _currentIndex++;
-        _scale = 1.0;
-        _offset = Offset.zero;
-      });
-    }
-  }
-
-  void _close() {
-    if (ModalRoute.of(context)?.isCurrent == true) Navigator.of(context).pop();
-  }
-
-  void _handleScale(double delta, Offset focalOffset) {
-    setState(() {
-      final oldScale = _scale;
-      if (delta > 0) {
-        _scale = (_scale + _scaleStep).clamp(_minScale, _maxScale);
-      } else {
-        _scale = (_scale - _scaleStep).clamp(_minScale, _maxScale);
-      }
-      if (_scale <= 1.0) {
-        _offset = Offset.zero;
-      } else {
-        final ratio = _scale / oldScale;
-        _offset = focalOffset + (_offset - focalOffset) * ratio;
-      }
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final screenSize = MediaQuery.of(context).size;
-    final viewerW = screenSize.width * 0.8;
-    final viewerH = screenSize.height * 0.8;
-    final isDraggable = _scale > 1.0;
-
-    return Focus(
-      focusNode: _focusNode,
-      onKeyEvent: (node, event) {
-        if (event is KeyDownEvent) {
-          if (event.logicalKey == LogicalKeyboardKey.escape) {
-            _close();
-            return KeyEventResult.handled;
-          } else if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-            _previous();
-            return KeyEventResult.handled;
-          } else if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-            _next();
-            return KeyEventResult.handled;
-          }
-        }
-        return KeyEventResult.ignored;
-      },
-      child: Dialog(
-        backgroundColor: Colors.transparent,
-        insetPadding: EdgeInsets.zero,
-        child: GestureDetector(
-          onTap: _close,
-          child: Container(
-            width: screenSize.width,
-            height: screenSize.height,
-            color: Colors.transparent,
-            alignment: Alignment.center,
-            child: GestureDetector(
-              onTap: () {},
-              child: Container(
-                width: viewerW,
-                height: viewerH,
-                decoration: BoxDecoration(
-                  color:
-                      AppTheme.getSurfaceColor(context).withValues(alpha: 0.95),
-                  borderRadius:
-                      BorderRadius.circular(GlassConstants.radiusLarge),
-                  border: Border.all(
-                      color: AppTheme.getBorderColor(context)
-                          .withValues(alpha: 0.3)),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppTheme.getShadowColor(context),
-                      blurRadius: 30,
-                      offset: const Offset(0, 10),
-                    ),
-                  ],
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 60,
-                            child: GestureDetector(
-                              onTap: _previous,
-                              child: Container(
-                                color: Colors.transparent,
-                                alignment: Alignment.center,
-                                child: _currentIndex > 0
-                                    ? Icon(Icons.chevron_left,
-                                        size: GlassConstants.iconPlaceholder,
-                                        color: AppTheme.getDetailTextPrimary(
-                                                context)
-                                            .withValues(alpha: 0.5))
-                                    : const SizedBox.shrink(),
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Listener(
-                              onPointerSignal: (pointerSignal) {
-                                if (pointerSignal is PointerScrollEvent) {
-                                  final box = pointerSignal.localPosition;
-                                  final center =
-                                      Offset((viewerW - 120) / 2, viewerH / 2);
-                                  _handleScale(
-                                      pointerSignal.scrollDelta.dy > 0 ? -1 : 1,
-                                      box - center);
-                                }
-                              },
-                              child: GestureDetector(
-                                onScaleStart: (_) =>
-                                    setState(() => _panning = true),
-                                onScaleEnd: (_) =>
-                                    setState(() => _panning = false),
-                                onScaleUpdate: (details) {
-                                  if (isDraggable &&
-                                      details.pointerCount == 1) {
-                                    setState(() {
-                                      _offset += details.focalPointDelta;
-                                      final scaledW = (viewerW - 120) * _scale;
-                                      final scaledH = (viewerH - 80) * _scale;
-                                      double maxDx = 0, maxDy = 0;
-                                      if (scaledW > viewerW - 120)
-                                        maxDx = (scaledW - (viewerW - 120)) / 2;
-                                      if (scaledH > viewerH - 80)
-                                        maxDy = (scaledH - (viewerH - 80)) / 2;
-                                      _offset = Offset(
-                                        _offset.dx.clamp(-maxDx, maxDx),
-                                        _offset.dy.clamp(-maxDy, maxDy),
-                                      );
-                                    });
-                                  }
-                                },
-                                child: Container(
-                                  color: Colors.transparent,
-                                  padding: const EdgeInsets.symmetric(
-                                      vertical: GlassConstants.spacingPage),
-                                  child: Center(
-                                    child: widget.images.isNotEmpty &&
-                                            _currentIndex < widget.images.length
-                                        ? AnimatedContainer(
-                                            key: ValueKey(widget
-                                                .images[_currentIndex]
-                                                .imagePath),
-                                            duration: _panning
-                                                ? Duration.zero
-                                                : AppMotion.duration(
-                                                    context, AppMotion.fast),
-                                            curve: AppMotion.curve,
-                                            transform: Matrix4.identity()
-                                              ..translateByDouble(
-                                                  _offset.dx, _offset.dy, 0, 1)
-                                              ..scaleByDouble(
-                                                  _scale, _scale, 1, 1),
-                                            transformAlignment:
-                                                Alignment.center,
-                                            child: AppMotionValue(
-                                              begin: 0,
-                                              target: 1,
-                                              duration: AppMotion.fast,
-                                              builder:
-                                                  (context, value, child) =>
-                                                      Opacity(
-                                                          opacity: value,
-                                                          child: child),
-                                              child: pictureHero(
-                                                  context,
-                                                  widget.anchorFor(widget
-                                                      .images[_currentIndex]
-                                                      .imagePath),
-                                                  _buildViewerImage(widget
-                                                      .images[_currentIndex]
-                                                      .imagePath)),
-                                            ),
-                                          )
-                                        : const SizedBox.shrink(),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          SizedBox(
-                            width: 60,
-                            child: GestureDetector(
-                              onTap: _next,
-                              child: Container(
-                                color: Colors.transparent,
-                                alignment: Alignment.center,
-                                child: _currentIndex < widget.images.length - 1
-                                    ? Icon(Icons.chevron_right,
-                                        size: GlassConstants.iconPlaceholder,
-                                        color: AppTheme.getDetailTextPrimary(
-                                                context)
-                                            .withValues(alpha: 0.5))
-                                    : const SizedBox.shrink(),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    // Close button
-                    Positioned(
-                      top: 8,
-                      right: 8,
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          onTap: _close,
-                          borderRadius:
-                              BorderRadius.circular(GlassConstants.radiusLarge),
-                          child: Container(
-                            padding: const EdgeInsets.all(
-                                GlassConstants.spacingSmall),
-                            decoration: BoxDecoration(
-                              color: AppTheme.getBackgroundColor(context)
-                                  .withValues(alpha: 0.5),
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(Icons.close,
-                                size: GlassConstants.iconSection,
-                                color: AppTheme.getDetailTextPrimary(context)),
-                          ),
-                        ),
-                      ),
-                    ),
-                    // Counter
-                    Positioned(
-                      top: 12,
-                      left: 16,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: GlassConstants.spacingInline,
-                            vertical: GlassConstants.spacingTiny),
-                        decoration: BoxDecoration(
-                          color: AppTheme.getBackgroundColor(context)
-                              .withValues(alpha: 0.5),
-                          borderRadius:
-                              BorderRadius.circular(GlassConstants.radiusSmall),
-                        ),
-                        child: Text(
-                            '${_currentIndex + 1} / ${widget.images.length}',
-                            style: TextStyle(
-                                color: AppTheme.getDetailTextPrimary(context),
-                                fontSize: GlassConstants.fontBody)),
-                      ),
-                    ),
-                    // Zoom percentage
-                    Positioned(
-                      top: 12,
-                      left: 100,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: GlassConstants.spacingInline,
-                            vertical: GlassConstants.spacingTiny),
-                        decoration: BoxDecoration(
-                          color: AppTheme.getBackgroundColor(context)
-                              .withValues(alpha: 0.5),
-                          borderRadius:
-                              BorderRadius.circular(GlassConstants.radiusSmall),
-                        ),
-                        child: Text('${(_scale * 100).round()}%',
-                            style: TextStyle(
-                                color: AppTheme.getDetailTextPrimary(context),
-                                fontSize: GlassConstants.fontBody)),
-                      ),
-                    ),
-                    // Reset button
-                    if (_scale != 1.0)
-                      Positioned(
-                        top: 12,
-                        left: 160,
-                        child: GestureDetector(
-                          onTap: () => setState(() {
-                            _scale = 1.0;
-                            _offset = Offset.zero;
-                          }),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: GlassConstants.spacingInline,
-                                vertical: GlassConstants.spacingTiny),
-                            decoration: BoxDecoration(
-                              color: AppTheme.getBackgroundColor(context)
-                                  .withValues(alpha: 0.5),
-                              borderRadius: BorderRadius.circular(
-                                  GlassConstants.radiusSmall),
-                            ),
-                            child: Text('重置',
-                                style: TextStyle(
-                                    color: AppTheme.getPrimaryColor(context),
-                                    fontSize: GlassConstants.fontBody)),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildViewerImage(String imagePath) {
-    if (_isRemoteImagePath(imagePath)) {
-      final url = imagePath.startsWith('//') ? 'https:$imagePath' : imagePath;
-      return CachedNetworkImage(
-        imageUrl: url,
-        fit: BoxFit.contain,
-        placeholder: (_, __) =>
-            const AppSkeleton(layout: SkeletonLayout.image, label: '正在加载图片'),
-        fadeInDuration: AppMotion.duration(context, AppMotion.fast),
-        fadeOutDuration: AppMotion.duration(context, AppMotion.fast),
-        errorWidget: (_, __, ___) => _buildBrokenImageIcon(),
-        httpHeaders: const {
-          'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-          'Referer': 'https://www.dlsite.com/',
-        },
-      );
-    }
-
-    return Image.file(
-      File(imagePath),
-      frameBuilder: appImageFrameBuilder,
-      fit: BoxFit.contain,
-      errorBuilder: (_, __, ___) => _buildBrokenImageIcon(),
-    );
-  }
-
-  Widget _buildBrokenImageIcon() {
-    return Icon(
-      Icons.broken_image,
-      size: GlassConstants.iconEmptyState,
-      color: AppTheme.getDetailTextPrimary(context).withValues(alpha: 0.3),
-    );
-  }
-
-  bool _isRemoteImagePath(String imagePath) =>
-      imagePath.startsWith('http://') ||
-      imagePath.startsWith('https://') ||
-      imagePath.startsWith('//');
-}
-
-class _ImageSelectionDialog extends StatelessWidget {
-  final List<GameImage> images;
-
-  const _ImageSelectionDialog({required this.images});
-
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: AppTheme.getSurfaceColor(context),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(GlassConstants.radiusLarge),
-      ),
-      child: Container(
-        width: MediaQuery.of(context).size.width * 0.5,
-        height: 400,
-        padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.photo_library,
-                    color: AppTheme.getPrimaryColor(context),
-                    size: GlassConstants.iconMedium),
-                const SizedBox(width: GlassConstants.spacingCompact),
-                Expanded(
-                  child: Text(
-                    '选择图片',
-                    style: AppTypography.dialogTitle(context),
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ],
-            ),
-            const SizedBox(height: GlassConstants.spacingSmall),
-            Text(
-              '选择一张图片插入到内容中',
-              style: TextStyle(
-                  fontSize: GlassConstants.fontSmall,
-                  color: AppTheme.getTextSecondary(context)),
-            ),
-            const SizedBox(height: GlassConstants.spacingMedium),
-            Expanded(
-              child: GridView.builder(
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 3,
-                  crossAxisSpacing: 8,
-                  mainAxisSpacing: 8,
-                  childAspectRatio: 16 / 9,
-                ),
-                itemCount: images.length,
-                itemBuilder: (context, index) {
-                  final image = images[index];
-                  return GestureDetector(
-                    onTap: () => Navigator.pop(context, image),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        borderRadius:
-                            BorderRadius.circular(GlassConstants.radiusSmall),
-                        border: Border.all(
-                            color: AppTheme.getBorderColor(context)
-                                .withValues(alpha: 0.3)),
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(
-                            GlassConstants.radiusSmall - 1),
-                        child: Image.file(
-                          File(image.imagePath),
-                          frameBuilder: appImageFrameBuilder,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Container(
-                            color: AppTheme.getBackgroundColor(context)
-                                .withValues(alpha: 0.3),
-                            child: const Center(
-                                child: Icon(Icons.broken_image,
-                                    size: GlassConstants.iconLarge)),
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 }
 
@@ -6238,102 +5486,4 @@ class _DownloadParseResult {
   final Set<String> consumedLines = {};
   final Set<String> consumedUrls = {};
   final Set<String> extractCodes = {};
-}
-
-class _PlayerCache {
-  static final Map<String, _CachedVideoPlayer> _players = {};
-
-  static _CachedVideoPlayer getOrCreate(String videoPath) {
-    return _players.putIfAbsent(
-      videoPath,
-      () => _CachedVideoPlayer(Player()),
-    );
-  }
-
-  static void disposeAll() {
-    for (final cached in _players.values) {
-      cached.player.dispose();
-    }
-    _players.clear();
-  }
-}
-
-class _CachedVideoPlayer {
-  final Player player;
-  late final VideoController controller;
-  bool initialized = false;
-
-  _CachedVideoPlayer(this.player) {
-    controller = VideoController(player);
-  }
-}
-
-class _InlineVideoPlayer extends StatefulWidget {
-  final String videoPath;
-  final _CachedVideoPlayer cached;
-
-  const _InlineVideoPlayer({required this.videoPath, required this.cached});
-
-  @override
-  State<_InlineVideoPlayer> createState() => _InlineVideoPlayerState();
-}
-
-class _InlineVideoPlayerState extends State<_InlineVideoPlayer> {
-  bool _disposed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    if (!widget.cached.initialized) {
-      _init();
-    }
-  }
-
-  Future<void> _init() async {
-    try {
-      await widget.cached.player.open(Media(widget.videoPath), play: false);
-      if (_disposed || !mounted) return;
-      await widget.cached.player.setPlaylistMode(PlaylistMode.loop);
-      if (_disposed || !mounted) return;
-      await widget.cached.player.play();
-      if (!_disposed && mounted) {
-        setState(() => widget.cached.initialized = true);
-      }
-    } catch (e) {
-      debugPrint('[VideoPlayer] _init error: $e');
-    }
-  }
-
-  @override
-  void dispose() {
-    _disposed = true;
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!widget.cached.initialized) {
-      return Container(
-        height: 200,
-        decoration: BoxDecoration(
-          color: AppTheme.getInputFillColor(context),
-          borderRadius: BorderRadius.circular(GlassConstants.radiusMedium),
-        ),
-        child: const Center(child: AppProgressIndicator()),
-      );
-    }
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(GlassConstants.radiusMedium),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 800, maxHeight: 450),
-        child: AspectRatio(
-          aspectRatio: 16 / 9,
-          child: Video(
-            controller: widget.cached.controller,
-          ),
-        ),
-      ),
-    );
-  }
 }

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgame_manager/core/services/app_update_service.dart';
+import 'package:hgame_manager/core/utils/app_paths.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as path;
 
@@ -205,12 +206,93 @@ void main() {
 
     setUp(() async {
       temp = await Directory.systemTemp.createTemp('app_update_service_');
+      final executableDirectory = Directory(path.join(temp.path, 'current'));
+      await executableDirectory.create();
+      AppPaths.configureForTesting(
+        executableDirectory: executableDirectory.path,
+        localAppDataDirectory: path.join(temp.path, 'local'),
+      );
       AppUpdateService.startInstallForTesting = null;
     });
 
     tearDown(() async {
       AppUpdateService.startInstallForTesting = null;
+      AppPaths.overrideRootDirForTesting(null);
       await temp.delete(recursive: true);
+    });
+
+    test('程序目录不可写时不下载、不准备缓存也不启动安装器', () async {
+      if (!Platform.isWindows) return;
+      final unrelatedWritableDirectory = Directory(
+        path.join(temp.path, 'other-writable-directory'),
+      );
+      await unrelatedWritableDirectory.create();
+      AppPaths.configureForTesting(
+        executableDirectory: unrelatedWritableDirectory.path,
+        localAppDataDirectory: path.join(temp.path, 'local'),
+      );
+      final executablePath =
+          path.join(temp.path, 'missing-program', 'hgame_manager.exe');
+      final client = _RangeZipClient(_buildZip({
+        'release/hgame_manager.exe': 'new-executable',
+      }));
+      var installCount = 0;
+      AppUpdateService.startInstallForTesting = (_, __) async {
+        installCount++;
+      };
+
+      await expectLater(
+        AppUpdateService(
+          httpClient: client,
+          cacheRoot: Directory(path.join(temp.path, 'cache')),
+        ).downloadAndInstall(
+          version: '9.9.8',
+          executablePath: executablePath,
+        ),
+        throwsA(isA<AppUpdateManualDownloadRequired>()),
+      );
+
+      expect(client.requestCount, 0);
+      expect(await Directory(path.join(temp.path, 'cache')).exists(), isFalse);
+      expect(installCount, 0);
+    });
+
+    test('下载期间程序目录失去写入能力时保留已验证缓存并停止安装器', () async {
+      if (!Platform.isWindows) return;
+      final executablePath = path.join(
+        temp.path,
+        'current',
+        'hgame_manager.exe',
+      );
+      final client = _RangeZipClient(_buildZip({
+        'release/hgame_manager.exe': 'new-executable',
+      }));
+      var installCount = 0;
+      AppUpdateService.startInstallForTesting = (_, __) async {
+        installCount++;
+      };
+
+      await expectLater(
+        AppUpdateService(
+          httpClient: client,
+          cacheRoot: Directory(path.join(temp.path, 'cache')),
+        ).downloadAndInstall(
+          version: '9.9.7',
+          executablePath: executablePath,
+          onVerified: () async {
+            await Directory(path.dirname(executablePath)).delete();
+          },
+        ),
+        throwsA(isA<AppUpdateManualDownloadRequired>()),
+      );
+
+      expect(client.requestCount, greaterThan(0));
+      expect(installCount, 0);
+      expect(
+        await File(path.join(temp.path, 'cache', 'v9.9.7', '.extracted_ok'))
+            .exists(),
+        isTrue,
+      );
     });
 
     test('waits for async onVerified before handing off installation',
@@ -367,11 +449,13 @@ void main() {
 
 class _RangeZipClient extends http.BaseClient {
   final List<int> bytes;
+  int requestCount = 0;
 
   _RangeZipClient(this.bytes);
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    requestCount++;
     final range = request.headers['range'];
     if (range == null) {
       return http.StreamedResponse(

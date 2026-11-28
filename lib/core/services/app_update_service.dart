@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as path;
 
 import '../utils/changelog_parser.dart';
+import '../utils/app_paths.dart';
 import '../utils/proxy_client.dart';
 import '../utils/version_utils.dart';
 
@@ -82,6 +83,13 @@ class AppUpdateIntegrityException implements Exception {
 
   @override
   String toString() => message;
+}
+
+class AppUpdateManualDownloadRequired implements Exception {
+  const AppUpdateManualDownloadRequired();
+
+  @override
+  String toString() => '更新目标目录未通过自动写入检查，或为网络共享路径。请手动下载并更新应用文件。';
 }
 
 /// 上次未完成的安装（下载解压成功但未覆盖成功）。
@@ -211,6 +219,10 @@ class AppUpdateService {
     if (!Platform.isWindows) {
       throw UnsupportedError('应用更新仅支持 Windows');
     }
+    if (!await AppPaths.canWriteExecutableDirectory(
+        executablePath: executablePath)) {
+      throw const AppUpdateManualDownloadRequired();
+    }
 
     final client =
         _httpClient ?? await createProxyClientFromPrefs(domain: 'github.com');
@@ -225,12 +237,20 @@ class AppUpdateService {
         onVerifying: onVerifying,
       );
 
+      if (!await AppPaths.canWriteExecutableDirectory(
+          executablePath: executablePath)) {
+        throw const AppUpdateManualDownloadRequired();
+      }
       await _writeInstallerScripts(
         cacheDir: cacheDir,
         sourceDir: sourceDir,
         executablePath: executablePath,
       );
       await onVerified?.call();
+      if (!await AppPaths.canWriteExecutableDirectory(
+          executablePath: executablePath)) {
+        throw const AppUpdateManualDownloadRequired();
+      }
       final cmdPath = path.join(
         Platform.environment['WINDIR'] ?? r'C:\Windows',
         'System32',

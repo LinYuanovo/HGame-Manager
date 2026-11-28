@@ -7,6 +7,43 @@ import 'package:hgame_manager/ui/theme/app_theme.dart';
 import 'package:hgame_manager/ui/widgets/app_update_progress_toast.dart';
 
 void main() {
+  testWidgets('安装目录不可写时显示手动下载反馈且不安装', (tester) async {
+    final controller = AppUpdateProgressController();
+    var installed = 0;
+    var manualDownloads = 0;
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.lightTheme(),
+      builder: (context, child) => AppUpdateProgressHost(
+        controller: controller,
+        child: child!,
+      ),
+      home: const Scaffold(body: Center(child: Text('主页面'))),
+    ));
+
+    final completed = await controller.run(
+      version: '9.9.99',
+      install: (_, __, ___) async {
+        throw const AppUpdateManualDownloadRequired();
+      },
+      onInstalled: () async => installed++,
+      onManualDownload: () => manualDownloads++,
+    );
+    await tester.pumpAndSettle();
+
+    expect(completed, isFalse);
+    expect(
+      find.text('更新目标目录未通过自动写入检查，或为网络共享路径。请手动下载并更新应用文件。'),
+      findsOneWidget,
+    );
+    expect(find.text('网盘下载'), findsOneWidget);
+    expect(installed, 0);
+    await tester.tap(find.text('网盘下载'));
+    expect(manualDownloads, 1);
+
+    controller.dispose();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('更新进度跨路由显示，100% 不等同于校验通过', (tester) async {
     final controller = AppUpdateProgressController();
     final navigatorKey = GlobalKey<NavigatorState>();

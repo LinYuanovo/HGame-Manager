@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgame_manager/core/services/backup_image_service.dart';
 import 'package:hgame_manager/core/services/webdav_service.dart';
+import 'package:http/io_client.dart';
 
 void main() {
   test('两种备份上传复用流式请求并保留完整字节', () async {
@@ -35,7 +36,7 @@ void main() {
       await request.response.close();
     });
     try {
-      final service = WebdavService();
+      final service = _directService();
       final url = 'http://${server.address.host}:${server.port}';
       expect(
           await service.uploadBackup(
@@ -94,7 +95,7 @@ void main() {
     });
 
     try {
-      final service = WebdavService();
+      final service = _directService();
       final asset = BackupImageAsset(
         originalPath: source.path,
         archivePath: 'images/test.png',
@@ -129,6 +130,14 @@ void main() {
     }
   });
 }
+
+WebdavService _directService() => WebdavService(
+      clientFactory: ({required autoUncompress}) async => IOClient(
+        HttpClient()
+          ..autoUncompress = autoUncompress
+          ..findProxy = (_) => 'DIRECT',
+      ),
+    );
 
 String _propfindResponse(Set<String> fileNames) {
   final files = fileNames.map(

@@ -13,6 +13,7 @@ import '../utils/game_path_utils.dart';
 import 'app_logger.dart';
 import 'game_data_migration_service.dart';
 import 'cleared_metadata_backup_service.dart';
+import 'scan_metadata_cache.dart';
 
 class _ParsedGameData {
   final String folderPath;
@@ -30,12 +31,6 @@ class _ParsedGameData {
   final bool syncCustomTags;
   final String? seriesName;
   final int? existingGameId;
-  final int? playCount;
-  final DateTime? lastPlayedTime;
-  final DateTime? addedTime;
-  final bool isFavorite;
-  final bool isPlayed;
-  final bool isCleared;
   final String? guide;
   final String metadataFingerprint;
   final bool migrationChecked;
@@ -56,12 +51,6 @@ class _ParsedGameData {
     required this.syncCustomTags,
     this.seriesName,
     this.existingGameId,
-    this.playCount,
-    this.lastPlayedTime,
-    this.addedTime,
-    this.isFavorite = false,
-    this.isPlayed = false,
-    this.isCleared = false,
     this.guide,
     required this.metadataFingerprint,
     required this.migrationChecked,
@@ -127,58 +116,51 @@ class GameScannerService {
       }).toList();
 
       final prefs = await AppSettings.load();
-      final scanFingerprints = _loadScanMetadataFingerprints(prefs);
+      final fingerprintCache = ScanMetadataCache(prefs.dataDirectory);
+      final scanFingerprints = await fingerprintCache.read();
+      final fingerprintUpdates = <String, String>{};
       final migratedIds =
           prefs.getStringList(AppSettings.startupMigratedGameIdsKey)?.toSet() ??
               <String>{};
-      var scanFingerprintsDirty = false;
       var migratedIdsDirty = false;
 
-      final existingGames = await _gameRepository.getAllGames();
+      final existingGames = await _gameRepository.getStoredGames();
       final gamePathMap = <String, Game>{};
+      final backupPaths = <String>{};
       for (final g in existingGames) {
         gamePathMap[_normalizedPathKey(g.path)] = g;
+        final backupPath = g.clearedBackupPath;
+        if (backupPath != null && backupPath.isNotEmpty) {
+          backupPaths.add(_normalizedPathKey(backupPath));
+        }
       }
 
       final foldersToProcess = <String>[];
       for (final folder in filteredFolders) {
         if (shouldCancel?.call() == true) break;
-        final existing = gamePathMap[_normalizedPathKey(folder)];
-        final metadataFile = await GameDataPaths.existingMetadataFile(folder);
-        final fingerprint = await _metadataFingerprint(metadataFile);
         final folderKey = _normalizedPathKey(folder);
+        final existing = gamePathMap[folderKey];
+        if (existing == null && backupPaths.contains(folderKey)) continue;
 
-        // 如果游戏已存在
-        if (existing != null) {
-          if (fingerprint != null) {
-            final cachedFingerprint = scanFingerprints[folderKey];
-            if (cachedFingerprint == fingerprint) {
-              continue;
-            }
+        if (existing != null && existing.id != null) {
+          final metadataFile = await GameDataPaths.existingMetadataFile(folder);
+          if (!await metadataFile.exists()) continue;
+          final stat = await metadataFile.stat();
+          if (stat.type != FileSystemEntityType.file) continue;
+          final recordKey = _recordCacheKey(existing.id!, existing.addedTime);
+          final fingerprint = '$recordKey${_metadataFingerprint(stat)}';
+          final cachedFingerprint = scanFingerprints[folderKey];
+          if (cachedFingerprint == fingerprint) continue;
 
-            // 兼容旧数据：没有扫描缓存时，仍沿用 addedTime 的跳过逻辑，
-            // 同时补齐缓存，避免后续扫描重复比较到旧字段。
-            if (cachedFingerprint == null && existing.addedTime != null) {
-              final stat = await metadataFile.stat();
-              if (!stat.modified.isAfter(existing.addedTime!)) {
-                scanFingerprints[folderKey] = fingerprint;
-                scanFingerprintsDirty = true;
-                continue;
-              }
-            }
-          } else if (existing.addedTime == null) {
+          // 没有该记录的指纹时沿用旧规则，避免旧元数据覆盖已入库资料。
+          if (cachedFingerprint?.startsWith(recordKey) != true &&
+              existing.addedTime != null &&
+              !stat.modified.isAfter(existing.addedTime!)) {
+            fingerprintUpdates[folderKey] = fingerprint;
             continue;
-          } else {
-            if (!await metadataFile.exists()) {
-              continue;
-            }
           }
         }
         foldersToProcess.add(folder);
-      }
-
-      if (scanFingerprintsDirty) {
-        await _saveScanMetadataFingerprints(prefs, scanFingerprints);
       }
 
       final skippedCount = filteredFolders.length - foldersToProcess.length;
@@ -190,6 +172,7 @@ class GameScannerService {
       }
 
       if (foldersToProcess.isEmpty) {
+        await fingerprintCache.save(fingerprintUpdates);
         // Still need to clean up missing folders
         await _removeStaleEntries(existingGames, libraryPath);
         _log.info('Scan', 'Scan Complete: nothing to process');
@@ -214,8 +197,6 @@ class GameScannerService {
         for (final r in results) {
           if (r == null) continue;
           parsedGames.add(r);
-          scanFingerprints[_normalizedPathKey(r.folderPath)] =
-              r.metadataFingerprint;
           final id = r.existingGameId;
           if (id != null &&
               r.migrationChecked &&
@@ -224,9 +205,6 @@ class GameScannerService {
             migratedIdsDirty = true;
           }
         }
-        scanFingerprintsDirty =
-            scanFingerprintsDirty || results.any((r) => r != null);
-
         onProgress?.call(i + batch.length, foldersToProcess.length);
         await Future<void>.delayed(const Duration(milliseconds: 16));
       }
@@ -234,12 +212,7 @@ class GameScannerService {
       _log.info('Scan', 'Phase 2 done: parsed ${parsedGames.length} games');
 
       if (parsedGames.isEmpty) {
-        if (scanFingerprintsDirty) {
-          await _saveScanMetadataFingerprints(prefs, scanFingerprints);
-        }
-        if (migratedIdsDirty) {
-          await _saveMigratedIds(prefs, migratedIds);
-        }
+        await fingerprintCache.save(fingerprintUpdates);
         await _removeStaleEntries(existingGames, libraryPath);
         _log.info('Scan', 'Scan Complete: no valid metadata found');
         return;
@@ -247,11 +220,10 @@ class GameScannerService {
 
       // ── Phase 3: Batch DB write in a single transaction ──
       _log.info('Scan', 'Phase 3: Writing to database...');
-      final duplicateCount =
+      final committedFingerprints =
           await _batchWriteToDatabase(parsedGames, gamePathMap);
-      if (scanFingerprintsDirty) {
-        await _saveScanMetadataFingerprints(prefs, scanFingerprints);
-      }
+      fingerprintUpdates.addAll(committedFingerprints);
+      await fingerprintCache.save(fingerprintUpdates);
       if (migratedIdsDirty) {
         await _saveMigratedIds(prefs, migratedIds);
       }
@@ -259,8 +231,9 @@ class GameScannerService {
       // Clean up missing folders
       await _removeStaleEntries(existingGames, libraryPath);
 
+      final duplicateCount = parsedGames.length - committedFingerprints.length;
       _log.info('Scan',
-          'Scan Complete: processed ${parsedGames.length - duplicateCount}/${foldersToProcess.length}, skipped $skippedCount (unchanged)，重复路径跳过 $duplicateCount 个');
+          'Scan Complete: processed ${committedFingerprints.length}/${foldersToProcess.length}, skipped $skippedCount (unchanged)，重复路径跳过 $duplicateCount 个');
     } catch (e, stackTrace) {
       _log.error('Scan', 'FATAL ERROR in Game Scan', e, stackTrace);
       rethrow;
@@ -282,29 +255,6 @@ class GameScannerService {
     }
   }
 
-  Map<String, String> _loadScanMetadataFingerprints(AppSettings prefs) {
-    final raw = prefs.getString(AppSettings.scanMetadataFingerprintsKey) ?? '';
-    if (raw.isEmpty) return <String, String>{};
-    try {
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      return decoded.map((key, value) => MapEntry(key, value.toString()));
-    } catch (e) {
-      _log.warning('Scan', '扫描缓存解析失败，将重建缓存: $e');
-      return <String, String>{};
-    }
-  }
-
-  Future<void> _saveScanMetadataFingerprints(
-    AppSettings prefs,
-    Map<String, String> fingerprints,
-  ) async {
-    await prefs.setString(
-      AppSettings.scanMetadataFingerprintsKey,
-      jsonEncode(fingerprints),
-    );
-    await prefs.flush();
-  }
-
   Future<void> _saveMigratedIds(
     AppSettings prefs,
     Set<String> migratedIds,
@@ -322,11 +272,11 @@ class GameScannerService {
     await prefs.flush();
   }
 
-  Future<String?> _metadataFingerprint(File metadataFile) async {
-    if (!await metadataFile.exists()) return null;
-    final stat = await metadataFile.stat();
-    return '${stat.modified.millisecondsSinceEpoch}:${stat.size}';
-  }
+  String _recordCacheKey(int id, DateTime? addedTime) =>
+      '$id:${addedTime?.microsecondsSinceEpoch ?? ''}:';
+
+  String _metadataFingerprint(FileStat stat) =>
+      '${stat.modified.millisecondsSinceEpoch}:${stat.size}';
 
   String _normalizedPathKey(String value) => GamePathUtils.comparisonKey(value);
 
@@ -388,14 +338,10 @@ class GameScannerService {
       }
 
       final metadataFile = await GameDataPaths.existingMetadataFile(folderPath);
-      final fingerprint = await _metadataFingerprint(metadataFile);
-      if (fingerprint == null) return null;
-
-      Map<String, dynamic>? metadata;
-      if (await metadataFile.exists()) {
-        final content = await metadataFile.readAsString();
-        metadata = jsonDecode(content) as Map<String, dynamic>;
-      }
+      final stat = await metadataFile.stat();
+      if (stat.type != FileSystemEntityType.file) return null;
+      final metadata =
+          jsonDecode(await metadataFile.readAsString()) as Map<String, dynamic>;
 
       final sourceUrlFile =
           await GameDataPaths.existingSourceUrlFile(folderPath);
@@ -424,11 +370,11 @@ class GameScannerService {
 
       final folderName = path.basename(folderPath);
 
-      String? title = metadata?['title'] as String?;
-      final customTitle = metadata?.containsKey('custom_title') == true
-          ? metadata!['custom_title'] as String?
+      String? title = metadata['title'] as String?;
+      final customTitle = metadata.containsKey('custom_title')
+          ? metadata['custom_title'] as String?
           : existingGame?.customTitle;
-      final scrapedTitle = metadata?['scraped_title'] as String? ??
+      final scrapedTitle = metadata['scraped_title'] as String? ??
           existingGame?.scrapedTitle ??
           title;
       title = customTitle ?? title;
@@ -437,14 +383,14 @@ class GameScannerService {
       }
 
       final tagNames = <String>[];
-      final tagsList = metadata?['tags'] as List<dynamic>?;
+      final tagsList = metadata['tags'] as List<dynamic>?;
       if (tagsList != null) {
         for (final t in tagsList) {
           if (t is String && t.isNotEmpty) tagNames.add(t);
         }
       }
       // 兼容旧刮削元数据：厂商标签可能只存在于数据库关系中。
-      final makerName = metadata?['maker'] as String?;
+      final makerName = metadata['maker'] as String?;
       if (makerName != null &&
           !tagNames.contains(makerName) &&
           existingGame?.tags.any((tag) =>
@@ -458,25 +404,19 @@ class GameScannerService {
         title: title,
         customTitle: customTitle,
         scrapedTitle: scrapedTitle,
-        version: metadata?['version'] as String?,
-        intro: metadata?['intro'] as String?,
-        features: metadata?['features'] as String?,
-        changelog: metadata?['changelog'] as String?,
-        downloadUrl: metadata?['download_url'] as String?,
-        sourceUrl: sourceUrl ?? metadata?['source_url'] as String?,
+        version: metadata['version'] as String?,
+        intro: metadata['intro'] as String?,
+        features: metadata['features'] as String?,
+        changelog: metadata['changelog'] as String?,
+        downloadUrl: metadata['download_url'] as String?,
+        sourceUrl: sourceUrl ?? metadata['source_url'] as String?,
         imagePaths: imagePaths,
         tagNames: tagNames,
-        syncCustomTags: metadata?['tags'] is List,
-        seriesName: metadata?['series'] as String?,
+        syncCustomTags: metadata['tags'] is List,
+        seriesName: metadata['series'] as String?,
         existingGameId: existingGame?.id,
-        playCount: existingGame?.playCount ?? 0,
-        lastPlayedTime: existingGame?.lastPlayedTime,
-        addedTime: existingGame?.addedTime,
-        isFavorite: existingGame?.isFavorite ?? false,
-        isPlayed: existingGame?.isPlayed ?? false,
-        isCleared: existingGame?.isCleared ?? false,
-        guide: metadata?['guide'] as String?,
-        metadataFingerprint: fingerprint,
+        guide: metadata['guide'] as String?,
+        metadataFingerprint: _metadataFingerprint(stat),
         migrationChecked: migrationChecked,
       );
     } catch (e, stackTrace) {
@@ -486,7 +426,8 @@ class GameScannerService {
     }
   }
 
-  Future<int> _batchWriteToDatabase(List<_ParsedGameData> parsedGames,
+  Future<Map<String, String>> _batchWriteToDatabase(
+      List<_ParsedGameData> parsedGames,
       Map<String, Game> existingGameMap) async {
     String? writingPath;
     return _gameRepository.transaction((txn) async {
@@ -534,10 +475,12 @@ class GameScannerService {
         tagIdMap['${map['type']}:${map['name']}'] = map['id'] as int;
       }
 
+      final committedFingerprints = <String, String>{};
       // Process each game
       for (final data in gamesToWrite) {
         writingPath = data.folderPath;
-        final existing = existingGameMap[_normalizedPathKey(data.folderPath)];
+        final pathKey = _normalizedPathKey(data.folderPath);
+        final existing = existingGameMap[pathKey];
 
         final gameMap = <String, dynamic>{
           'path': existing?.path ?? data.folderPath,
@@ -550,23 +493,20 @@ class GameScannerService {
           'changelog': data.changelog,
           'download_url': data.downloadUrl,
           'source_url': data.sourceUrl,
-          'play_count': data.playCount ?? 0,
-          'last_played_time': data.lastPlayedTime?.toIso8601String(),
-          'is_favorite': data.isFavorite ? 1 : 0,
-          'is_played': data.isPlayed ? 1 : 0,
-          'is_cleared': data.isCleared ? 1 : 0,
           'guide': data.guide,
         };
 
-        int gameId;
+        final int gameId;
+        final DateTime? addedTime;
         if (existing != null) {
-          // 更新游戏时保留原有的 added_time
+          // 扫描只更新元数据，用户状态可能已在解析阶段并发修改。
           await txn.update('games', gameMap,
               where: 'id = ?', whereArgs: [existing.id]);
           gameId = existing.id!;
+          addedTime = existing.addedTime;
         } else {
-          // 新游戏插入时设置 added_time
-          gameMap['added_time'] = DateTime.now().toIso8601String();
+          addedTime = DateTime.now();
+          gameMap['added_time'] = addedTime.toIso8601String();
           gameId = await txn.insert('games', gameMap);
         }
 
@@ -648,8 +588,10 @@ class GameScannerService {
           }
           await batch.commit(noResult: true);
         }
+        committedFingerprints[pathKey] =
+            '${_recordCacheKey(gameId, addedTime)}${data.metadataFingerprint}';
       }
-      return parsedGames.length - gamesToWrite.length;
+      return committedFingerprints;
     }).catchError((Object error, StackTrace stackTrace) {
       _log.error(
           'Scan',

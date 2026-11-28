@@ -56,8 +56,8 @@ flutter test integration_test/game_naming_windows_test.dart -d windows --no-pub 
 - 封面测试检查共享刮削和下载重试覆盖同路径图片后，列表实际渲染是否更新。
 - WebDAV 测试检查普通 / gzip 完整下载和中断保护。
 - 命名测试覆盖刮削确认、手动名称、同步改名及目录重新定位，并检查浅色、深色和大字体布局。
-- 两组用例使用临时目录与本地 HTTP 服务。已有 `move_folder_exe_test.dart` 另需 SMB 目标配置，并启动完整应用；运行它前应使用隔离构建目录和应用数据，避免加载已有游戏库。
-- 普通单元 / 组件测试也应串行运行，优先执行本次变更的专项测试和直接回归测试；`test/` 中混有联网调试脚本，不能把所有同名文件都当成 Flutter 测试。部分旧解析器测试依赖未入库的 `web/` 样本。
+- 上述三组用例均使用临时目录；网络请求使用本地 HTTP 服务。`move_folder_exe_test.dart` 另需 SMB 目标配置，并启动完整应用；运行它前应使用隔离构建目录和应用数据，避免加载已有游戏库。
+- 普通单元 / 组件测试也应串行运行，优先执行本次变更的专项测试和直接回归测试。`tools/manual/` 中是手动排障脚本；`test/` 下部分旧解析器脚本仍依赖未入库的 `web/` 样本。
 - `flutter analyze --no-pub` 目前存在既有 warning/info；应核对新增诊断，不能把非零退出码直接视为编译失败。
 - Dart 格式基线为 Flutter 3.41.9（Dart 3.11.5）。仅格式化本次修改的 Dart 文件；CI 在 `master` 推送和 PR 中执行 `dart format --output=none --set-exit-if-changed lib test integration_test`。
 - 文档改动优先检查相对链接、导航和 `git diff --check`，再构建文档站；无需仅因文档变化运行 Flutter 测试。
@@ -73,7 +73,13 @@ npm run docs:build
 
 构建输出在 `docs/.vitepress/dist/`；`npm run docs:dev` 可启动本地预览。合并或提交本身不会发布应用，发布工作流由版本标签或手动操作触发。
 
-文档站在相关改动推送到 `master` 后才由 GitHub Actions 部署，本地构建不会更新线上页面。源码中的版本号变更也会触发部署。`docs/reviews/`、`docs/work/`、`docs/superpowers/`、`docs/validation/` 以及开发计划和交接文档属于历史记录，留在仓库中，不发布为使用指南，也不进入站点搜索。
+文档站在相关改动推送到 `master` 后才由 GitHub Actions 部署，本地构建不会更新线上页面。源码中的版本号变更也会触发部署。计划、交接、审阅与验收材料保存在受忽略的 `docs/work/`；`docs/reviews/`、`docs/superpowers/`、`docs/validation/`、`docs/design/` 同样是本地资料目录，不发布为使用指南，也不进入站点搜索。既有历史记录可以按原提交和路径从 Git 恢复。
+
+## 仓库与手动工具检查
+
+提交前运行 `pwsh -NoProfile -File tools/check_repository_hygiene.ps1`。检查读取工作树、未被忽略的新文件和本次暂存的文件内容，报告运行产物、过程材料和常见认证字面量的路径与行号；CI 使用同一入口。检查通过仍需人工核对实际暂存内容。
+
+自动回归保存在 `test/` 与 `integration_test/`，最小匿名样本放在 `test/fixtures/`。手动联网和本地样本排障入口位于 `tools/manual/`，用法见该目录的 README；输出保存到 `build/manual-output/`。Windows 截图及其他验收产物写入 `build/test-artifacts/` 或隔离临时目录。真实 Cookie、密钥和用户数据仅从本地配置或环境读取。
 
 ## 技术栈
 
@@ -108,7 +114,8 @@ HGame-Manager/
 │   │   ├── widgets/              # 共享组件
 │   │   └── pages/                # 页面模块
 │   └── scraper/                  # 网页抓取器
-├── docs/                         # 文档站与历史审阅记录
+├── docs/                         # 正式文档站；work/ 为本地工作资料
+├── tools/                        # 仓库检查和手动排障工具
 ├── test/                         # 单元和组件测试
 ├── integration_test/             # Windows 原生集成测试
 ├── windows/                      # Windows 平台代码

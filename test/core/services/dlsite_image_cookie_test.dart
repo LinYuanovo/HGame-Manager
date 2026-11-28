@@ -91,6 +91,9 @@ class _LocalImageHttpClient implements HttpClient {
   set autoUncompress(bool value) => inner.autoUncompress = value;
 
   @override
+  set findProxy(String Function(Uri)? finder) => inner.findProxy = finder;
+
+  @override
   Future<HttpClientRequest> openUrl(String method, Uri url) {
     destinations.add(url);
     return inner.openUrl(method, Uri.http('127.0.0.1:$port', url.path));

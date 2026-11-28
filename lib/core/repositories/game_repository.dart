@@ -85,7 +85,8 @@ class GameRepository implements PlayTimeRepository {
     return exists;
   }
 
-  Future<List<Game>> _fillGameRelations(List<Game> games) async {
+  Future<List<Game>> _fillGameRelations(List<Game> games,
+      {bool substituteMissingClearedPath = true}) async {
     if (games.isEmpty) return games;
 
     final db = await _db;
@@ -125,6 +126,7 @@ class GameRepository implements PlayTimeRepository {
             tags: tagsByGameId[game.id] ?? [],
             images: imagesByGameId[game.id] ?? [],
           ),
+          substituteMissingClearedPath: substituteMissingClearedPath,
         )));
   }
 
@@ -259,14 +261,17 @@ class GameRepository implements PlayTimeRepository {
     return images;
   }
 
-  Future<Game> _applyBackupImageFallback(Game game) async {
+  Future<Game> _applyBackupImageFallback(Game game,
+      {bool substituteMissingClearedPath = true}) async {
     var images = game.images;
     var resolvedGame = game;
     if (game.isCleared && !await _pathExists(game.path)) {
       final backupPath = await findBackupPathForGame(game);
       if (backupPath != null) {
         images = await _loadImagesFromBackupDir(backupPath);
-        resolvedGame = game.copyWith(path: backupPath);
+        if (substituteMissingClearedPath) {
+          resolvedGame = game.copyWith(path: backupPath);
+        }
       }
     } else if (ClearedGamePathUtils.hasBackupSegment(game.path)) {
       var hasValidImages = false;
@@ -286,14 +291,22 @@ class GameRepository implements PlayTimeRepository {
     return BackupImageReferenceResolver.rewriteGameReferences(resolvedGame);
   }
 
-  Future<List<Game>> getAllGames() async {
+  Future<List<Game>> getAllGames() => _getAllGames();
+
+  /// 通关查询保留数据库中的本体路径，同时仍可从备份加载展示图片。
+  Future<List<Game>> getStoredGames() =>
+      _getAllGames(substituteMissingClearedPath: false);
+
+  Future<List<Game>> _getAllGames(
+      {bool substituteMissingClearedPath = true}) async {
     final db = await _db;
     final List<Map<String, dynamic>> maps = await db.query(
       'games',
       orderBy: 'title ASC',
     );
     final games = maps.map((map) => Game.fromMap(map)).toList();
-    return _fillGameRelations(games);
+    return _fillGameRelations(games,
+        substituteMissingClearedPath: substituteMissingClearedPath);
   }
 
   Future<List<Game>> getUnplayedGames() async {
@@ -855,7 +868,36 @@ class GameRepository implements PlayTimeRepository {
           final metadata = await GameDataPaths.existingMetadataFile(candidate);
           if (await metadata.exists()) {
             final data = jsonDecode(await metadata.readAsString());
-            if (data is Map && data['title'] == game.title) return candidate;
+            if (data is Map && data['title'] == game.title) {
+              final identityNames = {
+                game.title,
+                game.customTitle,
+                path.basename(game.path),
+              }
+                  .whereType<String>()
+                  .map(ClearedGamePathUtils.looseNameKey)
+                  .where((name) => name.isNotEmpty)
+                  .toSet();
+              final db = await _db;
+              final otherGames = await db.query(
+                'games',
+                columns: ['title', 'custom_title', 'path'],
+                where: 'id != ?',
+                whereArgs: [id],
+              );
+              final ambiguous = otherGames.any((other) {
+                final otherNames = {
+                  other['title'] as String?,
+                  other['custom_title'] as String?,
+                  path.basename(other['path'] as String? ?? ''),
+                }
+                    .whereType<String>()
+                    .map(ClearedGamePathUtils.looseNameKey)
+                    .where((name) => name.isNotEmpty);
+                return otherNames.any(identityNames.contains);
+              });
+              if (!ambiguous) return candidate;
+            }
           }
         }
       }

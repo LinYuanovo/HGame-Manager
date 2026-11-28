@@ -229,6 +229,160 @@ void main() {
     }
   });
 
+  test('读取通关列表不改绑相似目录，并保留相同显示名的不同记录', () async {
+    final libraryRoot = path.join(temporary.path, 'library');
+    final clearedRoot = path.join(temporary.path, 'cleared-library');
+    final originalPath = path.join(libraryRoot, 'SampleChronicle');
+    final similarPath = path.join(clearedRoot, 'SampleChronicle Deluxe');
+    await Directory(originalPath).create(recursive: true);
+    await Directory(similarPath).create(recursive: true);
+    final originalMetadata = GameDataPaths.metadataFile(originalPath);
+    final similarMetadata = GameDataPaths.metadataFile(similarPath);
+    await originalMetadata.parent.create(recursive: true);
+    await similarMetadata.parent.create(recursive: true);
+    await originalMetadata.writeAsString('{"title":"SampleChronicle"}');
+    await similarMetadata.writeAsString('{"title":"SampleChronicle Deluxe"}');
+    final legacyClearedPath =
+        path.join(temporary.path, 'old-library', 'Cleared', 'LegacyGame');
+    await Directory(legacyClearedPath).create(recursive: true);
+    await settings.setString(
+        'cleared_paths', jsonEncode({libraryRoot: clearedRoot}));
+
+    final original = Game(
+      path: originalPath,
+      title: 'SampleChronicle',
+      playCount: 4,
+    );
+    final originalId = await repository.insertGame(original);
+    final legacyId = await repository.insertGame(Game(
+      path: legacyClearedPath,
+      title: 'LegacyGame',
+    ));
+    final firstEditionId = await repository.insertGame(Game(
+      path: path.join(clearedRoot, 'edition-one'),
+      title: 'Shared display title',
+      customTitle: 'Shared display title',
+      isCleared: true,
+    ));
+    final secondEditionId = await repository.insertGame(Game(
+      path: path.join(clearedRoot, 'edition-two'),
+      title: 'Shared display title',
+      customTitle: 'Shared display title',
+      isCleared: true,
+    ));
+    final firstEditionDir =
+        await Directory(path.join(clearedRoot, 'edition-one')).create();
+    final secondEditionDir =
+        await Directory(path.join(clearedRoot, 'edition-two')).create();
+    final beforeRows = await database.query('games', orderBy: 'id');
+    await settings.flush();
+    Future<Map<String, String>> snapshotTree(Directory root) async {
+      final entries = <String, String>{};
+      await for (final entity
+          in root.list(recursive: true, followLinks: false)) {
+        final relativePath = path.relative(entity.path, from: root.path);
+        entries[relativePath] = entity is File
+            ? 'file:${base64Encode(await entity.readAsBytes())}'
+            : 'directory';
+      }
+      return entries;
+    }
+
+    final filesystemBefore = await snapshotTree(Directory(temporary.path));
+    final container = ProviderContainer(overrides: [
+      sharedPreferencesProvider.overrideWithValue(settings),
+      gameRepositoryProvider.overrideWithValue(repository),
+    ]);
+    addTearDown(container.dispose);
+
+    final firstRead = await container.read(clearedGamesProvider.future);
+    container.invalidate(clearedGamesProvider);
+    final secondRead = await container.read(clearedGamesProvider.future);
+
+    expect(await repository.getStoredGamePath(originalId), originalPath);
+    expect(await database.query('games', orderBy: 'id'), beforeRows);
+    expect((await repository.getGameById(legacyId))?.isCleared, isFalse);
+    expect(await snapshotTree(Directory(temporary.path)), filesystemBefore);
+    expect(firstRead.map((game) => game.id), isNot(contains(originalId)));
+    expect(secondRead.map((game) => game.id), isNot(contains(originalId)));
+    expect(firstRead.map((game) => game.id),
+        containsAll([firstEditionId, secondEditionId]));
+    expect(secondRead.map((game) => game.id),
+        containsAll([firstEditionId, secondEditionId]));
+    expect(await Directory(originalPath).exists(), isTrue);
+    expect(await Directory(similarPath).exists(), isTrue);
+    expect(await firstEditionDir.exists(), isTrue);
+    expect(await secondEditionDir.exists(), isTrue);
+  });
+
+  test('备份按登记归属展示，未登记备份不继承同名游戏 ID', () async {
+    final libraryRoot = path.join(temporary.path, 'library');
+    final clearedRoot = path.join(libraryRoot, 'Cleared');
+    final backupPath = path.join(clearedRoot, 'Backup', 'RegisteredArchive');
+    final unregisteredBackupPath =
+        path.join(clearedRoot, 'Backup', 'SampleChronicle');
+    for (final backup in [backupPath, unregisteredBackupPath]) {
+      final metadata = GameDataPaths.metadataFile(backup);
+      await metadata.parent.create(recursive: true);
+      await metadata.writeAsString(jsonEncode({
+        'title':
+            backup == backupPath ? 'SampleChronicle' : path.basename(backup),
+      }));
+    }
+    await settings.setString(
+        'cleared_paths', jsonEncode({libraryRoot: clearedRoot}));
+
+    final ambiguous = Game(
+      path: path.join(clearedRoot, 'missing-a'),
+      title: 'SampleChronicle',
+      isCleared: true,
+    );
+    final ambiguousId = await repository.insertGame(ambiguous);
+    final backupOwner = Game(
+      path: path.join(clearedRoot, 'missing-b'),
+      title: 'SampleChronicle',
+      isCleared: true,
+      clearedBackupPath: backupPath,
+    );
+    final backupOwnerId = await repository.insertGame(backupOwner);
+    final container = ProviderContainer(overrides: [
+      sharedPreferencesProvider.overrideWithValue(settings),
+      gameRepositoryProvider.overrideWithValue(repository),
+    ]);
+    addTearDown(container.dispose);
+
+    final games = await container.read(clearedGamesProvider.future);
+    final backupDisplay = games.where((game) => game.path == backupPath);
+    expect(backupDisplay, hasLength(1));
+    expect(backupDisplay.single.id, backupOwnerId);
+    expect(backupDisplay.single.id, isNot(ambiguousId));
+    expect(games.singleWhere((game) => game.id == ambiguousId).path,
+        ambiguous.path);
+    final unregisteredDisplay =
+        games.singleWhere((game) => game.path == unregisteredBackupPath);
+    expect(unregisteredDisplay.id, isNull);
+    await expectLater(
+        GameTagEditService(repository: repository).saveTags(
+            ambiguous.copyWith(id: ambiguousId, path: unregisteredBackupPath),
+            []),
+        throwsA(isA<UnverifiedBackupException>()));
+
+    final delete = await GameBatchDeleteService(
+      repository: repository,
+      metadataBackups: ClearedMetadataBackupService(
+        backupDirectory: path.join(temporary.path, 'metadata-backups'),
+      ),
+      addToBlacklist: (_) async => true,
+    ).deleteFolder(
+      unregisteredDisplay,
+      preserveClearedImages: (_) async => fail('无 ID 展示项不能进入删除流程'),
+    );
+    expect(delete.succeeded, isFalse);
+    expect(await Directory(unregisteredBackupPath).exists(), isTrue);
+    expect(await repository.getStoredGamePath(ambiguousId), ambiguous.path);
+    expect(await repository.getStoredGamePath(backupOwnerId), backupOwner.path);
+  });
+
   test('Windows 仅修改文件夹大小写时，预览、批量改名和详情改名一致', () async {
     final game = await createGame('MixedCase');
     final target = path.join(temporary.path, 'MIXEDCASE');
