@@ -31,40 +31,63 @@ lib/
 │   ├── database/                # 数据库层
 │   │   └── database_helper.dart # SQLite 数据库初始化和管理
 │   ├── models/                  # 数据模型
-│   │   └── models.dart          # Game, Tag, GameImage 模型定义
+│   │   └── models.dart          # Game, Tag, GameImage 等模型定义
 │   ├── providers/               # Riverpod 状态管理
 │   │   ├── providers.dart       # 数据与业务 Provider
+│   │   ├── scrape_review_provider.dart # 刮削确认开关与候选队列状态
 │   │   └── theme_provider.dart  # 主题状态
 │   ├── repositories/            # 数据访问层
 │   │   ├── game_repository.dart # 游戏数据 CRUD 操作
+│   │   ├── play_time_repository.dart # 游玩时长数据操作
 │   │   ├── tag_repository.dart  # 标签数据 CRUD 操作
 │   │   └── tool_repository.dart # 工具数据 CRUD 操作
 │   ├── services/                # 业务服务层
 │   │   ├── app_logger.dart      # 日志服务
+│   │   ├── app_update_service.dart # 应用更新检查、下载与安装
 │   │   ├── game_count_service.dart # 游戏计数服务
 │   │   ├── game_scanner_service.dart # 游戏扫描服务
-│   │   ├── game_move_service.dart # 目录搬运与数据库路径同步
+│   │   ├── game_move_service.dart # 目录搬运、重新定位与数据库路径同步
+│   │   ├── game_batch_delete_service.dart # 游戏批量删记录与删目录
+│   │   ├── folder_rename_service.dart # 游戏与通关备份重命名
+│   │   ├── folder_transfer_service.dart # 同卷/跨卷目录搬运与校验回滚
+│   │   ├── cleared_metadata_backup_service.dart # 通关元数据备份
 │   │   ├── scrape_apply_service.dart # 共享刮削处理
 │   │   ├── scrape_review_service.dart # 候选确认、自动保存与集中移动
 │   │   ├── game_tag_edit_service.dart # 资料、标签和同步改名
 │   │   ├── metadata_translation_service.dart # 元信息翻译与原文快照
+│   │   ├── gallery_draft_service.dart # 图库新增图片暂存与提交
 │   │   ├── database_backup_service.dart # 数据库快照与还原
 │   │   ├── backup_service.dart  # 游戏存档备份与还原
+│   │   ├── save_path_service.dart # 存档路径扫描服务
 │   │   ├── app_data_migration_service.dart # 应用数据迁移
 │   │   ├── webdav_service.dart  # WebDAV 同步服务
-│   │   ├── steam_service.dart    # Steam API 服务
-│   │   └── fan2d_service.dart   # 2DFan 搜索和下载服务
+│   │   ├── tool_launch_service.dart # 工具进程启动与退出跟踪
+│   │   ├── guide_window_service.dart # 攻略浮窗主窗口侧管理
+│   │   ├── dlsite_service.dart  # DLsite 搜索服务
+│   │   ├── steam_service.dart   # Steam API 服务
+│   │   ├── fan2d_service.dart   # 2DFan 搜索和下载服务
+│   │   ├── pilipili_service.dart # bilibili 攻略搜索服务
+│   │   ├── version_check_service.dart # 游戏版本检查服务
+│   │   └── vikacg_service.dart  # 维咔 API 服务
 │   └── utils/                   # 工具类
 │       ├── app_paths.dart       # 应用路径管理
 │       ├── app_settings.dart    # 配置文件管理
+│       ├── app_version.dart     # 统一应用版本读取
+│       ├── changelog_parser.dart # 更新日志解析
+│       ├── cleared_game_path_utils.dart # 通关与备份目录识别
+│       ├── forum_domain_utils.dart # 论坛自定义域名重写
+│       ├── game_data_paths.dart # 游戏附属数据目录解析
 │       ├── guide_window_state.dart # 攻略浮窗状态存储（独立 JSON 文件）
+│       ├── path_reference_rewriter.dart # 路径变更引用重写
 │       ├── performance_monitor.dart # 性能监控
-│       └── proxy_client.dart    # HTTP 代理客户端
+│       ├── proxy_client.dart    # HTTP 代理客户端
+│       └── scraped_image_file_cleaner.dart # 刮削旧编号配图清理
 ├── ui/                          # UI 层
 │   ├── controllers/             # UI 控制器
 │   │   ├── sidebar_controller.dart # 侧边栏控制器
 │   │   └── window_controller.dart # 窗口控制器
 │   ├── windows/                 # 独立子窗口
+│   │   ├── guide_inline_image.dart # 攻略浮窗内联配图与重试
 │   │   └── guide_window.dart    # 攻略浮窗子窗口（desktop_multi_window 新引擎入口）
 │   ├── pages/                   # 页面模块
 │   │   ├── home_page.dart       # 主页面
@@ -72,20 +95,33 @@ lib/
 │   │   ├── games/               # 游戏页面
 │   │   ├── categories/          # 分类页面
 │   │   ├── favorites/           # 收藏页面
-│   │   ├── played/              # 已玩游戏页面
+│   │   ├── played/              # 已玩/通关游戏页面
 │   │   ├── tools/               # 工具页面
 │   │   ├── scraper/             # 刮削页面
 │   │   └── settings/            # 设置页面
 │   ├── theme/                   # 主题配置
-│   │   └── app_theme.dart       # 玻璃拟态主题和组件
+│   │   ├── app_motion.dart      # 动效时长与曲线令牌
+│   │   ├── app_theme.dart       # 玻璃拟态主题和组件
+│   │   └── glass_toast.dart     # 应用内提示队列
 │   └── widgets/                 # 共享组件
+│       ├── app_control_row.dart # 表单横排控件等高对齐
+│       ├── app_dropdown.dart    # 统一宽自适应下拉菜单
+│       ├── app_reorder_grid.dart # 图库与分类拖排/键盘移位网格
+│       ├── app_update_progress_toast.dart # 常驻应用更新进度通知
+│       ├── draft_exit_guard.dart # 草稿退出确认守卫
+│       ├── game_batch_delete_dialog.dart # 批量删除确认与逐项结果
 │       ├── game_list_widget.dart # 游戏列表组件
 │       ├── game_path_dialog.dart # 游戏移动与重新定位输入
+│       ├── game_title_editor.dart # 游戏名称输入与恢复抓取名控件
+│       ├── review_preview_button.dart # 评论按钮与悬停/键盘预览浮层
+│       ├── scraped_image_cleanup_dialog.dart # 重刮旧配图保留/删除确认弹窗
 │       ├── sidebar_widget.dart  # 侧边栏组件
 │       └── title_bar_widget.dart # 标题栏组件
 └── scraper/                     # 网页抓取器
+    ├── dlsite_parser.dart       # DLsite 专用解析器
     ├── html_parser.dart         # HTML 解析器
     ├── parse_utils.dart         # 解析工具函数
+    ├── rich_text_extractor.dart # 富文本与内联图片提取
     ├── scraper_init.dart        # 抓取器初始化
     ├── site_parsers.dart        # 站点解析器注册
     ├── xpath_evaluator.dart     # XPath 评估器
@@ -301,6 +337,7 @@ CREATE TABLE game_tag_relation (
 - `favoriteGamesProvider` - 收藏游戏列表
 - `allTagsProvider` - 所有标签
 - `allSeriesProvider` - 所有系列
+- `favoriteTagsProvider` - 收藏标签列表
 - `gamesByTagProvider` - 按标签筛选游戏
 - `searchGamesProvider` - 搜索游戏
 - `allToolsProvider` - 工具列表
@@ -309,7 +346,9 @@ CREATE TABLE game_tag_relation (
 - `selectedNavIndexProvider` - 当前导航索引
 - `viewModeProvider` - 视图模式（列表/海报）
 - `sortModeProvider` - 排序模式
-- `fontSizeProvider` - 字体大小
+- `fontSizeProvider` / `detailFontSizeProvider` - 界面与详情正文字体大小
+- `noImageModeProvider` / `coverMemorySavingProvider` / `reduceMotionProvider` - 无图、省内存封面与减弱动效偏好
+- `scrapeReviewEnabledProvider` / `scrapeReviewSessionProvider` / `scrapeReviewItemsProvider` - 刮削确认配置、会话提示与候选列表
 - `isScanningProvider` - 扫描状态
 - `scanProcessedProvider` - 扫描进度
 - `pageSizeProvider` - 分页大小
@@ -607,6 +646,8 @@ class GlassConstants {
 - `proxy_mode` / `proxy_url` / `proxy_test_url` - 网络代理模式、地址及测试目标；测试目标留空时使用 `https://www.google.com/`
 - `cookie_*` / `domain_*` / `webdav_*` - 站点凭据、自定义域名及 WebDAV 配置
 - `guide_window_hotkey_toggle` / `guide_window_hotkey_pin` / `guide_window_hotkey_scroll_up` / `guide_window_hotkey_scroll_down` - 攻略浮窗全局快捷键（HotKey JSON 格式）
+- `guide_window_hotkeys_enabled` / `guide_window_last_game_id` - 全局攻略快捷键开关及上次打开的攻略游戏 ID
+- `vikacg_device_code` / `vikacg_client_code` - 维咔设备标识（按需生成持久化）
 
 设置分为「通用、管理、刮削、网络、备份、关于」。外观和部分通用开关立即保存；目录、刮削、网络与备份表单按页面底部「保存」提交。密钥、Cookie 等以本地 JSON 保存，不纳入源码或公开文档。
 
@@ -673,7 +714,7 @@ npm run docs:build     # 输出到 docs/.vitepress/dist
 - 部署工作流：`.github/workflows/deploy-docs.yml`（push 到 master 且文档、`pubspec.yaml`、Node 依赖或工作流变更时自动构建部署，也支持手动触发）
 - 线上地址：`https://linyuanovo.github.io/HGame-Manager/`
 - 本地提交和构建不会修改线上站点，相关提交推送后由工作流部署；导航版本取构建时的源码版本
-- `docs/reviews/`、`docs/work/`、`docs/superpowers/` 为历史记录，通过 `srcExclude` 排除出文档站和搜索
+- `docs/reviews/`、`docs/work/`、`docs/superpowers/`、`docs/validation/` 以及 `docs/development/*-plan.md`、`*-handoff.md` 为历史记录，通过 `srcExclude` 排除出文档站和搜索
 - 首次部署需在仓库 **Settings → Pages → Source** 选择 **GitHub Actions**
 
 ## 文件路径

@@ -2,6 +2,8 @@
 
 目标：用户能从最终结果判断**哪些东西真的删了、哪些仍在、哪些需恢复**。[计划与 D2](../docs/reviews/kubai-ui-implementation-plan-2026-11-26.md#决策与保守边界) · [Kubai 016](https://vibedesign.tips/016-toast-or-notification/) · [009](https://vibedesign.tips/009-overlays/)。
 
+**实施记录（2026-11-26，已随 `6f5eeb6` 合入 `master`）。** [游戏批删服务](../lib/core/services/game_batch_delete_service.dart)、[存档管理](../lib/ui/pages/games/save_management_dialog.dart)与[分类页](../lib/ui/pages/categories/categories_page.dart)已统一目标快照、预设系列保护与逐项结果反馈；测试见[游戏批删](../test/ui/widgets/game_batch_delete_test.dart)、[存档删除](../test/ui/pages/games/save_management_delete_test.dart)、[分类删除](../test/ui/pages/categories/categories_delete_test.dart)与[Windows 批删](../integration_test/bulk_selection_files_windows_test.dart)。以下为改造前证据与实施边界。
+
 | 操作 | 证据 | 实施边界 |
 |---|---|---|
 | 单个存档备份 | [服务](../lib/core/services/backup_service.dart#L296)可返回 `false`；[单删](../lib/ui/pages/games/save_management_dialog.dart#L1446)忽略返回值。界面观察：文件条目仍在却报成功。 | 已确认不可撤销时才执行一次。`false` 不能宣传成功；若确需区分已不存在与写删失败，在服务边界区分，不猜测。 |

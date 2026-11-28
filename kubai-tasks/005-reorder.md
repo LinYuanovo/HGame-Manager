@@ -8,4 +8,4 @@
 
 **验收。** 首/尾、跨行、滚动到末项、拖出、Esc、键盘移动与保存/放弃；封面随图的稳定身份，隐藏标签保持相对位置。减弱动效保留插入线和结果。另对比[封面边框与内裁切](../lib/ui/widgets/draggable_image_grid.dart)的 1/2 像素边宽和焦点/选中状态。沿[Windows 图片与排序基线](../integration_test/fluxdo_motion_flow_test.dart)验收。
 
-**实现入口。** [共享网格](../lib/ui/widgets/app_reorder_grid.dart)处理目标格、取消、边缘滚动和键盘移位；[图库](../lib/ui/widgets/image_manager_dialog.dart)接受草稿，[分类](../lib/ui/pages/categories/categories_page.dart)接受排序偏好。两档边框均按「外圆角减当前边宽」内裁切。测试结果和同尺度实机图见[交接记录](../docs/reviews/kubai-ui-implementation-handoff-2026-11-26.md#k13-reorder)。
+**实施记录（2026-11-27，已随 `6f5eeb6` 合入 `master`）。** [共享网格](../lib/ui/widgets/app_reorder_grid.dart)处理目标格、取消、边缘滚动和键盘移位；[图库](../lib/ui/widgets/image_manager_dialog.dart)接受草稿，[分类](../lib/ui/pages/categories/categories_page.dart)接受排序偏好。两档边框均按「外圆角减当前边宽」内裁切。测试结果和同尺度实机图见[交接记录](../docs/reviews/kubai-ui-implementation-handoff-2026-11-26.md#k13-reorder)。

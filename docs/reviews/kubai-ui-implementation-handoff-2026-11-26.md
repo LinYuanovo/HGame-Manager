@@ -1,10 +1,10 @@
 # HGame-Manager 界面与操作链交接
 
-**接手位置：K01–K15 均有实施记录。** 最近一轮对账见[五入口与备份回滚](#acceptance-1128)，尚需设备的项目见[人工实机清单](../validation/kubai-ui-windows-2026-11-27.md#人工实机抽查清单)。[实施状态与交付凭据](#实施状态与交付凭据)与[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留各批次和依赖。
+**接手位置：K01–K15 已全部实施并合入 `master`（`6f5eeb6`、`f24e641`、`72e4ce1`），已纳入 `v1.5.9`。** 最近一轮对账见[五入口与备份回滚](#acceptance-1128)及[收尾整合](#merge-1128)，尚需设备或外部环境的项目见[人工实机清单](../validation/kubai-ui-windows-2026-11-27.md#人工实机抽查清单)。[实施状态与交付凭据](#实施状态与交付凭据)与[实施计划](kubai-ui-implementation-plan-2026-11-26.md#任务清单与批次)保留各批次和交付证据。
 
 ## 工作区与最短接手路径
 
-- 仓库为 `E:\Programs\Trae Projects\HGame-Manager`。首轮提交 `4b7aaf2` 位于本地 `codex/kubai-design-review`；父提交 `1447e51` 提供刮削确认、自定义名称与重新定位。`git diff 1447e51..4b7aaf2` 只看首批改动，包含三份总文档及 `kubai-tasks/`。审查时同目录已有其他未提交修改，仍应单独保留。
+- 仓库为 `E:\Programs\Trae Projects\HGame-Manager`。首轮提交 `4b7aaf2` 位于本地 `codex/kubai-design-review`；父提交 `1447e51` 提供刮削确认、自定义名称与重新定位；最终于 2026-11-28 经 `6f5eeb6` 合入 `master`，随后 `f24e641` 与 `72e4ce1` 完成按钮布局与入口收口。`git diff 1447e51..4b7aaf2` 只看首批改动，包含三份总文档及 `kubai-tasks/`。审查时同目录已有其他未提交修改，仍应单独保留。
 - 进仓先执行 `git status --short --branch`、`git rev-parse --short HEAD`，阅读[项目约束](../../AGENTS.md)和[架构](../../ARCHITECTURE.md)。若有 `.codegraph/`，先定位符号；索引提示已变更时以当前文件为准。不要用清理、切分支或全量暂存来制造“干净基线”。
 - 本轮沿用两条既有行为（不是新的产品审批）：D1 保留主动跨页选择，危险操作显示筛选外数量并可取消调整；D2 以右键已有的「预设系列不可修改」对齐批量入口，同名普通标签仍可删。K06、K07 分别依赖 D3、D4；其他独立项可按计划先做。
 - 每完成一项，在下方对应行补「日期、采用的决定、实际改动、专项命令/结果、未跑项及原因」，保留审查报告原意。真实行为落地后按项目约定更新 README/指南/FAQ、架构和必要的开发约束。提交边界在每轮验收中单列。
@@ -35,21 +35,21 @@
 
 | 项 | 当前状态 | 已取得的证据／待签收条件 |
 |---|---|---|
-| K01 | 已实施并通过专项 | 列表/海报 × Shift 点击/Shift+Enter 采用筛选后的顺序；刷新按 ID 保留，页内全选/反选不抹掉其他页的主动选择。[列表回归](../../test/ui/widgets/library_motion_test.dart)与[Windows 实际批删](../../integration_test/bulk_selection_files_windows_test.dart)：取消后 A/B/C 的文件和记录均在；确认后只删除 A/C，B 的内容与 ID 不变。 |
-| K02 | 已实施并通过专项 | [游戏批删](../../test/ui/widgets/game_batch_delete_test.dart)分开处理删记录、删目录和部分失败；原路径失效保留记录，备份嵌套阻止递归删除。另验[存档单/批删](../../test/ui/pages/games/save_management_delete_test.dart)返回 `false`、异常、连续触发与仅重试失败项；[分类](../../test/ui/pages/categories/categories_delete_test.dart)核对实际删除数、预设系列和普通同名标签。黑名单验证至设置读写契约，未模拟整机断电。 |
-| K03 | 已实施并通过专项 | [真实 HTTP 列表](../../test/services/webdav_listing_test.dart)验证三种 PROPFIND、207/401/403/503、超时及并发建目录；[界面](../../test/ui/pages/games/webdav_listing_ui_test.dart)核对失败、重试、同配置旧列表以及账号/游戏切换时的迟到响应。[Windows 上传](../../integration_test/webdav_upload_preflight_windows_test.dart)：不可用和同名均为零 PUT，真实空目录才上传，服务端收到的字节相同；原生下载四项回归通过。 |
-| K04 | 已实施并通过页面与 Windows 专项 | [真实目录与 SQLite](../../integration_test/cleared_scan_windows_test.dart)：普通与自定义通关位置各写一项，仅备份不写，普通库 `Backup` 子目录只在已玩页扫描，已有路径不再探测。定位并修正升级与页面读取两处把普通 `Backup` 错标通关的规则；不擅自撤销历史已标记记录。另测[页面选择、刷新、迟到写入和卸载](../../test/ui/pages/played/save_path_scan_test.dart)。 |
-| K05 | 已实施并通过 Windows 8 项 | [详情页实际保存、回环 HTTP 与 SQLite](../../integration_test/detail_rescrape_after_save_windows_test.dart)：立即使用新 URL 抓当前 ID 一次，确认/自动保存均生效；忙时不重入。稍后、未改、清空和保存失败均零请求；抓取失败保留资料，手动再试成功，手动名称未被覆盖。 |
-| K06 | 切页继续；返回保留原批次，后台完成可点「查看结果」 | 只保留本次运行内的刮削页；主动停止和退出应用是独立边界。 |
-| K07 | D4 已确认：常驻进度通知，校验通过才交接安装 | 自动、恢复及手动更新使用同一[进度通知](../../lib/ui/widgets/app_update_progress_toast.dart)。[Windows 原生用例](../../integration_test/app_update_toast_windows_test.dart)验证切页和安装交接提示；未运行真实安装器。 |
-| K08 | 已本地提交 `3d4cfa2` | [游戏及复用列表](../../test/ui/widgets/library_search_states_test.dart)、[分类](../../test/ui/pages/categories/categories_search_states_test.dart)、[攻略](../../test/ui/pages/games/guide_search_loading_test.dart)、[刮削清单](../../test/ui/pages/scraper/scraper_scan_states_test.dart)均有经实际控件触发的回归；详情见第二轮验收。 |
-| K09 | 已本地提交 `93f9d8c` | [退出守卫](../../test/ui/widgets/draft_exit_guard_test.dart)验证遮罩、Esc、返回及嵌套关窗；[详情](../../integration_test/detail_draft_windows_test.dart)与[图库](../../integration_test/gallery_draft_windows_test.dart)比对真实 SQLite、临时游戏目录和元数据。 |
-| K10 | 已本地提交 `93f9d8c` | [设置表单](../../test/ui/pages/settings/settings_commit_draft_test.dart)区分即时与待保存项、校验首错、失败重试；[Windows 设置](../../integration_test/settings_draft_windows_test.dart)验证关窗保稿、重开配置与回环代理测试。见六组[设置说明](../guide/settings.md)。 |
-| K11 | 已本地提交 `756f306` | [操作提示专项](../../test/ui/widgets/glass_toast_test.dart)与[Windows 主题和键盘验收](../../integration_test/feedback_style_windows_test.dart)；列表和详情保留就地结果，存档快照过期时先重新读取。 |
-| K12 | 已本地提交 `da0b2d5` | [评论预览组件](../../test/ui/widgets/review_preview_button_test.dart)与[Windows 真实详情](../../integration_test/review_preview_windows_test.dart)覆盖停留、键盘、窄窗、主题、复制与保存回读。 |
-| K13 | 已本地提交 | [共享网格](../../test/ui/widgets/app_reorder_grid_test.dart)、[分类偏好](../../test/ui/pages/categories/categories_reorder_test.dart)与[Windows 图库和分类](../../integration_test/reorder_windows_test.dart)分别验证插入线位置、提交次数、封面身份及实际回读。 |
-| K14 | 已本地提交，保留同工具互斥 | [按钮、双击、右键与键盘专项](../../test/ui/pages/tools/tool_launch_test.dart)、[Windows 进程回归](../../integration_test/tool_launch_windows_test.dart)。 |
-| K15 | 已本地提交 | [图片状态](../../test/ui/windows/guide_inline_image_test.dart)、[文件与回环请求](../../integration_test/guide_inline_image_windows_test.dart)、[主窗调用真实子窗](../../test/native/guide_window_smoke.dart)分层验收。 |
+| K01 | 已实施并合入 `master`（`4b7aaf2` → `6f5eeb6`） | 列表/海报 × Shift 点击/Shift+Enter 采用筛选后的顺序；刷新按 ID 保留，页内全选/反选不抹掉其他页的主动选择。[列表回归](../../test/ui/widgets/library_motion_test.dart)与[Windows 实际批删](../../integration_test/bulk_selection_files_windows_test.dart)：取消后 A/B/C 的文件和记录均在；确认后只删除 A/C，B 的内容与 ID 不变。 |
+| K02 | 已实施并合入 `master`（`4b7aaf2` → `6f5eeb6`） | [游戏批删](../../test/ui/widgets/game_batch_delete_test.dart)分开处理删记录、删目录和部分失败；原路径失效保留记录，备份嵌套阻止递归删除。另验[存档单/批删](../../test/ui/pages/games/save_management_delete_test.dart)返回 `false`、异常、连续触发与仅重试失败项；[分类](../../test/ui/pages/categories/categories_delete_test.dart)核对实际删除数、预设系列和普通同名标签。黑名单验证至设置读写契约，未模拟整机断电。 |
+| K03 | 已实施并合入 `master`（`4b7aaf2` → `6f5eeb6`） | [真实 HTTP 列表](../../test/services/webdav_listing_test.dart)验证三种 PROPFIND、207/401/403/503、超时及并发建目录；[界面](../../test/ui/pages/games/webdav_listing_ui_test.dart)核对失败、重试、同配置旧列表以及账号/游戏切换时的迟到响应。[Windows 上传](../../integration_test/webdav_upload_preflight_windows_test.dart)：不可用和同名均为零 PUT，真实空目录才上传，服务端收到的字节相同；原生下载四项回归通过。 |
+| K04 | 已实施并合入 `master`（`4b7aaf2` → `6f5eeb6`） | [真实目录与 SQLite](../../integration_test/cleared_scan_windows_test.dart)：普通与自定义通关位置各写一项，仅备份不写，普通库 `Backup` 子目录只在已玩页扫描，已有路径不再探测。定位并修正升级与页面读取两处把普通 `Backup` 错标通关的规则；不擅自撤销历史已标记记录。另测[页面选择、刷新、迟到写入和卸载](../../test/ui/pages/played/save_path_scan_test.dart)。 |
+| K05 | 已实施并合入 `master`（`4b7aaf2` → `6f5eeb6`） | [详情页实际保存、回环 HTTP 与 SQLite](../../integration_test/detail_rescrape_after_save_windows_test.dart)：立即使用新 URL 抓当前 ID 一次，确认/自动保存均生效；忙时不重入。稍后、未改、清空和保存失败均零请求；抓取失败保留资料，手动再试成功，手动名称未被覆盖。 |
+| K06 | 已实施并合入 `master`（`77cfb29` → `6f5eeb6`） | 切页继续；返回保留原批次，后台完成可点「查看结果」。只保留本次运行内的刮削页；主动停止和退出应用是独立边界。详见 [K06 验收](#k06-crosspage)。 |
+| K07 | 已实施并合入 `master`（`a1668d2` → `6f5eeb6`） | D4 已确认：常驻进度通知，校验通过才交接安装。自动、恢复及手动更新使用同一[进度通知](../../lib/ui/widgets/app_update_progress_toast.dart)。[Windows 原生用例](../../integration_test/app_update_toast_windows_test.dart)验证切页和安装交接提示；未运行真实安装器。 |
+| K08 | 已实施并合入 `master`（`3d4cfa2` → `6f5eeb6`） | [游戏及复用列表](../../test/ui/widgets/library_search_states_test.dart)、[分类](../../test/ui/pages/categories/categories_search_states_test.dart)、[攻略](../../test/ui/pages/games/guide_search_loading_test.dart)、[刮削清单](../../test/ui/pages/scraper/scraper_scan_states_test.dart)均有经实际控件触发的回归；详情见第二轮验收。 |
+| K09 | 已实施并合入 `master`（`93f9d8c` → `a8f1c6e` → `6f5eeb6`） | [退出守卫](../../test/ui/widgets/draft_exit_guard_test.dart)验证遮罩、Esc、返回及嵌套关窗；[详情](../../integration_test/detail_draft_windows_test.dart)与[图库](../../integration_test/gallery_draft_windows_test.dart)比对真实 SQLite、临时游戏目录和元数据。 |
+| K10 | 已实施并合入 `master`（`93f9d8c` → `6f5eeb6`） | [设置表单](../../test/ui/pages/settings/settings_commit_draft_test.dart)区分即时与待保存项、校验首错、失败重试；[Windows 设置](../../integration_test/settings_draft_windows_test.dart)验证关窗保稿、重开配置与回环代理测试。见六组[设置说明](../guide/settings.md)。 |
+| K11 | 已实施并合入 `master`（`756f306` → `6f5eeb6`） | [操作提示专项](../../test/ui/widgets/glass_toast_test.dart)与[Windows 主题和键盘验收](../../integration_test/feedback_style_windows_test.dart)；列表和详情保留就地结果，存档快照过期时先重新读取。 |
+| K12 | 已实施并合入 `master`（`da0b2d5` → `a8f1c6e` → `6f5eeb6`） | [评论预览组件](../../test/ui/widgets/review_preview_button_test.dart)与[Windows 真实详情](../../integration_test/review_preview_windows_test.dart)覆盖停留、键盘、窄窗、主题、复制与保存回读（开启延时现为 400 ms）。 |
+| K13 | 已实施并合入 `master`（`709af7b` → `6f5eeb6`） | [共享网格](../../test/ui/widgets/app_reorder_grid_test.dart)、[分类偏好](../../test/ui/pages/categories/categories_reorder_test.dart)与[Windows 图库和分类](../../integration_test/reorder_windows_test.dart)分别验证插入线位置、提交次数、封面身份及实际回读。 |
+| K14 | 已实施并合入 `master`（`d793ab3` → `a8f1c6e` → `6f5eeb6`） | 保留同工具互斥并移除常驻启动按钮；[按钮、双击、右键与键盘专项](../../test/ui/pages/tools/tool_launch_test.dart)、[Windows 进程回归](../../integration_test/tool_launch_windows_test.dart)。 |
+| K15 | 已实施并合入 `master`（`dd571a6` → `6f5eeb6`） | [图片状态](../../test/ui/windows/guide_inline_image_test.dart)、[文件与回环请求](../../integration_test/guide_inline_image_windows_test.dart)、[主窗调用真实子窗](../../test/native/guide_window_smoke.dart)分层验收。 |
 
 ### 2026-11-26 首轮独立验收
 
@@ -84,7 +84,7 @@
 
 ### 2026-11-27 第五轮：K12 评论预览
 
-- **交互。** 单个按钮同时支持悬停、键盘、查看全文和复制；停留 800 ms 显示、移出有 350 ms 宽限。指针可以移到卡片继续阅读，Esc 只关当前预览。按钮滚出实际可见区或详情被其他弹窗覆盖时不留下悬浮层。减弱动效保留停留判断，不迫使用户等待入场动画。
+- **交互。** 单个按钮同时支持悬停、键盘、查看全文和复制；该轮实现为停留 800 ms 显示、移出有 350 ms 宽限（后续 `a8f1c6e` 将开启延时调整为 400 ms）。指针可以移到卡片继续阅读，Esc 只关当前预览。按钮滚出实际可见区或详情被其他弹窗覆盖时不留下悬浮层。减弱动效保留停留判断，不迫使用户等待入场动画。
 - **写入。** 详情评论窗使用项目玻璃表面与共享控件。只有数据库确认写入才更新详情；SQLite 写入失败时保留输入并允许重试。删除后移除评论入口。剪贴板失败不提示复制成功。
 - **Windows 实测。** [详情专项](../../integration_test/review_preview_windows_test.dart)验证浅、深色 × 常用窗口 1400×900 与窄窗口 1200×700（窄窗 1.5 倍文字），以及截断的十行内容、真实 SQLite 失败后重试和删除、模拟剪贴板失败后复制；共 7 项。下图来自同一合成样例、同一窗口尺寸和区域，分别渲染修改前与修改后，而非设计稿。
 
@@ -145,7 +145,7 @@
 
 组件测试使用替身与虚构数据；真实文件读写/系统窗口用 `integration_test` 和独立临时目录/数据库。网络验证在回环地址运行，实际收到的请求数也是断言；不要把 Widget 默认 HTTP 返回值当服务端证据。执行跨卷、权限失败、恢复或安装之前先核对目标是隔离目录/一次性环境，禁止对使用中的库、存档或当前安装做破坏性试验。不要为此任务运行整套测试。
 
-### K06 · 跨页刮削验收（2026-11-27）
+### K06 · 跨页刮削验收（2026-11-27） {#k06-crosspage}
 
 隔离候选上，扫描、审核和动效组件回归 **22 项**通过。[Windows 跨页测试](../../integration_test/scraper_background_windows_test.dart)分别验证人工确认、自动保存和主动停止：前三个回环请求等待切页后才释放，继续时服务器收到第四个不同请求，停止时只收到三个；数据库与元数据均按实际保存模式回读。另有 1 项 Windows 失败定位与日志跟随回归，共 **4 项原生测试**。覆盖普通应用内导航；未验证第三方站点的真人验证、跨进程恢复或系统通知。
 
@@ -221,6 +221,13 @@
 
 **五入口：通过本轮补验。** `flutter test --no-pub -d windows integration_test/five_scrape_entries_windows_test.dart` 通过 1 个跨入口用例：关闭确认时给混合批次的一项注入 SQLite 写入错误，结果为保存 2、跳过 1、保存失败 1、待确认 0；失败项没有记录、元数据或来源文件，重复项元数据保持原样。另验证从游戏页打开批量添加后按 Esc 确实关窗。`flutter test --no-pub --concurrency=1 test/ui/pages/games/batch_import_duplicate_path_test.dart test/ui/pages/scraper/scrape_review_naming_test.dart` 通过 11 项。上表中详情重刮与刮削中心的确认开路径引用各自既有 Windows 专项，不计入本轮 1 项。
 
+### 2026-11-28 收尾整合与版本同步 {#merge-1128}
+
+- `a8f1c6e` 统一玻璃弹窗与设计令牌，补充草稿「保存并关闭」、工具卡无常驻按钮与 `400 ms` 评论预览开启延时。
+- `7f23493` 修复通关备份改名回滚与批量导入失败计数；`cbc5a55` 修复扫描与通关恢复流并完成审阅；`6f5eeb6` 将整套改造正式合入 `master`。
+- 合入后 `f24e641` 修复了名称输入框与恢复按钮的同排可见边框对齐，`72e4ce1` 移除了详情页重复的「移动文件夹」按钮，统一为列表右键「移动文件夹 / 重新定位」和详情编辑「同步重命名文件夹」。
+- 上述改动连同 `v1.5.8` 之后的刮削确认、自定义命名、重新定位与 DLsite 缺图/旧配图处理一并归入 `v1.5.9` 更新日志（`pubspec.yaml` 保持 `1.5.9+40`）；V04 物理多屏 DPI / 读屏器、V06 真实安装重启 / 真机 Safari 仍保留为待设备人工抽查边界。
+
 ## 资料索引
 
-实施计划、本交接和 15 张任务卡共同追踪 K01–K15、D1–D5、V01–V06 及三轮发现；原有视觉重构方案单独保留。讨论中的方案只有在选定并验证后才更新为当前行为。
+实施计划、本交接和 15 张任务卡共同追踪 K01–K15、D1–D5、V01–V06 及三轮发现；原 `docs/design/` 视觉重构提案已于 2026-11-28 确认废弃并从仓库移除。讨论中的方案只有在选定并验证后才更新为当前行为。

@@ -22,30 +22,32 @@ hero:
 features:
   - icon: 🔍
     title: 刮削中心
-    details: 内置 ACG嘤嘤怪 / 飞雪ACG / 维咔ACG 多站点解析，支持自定义 XPath 解析器，还能从 DLsite / Steam 云端导入游戏信息。
+    details: 内置 ACG嘤嘤怪 / 飞雪ACG / 维咔ACG 解析与自定义 XPath 规则，支持 DLsite / Steam 导入、保存前核对和自动翻译。
     link: /guide/add-games
     linkText: 了解添加方式
   - icon: 🎮
     title: 游戏管理
-    details: 列表 / 海报墙双视图、灵活排序、收藏置顶、游玩追踪，内置 Markdown 富文本编辑器。
+    details: 支持列表与海报墙视图、多维排序、自定义改名、目录移动与重新定位、通关归档，自带 Markdown 简介与攻略编辑器。
+    link: /guide/game-management
+    linkText: 查看教程
   - icon: 📁
     title: 分类系统
-    details: 标签与系列双重管理，支持收藏分类、批量归类，可按配置在刮削后整理目录。
+    details: 标签和系列双维度管理，支持收藏、拖拽排序和批量归类，刮削后可按配置自动整理目录。
     link: /guide/categories
     linkText: 查看教程
   - icon: 💾
     title: 存档管理
-    details: 自动扫描存档位置，备份 / 还原 / 导入全 CG 存档，支持 WebDAV 云端同步。
+    details: 自动查找游戏存档位置，支持本地备份、还原保护、导入全 CG 存档以及 WebDAV 云端同步。
     link: /guide/saves
     linkText: 查看教程
   - icon: 🔄
     title: 检查更新
-    details: 根据版本号在多站点比对检查游戏更新，第一时间掌握新版本动态。
+    details: 按版本号自动在多个站点比对，方便及时发现游戏新版本。
     link: /guide/check-update
     linkText: 查看教程
   - icon: 🔧
     title: 工具联动
-    details: 导入常用工具快速启动，联动 Locale-Emulator 实现转区启动游戏。
+    details: 导入常用工具集中启动，支持联动 Locale-Emulator 一键转区运行游戏。
     link: /guide/tools
     linkText: 查看教程
 ---

@@ -2,7 +2,7 @@
 
 目标：用户有意停留才在评论按钮附近看到预览，路过不遮挡正文。[计划](../docs/reviews/kubai-ui-implementation-plan-2026-11-26.md) · [Kubai 025](https://vibedesign.tips/025-hover-timing/)。
 
-**实施记录（2026-11-27）。** [评论按钮](../lib/ui/widgets/review_preview_button.dart)以触发点和视口计算落位；主题 token 控制 320 宽上限、八行预览、800 ms 开启和 350 ms 离开宽限。真实样例、主题和键盘验收见[第五轮交接](../docs/reviews/kubai-ui-implementation-handoff-2026-11-26.md#实施状态与交付凭据)。以下为原始审查与签收要求。
+**实施记录（2026-11-27，已随 `6f5eeb6` 合入 `master`）。** [评论按钮](../lib/ui/widgets/review_preview_button.dart)以触发点和视口计算落位；主题 token 控制 320 宽上限、八行预览、800 ms 开启（`a8f1c6e` 已调优为 `400 ms`）和 350 ms 离开宽限。真实样例、主题和键盘验收见[第五轮交接](../docs/reviews/kubai-ui-implementation-handoff-2026-11-26.md#实施状态与交付凭据)。以下为原始审查与签收要求。
 
 **依据。** [评论按钮调用方](../lib/ui/pages/games/game_detail_page.dart#L2582)已提供单击打开评论、双击复制。[浮层](../lib/ui/pages/games/game_detail_page.dart#L5487)固定宽 320、距顶部 80、窗口水平居中且穿透指针；[鼠标进出](../lib/ui/pages/games/game_detail_page.dart#L5563)立即插入/移除。源码支持这些事实；适合本界面的具体延迟待原生实看。
 
