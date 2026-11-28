@@ -356,6 +356,7 @@ enum NavRoute {
 ### AppDataMigrationService / GameDataMigrationService
 - 主窗在读取配置和打开业务数据库前解析 `AppPaths.rootDir`。可写便携安装使用 `<exe_dir>/hgame_manager_data`；首次从受限目录启动时使用 `%LOCALAPPDATA%/HGame-Manager/hgame_manager_data`。双库冲突由用户选定。选择或迁移失败时进入恢复页，成功后才继续启动。
 - `AppDataMigrationService` 检查本安装的旧便携库，在目标侧暂存并验证后发布，保留源目录。攻略浮窗的新引擎接收主窗传入的 `dataRoot`；两个引擎各写日志到所选数据目录旁的 `logs/`。程序更新另行检查 EXE 所在目录的写权限；无法自动替换时转手动更新。
+- 主设置丢失或损坏时先恢复有效的 `settings.json.bak`；两者均不可用且有损坏文件时停在恢复页。迁移同时更新本数据目录内的字体、图库和游戏正文配图引用，外部路径保持不变。
 - 后者迁移游戏目录中的管理器元数据和有明确引用的配图到 `HGMDatas`，保留游戏自带资源
 
 ### AppLogger

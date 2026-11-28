@@ -51,7 +51,11 @@ class AppDataMigrationService {
     final marker = File(path.join(currentRoot.path, markerFileName));
     final currentDatabase =
         File(path.join(currentRoot.path, 'hgame_manager.db'));
-    final currentSettings = await _settingsState(currentRoot);
+    final currentSettings =
+        await _settingsState(currentRoot, restoreTo: currentRoot);
+    if (currentSettings == _SettingsState.invalid) {
+      throw FileSystemException('已选择的数据目录包含无效设置', currentRoot.path);
+    }
     if (await currentDatabase.exists()) {
       await _validateApplicationDatabase(currentRoot);
       return const AppDataMigrationResult.none();
@@ -59,9 +63,6 @@ class AppDataMigrationService {
     if (currentSettings == _SettingsState.populated ||
         currentSettings == _SettingsState.empty) {
       return const AppDataMigrationResult.none();
-    }
-    if (currentSettings == _SettingsState.invalid) {
-      throw FileSystemException('已选择的数据目录包含无效设置', currentRoot.path);
     }
     if (await marker.exists()) {
       throw FileSystemException('已迁移的数据目录缺少数据库和有效设置', currentRoot.path);
@@ -86,7 +87,7 @@ class AppDataMigrationService {
       }
       copied.addAll(await _copyTree(source, stagingRoot,
           skipMigrationBackups: true, skipRootSelectionMarker: true));
-      await _restoreSettingsBackup(source, stagingRoot);
+      await _settingsState(source, restoreTo: stagingRoot, recoverEmpty: true);
 
       if (await File(path.join(source.path, 'hgame_manager.db')).exists()) {
         final snapshotPath = path.join(stagingRoot.path, 'hgame_manager.db');
@@ -201,7 +202,7 @@ class AppDataMigrationService {
         continue;
       }
       final database = File(path.join(root.path, 'hgame_manager.db'));
-      final settings = await _settingsState(root);
+      final settings = await _settingsState(root, recoverEmpty: true);
       if (settings == _SettingsState.invalid) {
         throw FileSystemException('旧数据目录包含无效设置', root.path);
       }
@@ -212,32 +213,29 @@ class AppDataMigrationService {
     return null;
   }
 
-  Future<_SettingsState> _settingsState(Directory root) async {
+  Future<_SettingsState> _settingsState(Directory root,
+      {Directory? restoreTo, bool recoverEmpty = false}) async {
     final file = File(path.join(root.path, 'settings.json'));
     final backup = File('${file.path}.bak');
-    if (await file.exists()) {
-      final primaryState = await _readSettingsState(file);
-      if (primaryState != _SettingsState.empty || !await backup.exists()) {
-        return primaryState;
-      }
-      final backupState = await _readSettingsState(backup);
-      return backupState == _SettingsState.empty ? primaryState : backupState;
+    final primary = await file.exists()
+        ? await _readSettingsState(file)
+        : _SettingsState.missing;
+    if (primary == _SettingsState.populated ||
+        (primary == _SettingsState.empty && !recoverEmpty) ||
+        !await backup.exists()) {
+      return primary;
     }
-    if (await backup.exists()) return _readSettingsState(backup);
-    return _SettingsState.missing;
-  }
-
-  Future<void> _restoreSettingsBackup(
-      Directory source, Directory staging) async {
-    final sourceFile = File(path.join(source.path, 'settings.json'));
-    final backup = File('${sourceFile.path}.bak');
-    if (await backup.exists() &&
-        (!await sourceFile.exists() ||
-            await _readSettingsState(sourceFile) == _SettingsState.empty) &&
-        await _readSettingsState(backup) == _SettingsState.populated) {
-      final primary = File(path.join(staging.path, 'settings.json'));
-      await primary.writeAsString(await backup.readAsString(), flush: true);
+    final secondary = await _readSettingsState(backup);
+    if (secondary == _SettingsState.invalid) {
+      return primary == _SettingsState.missing ? secondary : primary;
     }
+    if (restoreTo != null &&
+        (primary != _SettingsState.empty ||
+            secondary == _SettingsState.populated)) {
+      await _writeJsonSafely(File(path.join(restoreTo.path, 'settings.json')),
+          await backup.readAsString());
+    }
+    return secondary;
   }
 
   Future<_SettingsState> _readSettingsState(File file) async {
@@ -489,7 +487,58 @@ class AppDataMigrationService {
             where: 'id = ?', whereArgs: [id]);
         updated++;
       }
+      final schema = await txn.rawQuery('PRAGMA table_info(games)');
+      final columns = ['intro', 'features', 'changelog', 'guide']
+          .where((column) => schema.any((row) => row['name'] == column))
+          .toList();
+      if (columns.isEmpty) return;
+      int? lastId;
+      while (true) {
+        final games = await txn.query('games',
+            columns: ['id', ...columns],
+            where: lastId == null ? null : 'id > ?',
+            whereArgs: lastId == null ? null : [lastId],
+            orderBy: 'id',
+            limit: 100);
+        if (games.isEmpty) break;
+        for (final game in games) {
+          lastId = game['id'] as int;
+          final changes = <String, Object?>{};
+          for (final column in columns) {
+            final text = game[column] as String?;
+            final rewritten =
+                PathReferenceRewriter.relocateReferences(text, source, target);
+            if (text != rewritten) changes[column] = rewritten;
+          }
+          if (changes.isNotEmpty)
+            await txn
+                .update('games', changes, where: 'id = ?', whereArgs: [lastId]);
+        }
+      }
     });
+
+    for (final name in ['settings.json', 'settings.json.bak']) {
+      final file = File(path.join(root.path, name));
+      if (!await file.exists()) continue;
+      Object? settings;
+      try {
+        settings = jsonDecode(await file.readAsString());
+      } on FormatException {
+        continue;
+      }
+      if (settings is! Map<String, dynamic>) continue;
+      final fonts = settings['custom_fonts'];
+      if (fonts is! String || fonts.isEmpty) continue;
+      final rewritten = fonts
+          .split(',')
+          .map((font) =>
+              PathReferenceRewriter.relocateLocalPath(font, source, target))
+          .join(',');
+      if (fonts != rewritten) {
+        settings['custom_fonts'] = rewritten;
+        await _writeJsonSafely(file, jsonEncode(settings));
+      }
+    }
 
     final backupDir =
         Directory(path.join(root.path, 'cleared_metadata_backups'));

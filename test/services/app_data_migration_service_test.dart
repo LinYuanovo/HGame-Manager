@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgame_manager/core/services/app_data_migration_service.dart';
 import 'package:hgame_manager/core/utils/app_paths.dart';
+import 'package:hgame_manager/core/utils/app_settings.dart';
 import 'package:path/path.dart' as path;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -20,6 +21,7 @@ void main() {
   });
 
   tearDown(() async {
+    AppSettings.invalidateCache();
     AppPaths.overrideRootDirForTesting(null);
     if (await temp.exists()) await temp.delete(recursive: true);
   });
@@ -112,6 +114,78 @@ void main() {
     expect(
         await File(path.join(result.target!, 'settings.json')).readAsString(),
         '{"theme":"dark"}');
+  });
+
+  test('所选目录只有设置备份或主设置损坏时，在加载偏好前恢复有效备份', () async {
+    final target = Directory(path.join(temp.path, 'hgame_manager_data'));
+    final database = await _createDatabase(target);
+    await database.close();
+    final primary = File(path.join(target.path, 'settings.json'));
+    final backup = File('${primary.path}.bak');
+    const contents = '{"library_path":"existing-library"}';
+    await backup.writeAsString(contents);
+    for (final broken in [null, '', '{']) {
+      if (broken != null) await primary.writeAsString(broken);
+      await AppDataMigrationService(currentExecutableDirectory: temp.path)
+          .migrateIfNeeded();
+      final settings = await AppSettings.loadFromFileForTest(primary.path);
+      expect(settings.getString('library_path'), 'existing-library');
+      expect(await primary.readAsString(), contents);
+      expect(await backup.readAsString(), contents);
+    }
+    await primary.writeAsString('{}');
+    await AppDataMigrationService(currentExecutableDirectory: temp.path)
+        .migrateIfNeeded();
+    expect(await primary.readAsString(), '{}');
+    await backup.delete();
+    await primary.writeAsString('{');
+    await expectLater(
+        AppDataMigrationService(currentExecutableDirectory: temp.path)
+            .migrateIfNeeded(),
+        throwsA(isA<FileSystemException>()));
+    expect(await primary.readAsString(), '{');
+  });
+
+  test('迁移从有效备份恢复设置，字体和正文配图改指新目录且不修改源库', () async {
+    final source = Directory(path.join(temp.path, 'old', 'hgame_manager_data'));
+    final target = Directory(path.join(temp.path, 'new', 'hgame_manager_data'));
+    final database = await _createDatabase(source);
+    final image = path.join(source.path, 'game_images', 'cover.jpg');
+    final sibling = '${source.path}-external';
+    final font = path.join(source.path, 'fonts', 'user.ttf');
+    final externalFont = path.join(sibling, 'outside.ttf');
+    await database.execute('ALTER TABLE games ADD COLUMN intro TEXT');
+    await database
+        .insert('games', {'id': 1, 'intro': '[img]$image[/img] $sibling'});
+    await database.close();
+    final primary = File(path.join(source.path, 'settings.json'));
+    await primary.writeAsString('{');
+    final contents = jsonEncode(
+        {'custom_fonts': '$font,$externalFont', 'library_path': sibling});
+    final backup = File('${primary.path}.bak');
+    await backup.writeAsString(contents);
+
+    await AppDataMigrationService(
+        currentExecutableDirectory: target.parent.path,
+        candidateExecutableDirectories: [source.parent.path]).migrateIfNeeded();
+
+    for (final name in ['settings.json', 'settings.json.bak']) {
+      final settings =
+          jsonDecode(await File(path.join(target.path, name)).readAsString());
+      expect(settings['custom_fonts'],
+          '${path.join(target.path, 'fonts', 'user.ttf')},$externalFont');
+      expect(settings['library_path'], sibling);
+    }
+    final migrated = await databaseFactory
+        .openDatabase(path.join(target.path, 'hgame_manager.db'));
+    try {
+      expect((await migrated.query('games')).single['intro'],
+          '[img]${path.join(target.path, 'game_images', 'cover.jpg')}[/img] $sibling');
+    } finally {
+      await migrated.close();
+    }
+    expect(await primary.readAsString(), '{');
+    expect(await backup.readAsString(), contents);
   });
 
   test('发布时保留目标标记、其他文件及原有 SQLite sidecar', () async {
