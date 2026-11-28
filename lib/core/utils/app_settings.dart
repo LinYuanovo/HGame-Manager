@@ -10,8 +10,7 @@ import 'game_path_utils.dart';
 
 /// JSON-file-based settings store that replaces [SharedPreferences].
 ///
-/// All settings are persisted to <exe_dir>/hgame_manager_data/settings.json,
-/// keeping data local to the installation directory (no C: AppData leakage).
+/// 设置写入所选数据目录下的 [AppPaths.settingsFile]。
 ///
 /// API mirrors [SharedPreferences] so existing call sites need only
 /// a type rename, not logic changes.

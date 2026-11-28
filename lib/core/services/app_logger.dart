@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 import 'package:path/path.dart' as path;
 
 import '../utils/app_version.dart';
+import '../utils/app_paths.dart';
 
 class AppLogger {
   static final AppLogger instance = AppLogger._();
@@ -77,9 +78,9 @@ class AppLogger {
   }
 
   Future<void> _initialize(String? directory) async {
-    final candidate = directory ??
-        path.join(path.dirname(Platform.resolvedExecutable), 'logs');
     try {
+      final candidate =
+          directory ?? path.join(path.dirname(await AppPaths.rootDir), 'logs');
       await Directory(candidate).create(recursive: true);
       _logDir = candidate;
       await _openDailyFile();

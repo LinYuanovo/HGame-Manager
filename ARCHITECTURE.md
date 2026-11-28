@@ -216,7 +216,7 @@ class BackupEntry {
 
 ## 数据库表结构
 
-当前 schema 版本为 **14**，建表与升级逻辑在 `lib/core/database/database_helper.dart`。数据库位于 `<exe_dir>/hgame_manager_data/hgame_manager.db`，启用外键和 WAL。除下列游戏与标签表外，还有 `tools`（工具记录）和 `settings`（保留表）；应用设置实际由 `AppSettings` 写入 JSON 文件。
+当前 schema 版本为 **14**，建表与升级逻辑在 `lib/core/database/database_helper.dart`。数据库位于 `AppPaths.rootDir` 下的 `hgame_manager.db`，启用外键和 WAL。除下列游戏与标签表外，还有 `tools`（工具记录）和 `settings`（保留表）；应用设置实际由 `AppSettings` 写入 JSON 文件。
 
 ### games 表
 ```sql
@@ -354,7 +354,8 @@ enum NavRoute {
 - 扫描写库时在事务内比对快照与当前路径所属的记录 ID，跳过已经移动或被占用的路径。普通游戏路径失效时保留原记录并提示重新定位；通关本体缺失时按登记路径维护元数据快照，展示用备份不回写为本体。游戏库刷新扫描元数据，刮削中心另行扫描来源链接。
 
 ### AppDataMigrationService / GameDataMigrationService
-- 前者在启动时查找旧安装数据，保留迁移备份；无权限的候选目录会跳过，迁移检查异常记录日志后继续启动
+- 主窗在读取配置和打开业务数据库前解析 `AppPaths.rootDir`。可写便携安装使用 `<exe_dir>/hgame_manager_data`；首次从受限目录启动时使用 `%LOCALAPPDATA%/HGame-Manager/hgame_manager_data`。双库冲突由用户选定。选择或迁移失败时进入恢复页，成功后才继续启动。
+- `AppDataMigrationService` 检查本安装的旧便携库，在目标侧暂存并验证后发布，保留源目录。攻略浮窗的新引擎接收主窗传入的 `dataRoot`；两个引擎各写日志到所选数据目录旁的 `logs/`。程序更新另行检查 EXE 所在目录的写权限；无法自动替换时转手动更新。
 - 后者迁移游戏目录中的管理器元数据和有明确引用的配图到 `HGMDatas`，保留游戏自带资源
 
 ### AppLogger
@@ -576,7 +577,7 @@ class GlassConstants {
 ### AppSettings
 - 基于 JSON 文件的配置存储
 - `scan_metadata_cache_v2.json` 是同目录的可重建扫描缓存。指纹关联记录和元数据状态；只登记已提交或能确认跳过的结果，整库还原成功后使缓存和恢复前的扫描实例失效。旧指纹键在读取配置时移除。
-- 存储位置: `<exe_dir>/hgame_manager_data/settings.json`
+- 存储位置：`AppPaths.rootDir` 下的 `settings.json`
 - 替代 SharedPreferences，保持数据本地化
 - 设置表单比较打开时的基线，只把更改过的键交给 `commitValues`。它与去抖自动保存、`flush`、窗口状态保存共用写入队列；先写同目录临时文件并替换原文件，成功才在内存发布表单值。写入失败向调用者报告，其他即时偏好仍保留。
 - 整理目录与通关目录按库配对。嵌套源库取最具体的根；源库和目标目录重叠时，只有所有候选都指向同一目标才搬运。

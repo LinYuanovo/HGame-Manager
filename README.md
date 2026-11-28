@@ -117,7 +117,7 @@ build/windows/x64/runner/Release/hgame_manager.exe
 
 兼容游戏根目录的旧版 `source_url.txt`、`metadata.json` 和有明确管理器引用的配图。手动准备来源文件时，可与游戏启动程序放在同一目录。游戏自带的 `image/`、`images/` 资源不应手动移入 `HGMDatas`。
 
-应用数据库、设置等保存在 EXE 同级的 `hgame_manager_data/`，与各游戏的 `HGMDatas/` 分开存放。
+便携安装的数据库和设置保存在 EXE 同级的 `hgame_manager_data/`；首次从受限目录启动时，使用 `%LOCALAPPDATA%\HGame-Manager\hgame_manager_data`。它们与各游戏的 `HGMDatas/` 分开存放。已有两份数据时，按[启动提示](docs/guide/getting-started.md)选择要使用的库。
 
 ### 刮削整理后的目录
 

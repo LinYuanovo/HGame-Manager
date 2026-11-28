@@ -3322,6 +3322,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
               unawaited(
                 installAppUpdate(context, version: latestEntry.version),
               );
+            case AppUpdatePromptAction.discardCache:
+              break;
             case AppUpdatePromptAction.later:
             case null:
               break;

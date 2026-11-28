@@ -22,11 +22,13 @@ Future<void> main(List<String> args) async {
           Directory.systemTemp.absolute.path)) {
     throw StateError('请为此次验收创建专用的临时目录');
   }
-  AppPaths.overrideRootDirForTesting(temporary);
   if (args.isNotEmpty && args.first == 'multi_window') {
     await runGuideWindow(args);
     return;
   }
+  final data =
+      await Directory(path.join(temporary, 'hgame_manager_data')).create();
+  AppPaths.overrideRootDirForTesting(data.path);
   await windowManager.ensureInitialized();
   runApp(const SizedBox.shrink());
   final report = File(path.join(temporary, 'result.json'));

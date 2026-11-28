@@ -82,7 +82,7 @@
 
 ## 更新软件会丢失数据吗？
 
-更新时保留 EXE 同级的 `hgame_manager_data` 数据目录，并完整替换程序文件。建议先导出游戏库备份，或关闭软件后复制完整数据目录。详见 [软件更新](/guide/update-app)。
+更新时完整替换程序文件，并保留[应用数据目录](/guide/getting-started)。便携安装通常在 EXE 同级保存数据，受限安装通常在 `%LOCALAPPDATA%\HGame-Manager\hgame_manager_data` 保存数据。建议先导出游戏库备份，或关闭软件后复制完整数据目录。详见[软件更新](/guide/update-app)。
 
 ## 如何上传存档到云端？
 

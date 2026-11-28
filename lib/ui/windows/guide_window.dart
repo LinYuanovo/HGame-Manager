@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart' hide WindowCaptionButton;
 
 import '../../core/utils/app_settings.dart';
+import '../../core/utils/app_paths.dart';
 import '../../core/services/app_logger.dart';
 import '../../core/utils/app_version.dart';
 import '../../core/utils/guide_window_state.dart';
@@ -36,6 +37,9 @@ Future<void> runGuideWindow(List<String> args) async {
   }
 
   appVersion = arguments['appVersion'] as String? ?? appVersion;
+  final root = arguments['dataRoot'];
+  if (root is! String) throw const FormatException('攻略浮窗缺少主窗口数据目录');
+  await AppPaths.useRootFromMainWindow(root);
   await AppLogger.instance.init(channel: 'guide_$windowId');
   _setupGuideWindowErrorHandling();
   final prefs = await AppSettings.load();

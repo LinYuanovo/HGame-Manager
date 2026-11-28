@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../core/services/app_update_service.dart';
+import '../../core/utils/app_paths.dart';
 import '../../core/utils/changelog_parser.dart';
 import '../theme/app_theme.dart';
 import 'app_update_progress_toast.dart';
@@ -16,12 +17,17 @@ enum AppUpdatePromptAction {
   later,
   manualDownload,
   install,
+  discardCache,
 }
 
 Future<AppUpdatePromptAction?> showAppUpdatePrompt(
   BuildContext context,
-  AppUpdateCheckResult result,
-) {
+  AppUpdateCheckResult result, {
+  bool? canInstallAutomatically,
+}) async {
+  final canInstall =
+      canInstallAutomatically ?? await AppPaths.canWriteExecutableDirectory();
+  if (!context.mounted) return null;
   final textTheme = Theme.of(context).textTheme;
   return showGlassDialog<AppUpdatePromptAction>(
     context: context,
@@ -49,6 +55,17 @@ Future<AppUpdatePromptAction?> showAppUpdatePrompt(
                 height: AppTypography.bodyHeight,
               ),
             ),
+            if (!canInstall) ...[
+              const SizedBox(height: GlassConstants.spacingInline),
+              Text(
+                '自动更新写入探测未通过，或程序位于网络共享目录。'
+                '为避免部分覆盖，请手动下载并更新应用文件。',
+                style: textTheme.bodyMedium?.copyWith(
+                  color: AppTheme.warningOrange,
+                  height: AppTypography.bodyHeight,
+                ),
+              ),
+            ],
             const SizedBox(height: GlassConstants.spacingMedium),
             Text(
               '更新日志',
@@ -58,8 +75,7 @@ Future<AppUpdatePromptAction?> showAppUpdatePrompt(
               ),
             ),
             const SizedBox(height: GlassConstants.spacingSmall),
-            SizedBox(
-              height: 380,
+            Flexible(
               child: SingleChildScrollView(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -81,22 +97,33 @@ Future<AppUpdatePromptAction?> showAppUpdatePrompt(
                   ),
                   child: const Text('稍后更新'),
                 ),
-                OutlinedButton.icon(
-                  onPressed: () => Navigator.of(context).pop(
-                    AppUpdatePromptAction.manualDownload,
+                if (canInstall)
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.of(context).pop(
+                      AppUpdatePromptAction.manualDownload,
+                    ),
+                    icon: const Icon(Icons.open_in_new,
+                        size: GlassConstants.iconSmall),
+                    label: const Text('手动下载'),
+                  )
+                else
+                  ElevatedButton.icon(
+                    onPressed: () => Navigator.of(context).pop(
+                      AppUpdatePromptAction.manualDownload,
+                    ),
+                    icon: const Icon(Icons.open_in_new,
+                        size: GlassConstants.iconSmall),
+                    label: const Text('手动下载'),
                   ),
-                  icon: const Icon(Icons.open_in_new,
-                      size: GlassConstants.iconSmall),
-                  label: const Text('手动下载'),
-                ),
-                ElevatedButton.icon(
-                  onPressed: () => Navigator.of(context).pop(
-                    AppUpdatePromptAction.install,
+                if (canInstall)
+                  ElevatedButton.icon(
+                    onPressed: () => Navigator.of(context).pop(
+                      AppUpdatePromptAction.install,
+                    ),
+                    icon: const Icon(Icons.download_outlined,
+                        size: GlassConstants.iconSmall),
+                    label: const Text('立即更新'),
                   ),
-                  icon: const Icon(Icons.download_outlined,
-                      size: GlassConstants.iconSmall),
-                  label: const Text('立即更新'),
-                ),
               ],
             ),
           ],
@@ -237,13 +264,17 @@ Future<void> installAppUpdate(
   );
 }
 
-/// 上次安装未完成的提示：返回 true 继续安装，false 删除缓存，null 稍后处理。
-Future<bool?> showAppUpdateResumeDialog(
+/// 上次安装未完成时可继续自动更新、手动下载、删除缓存或稍后处理。
+Future<AppUpdatePromptAction?> showAppUpdateResumeDialog(
   BuildContext context, {
   required String version,
-}) {
+  bool? canInstallAutomatically,
+}) async {
+  final canInstall =
+      canInstallAutomatically ?? await AppPaths.canWriteExecutableDirectory();
+  if (!context.mounted) return null;
   final textTheme = Theme.of(context).textTheme;
-  return showGlassDialog<bool>(
+  return showGlassDialog<AppUpdatePromptAction>(
     context: context,
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 460),
@@ -262,27 +293,47 @@ Future<bool?> showAppUpdateResumeDialog(
             ),
             const SizedBox(height: GlassConstants.spacingControl),
             Text(
-              '检测到 v$version 的更新包已下载，但安装未能完成。'
-              '是否继续安装？（无需重新下载）',
+              canInstall
+                  ? '检测到 v$version 的更新包已下载，但安装未能完成。'
+                      '是否继续安装？（无需重新下载）'
+                  : '检测到 v$version 的更新包已下载，但自动更新写入探测未通过，'
+                      '或程序位于网络共享目录。请选择手动下载或删除缓存。',
               style: textTheme.bodyMedium?.copyWith(
                 color: AppTheme.getTextSecondary(context),
                 height: AppTypography.bodyHeight,
               ),
             ),
             const SizedBox(height: GlassConstants.spacingSpacious),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: GlassConstants.spacingSmall,
+              runSpacing: GlassConstants.spacingSmall,
               children: [
                 TextButton(
-                  onPressed: () => Navigator.of(context).pop(false),
+                  onPressed: () => Navigator.of(context)
+                      .pop(AppUpdatePromptAction.discardCache),
                   child: const Text('删除缓存'),
                 ),
-                const SizedBox(width: GlassConstants.spacingSmall),
+                if (canInstall)
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.of(context).pop(
+                      AppUpdatePromptAction.manualDownload,
+                    ),
+                    icon: const Icon(Icons.open_in_new,
+                        size: GlassConstants.iconSmall),
+                    label: const Text('手动下载'),
+                  ),
                 ElevatedButton.icon(
-                  onPressed: () => Navigator.of(context).pop(true),
-                  icon: const Icon(Icons.system_update_alt,
-                      size: GlassConstants.iconSmall),
-                  label: const Text('继续安装'),
+                  onPressed: () => Navigator.of(context).pop(
+                    canInstall
+                        ? AppUpdatePromptAction.install
+                        : AppUpdatePromptAction.manualDownload,
+                  ),
+                  icon: Icon(
+                    canInstall ? Icons.system_update_alt : Icons.open_in_new,
+                    size: GlassConstants.iconSmall,
+                  ),
+                  label: Text(canInstall ? '继续安装' : '手动下载'),
                 ),
               ],
             ),

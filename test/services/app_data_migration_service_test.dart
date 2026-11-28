@@ -3,285 +3,266 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgame_manager/core/services/app_data_migration_service.dart';
+import 'package:hgame_manager/core/utils/app_paths.dart';
 import 'package:path/path.dart' as path;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
-  late Directory tempDir;
+  late Directory temp;
+
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  });
 
   setUp(() async {
-    tempDir = await Directory.systemTemp.createTemp('hgm_app_data_migration_');
+    temp = await Directory.systemTemp.createTemp('hgm_data_migration_');
   });
 
   tearDown(() async {
-    if (await tempDir.exists()) {
-      await tempDir.delete(recursive: true);
-    }
+    AppPaths.overrideRootDirForTesting(null);
+    if (await temp.exists()) await temp.delete(recursive: true);
   });
 
-  test('首次启动迁移旧 exe 目录的数据并保留备份', () async {
-    final oldExeDir = Directory(path.join(tempDir.path, 'old'));
-    final newExeDir = Directory(path.join(tempDir.path, 'new'));
-    final oldRoot = Directory(path.join(oldExeDir.path, 'hgame_manager_data'));
-    await oldRoot.create(recursive: true);
-    final currentRoot =
-        Directory(path.join(newExeDir.path, 'hgame_manager_data'));
-    await currentRoot.create(recursive: true);
-    await File(path.join(currentRoot.path, 'settings.json')).writeAsString(
-      jsonEncode({'window_width': 1400}),
-    );
-    await File(path.join(oldRoot.path, 'settings.json')).writeAsString(
-      jsonEncode({
-        'library_path': jsonEncode([r'D:\Games'])
-      }),
-    );
-    await File(path.join(oldRoot.path, 'hgame_manager.db'))
-        .writeAsString('database');
-    await Directory(path.join(oldRoot.path, 'game_images')).create();
-    await File(path.join(oldRoot.path, 'game_images', 'cover.jpg'))
-        .writeAsString('cover');
+  test('从活动 WAL 建立一致快照，不改写便携源数据库及 sidecar', () async {
+    final oldExe = Directory(path.join(temp.path, 'old-install'));
+    final newExe = Directory(path.join(temp.path, 'new-install'));
+    await newExe.create(recursive: true);
+    final source = Directory(path.join(oldExe.path, 'hgame_manager_data'));
+    final sourceDb = await _createDatabase(source);
+    await sourceDb.insert('games', {'id': 5, 'title': 'synthetic'});
+    await sourceDb.insert('game_images', {
+      'id': 12,
+      'image_path': path.join(source.path, 'game_images', 'synthetic.jpg'),
+    });
+    final sidecarsBefore = await _sqliteFiles(source);
+    expect(sidecarsBefore.keys,
+        contains('${path.join(source.path, 'hgame_manager.db')}-wal'));
 
     final result = await AppDataMigrationService(
-      currentExecutableDirectory: newExeDir.path,
-      candidateExecutableDirectories: [oldExeDir.path],
+      currentExecutableDirectory: newExe.path,
+      candidateExecutableDirectories: [oldExe.path],
+    ).migrateIfNeeded();
+
+    expect(result.migrated, isTrue);
+    final target = Directory(path.join(newExe.path, 'hgame_manager_data'));
+    final snapshot = await databaseFactory.openDatabase(
+      path.join(target.path, 'hgame_manager.db'),
+      options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+    );
+    try {
+      expect(await snapshot.query('games'), hasLength(1));
+      expect(await snapshot.query('games', columns: ['title']), [
+        {'title': 'synthetic'},
+      ]);
+      expect(await snapshot.query('game_images', columns: ['image_path']), [
+        {
+          'image_path': path.join(
+            target.path,
+            'game_images',
+            'synthetic.jpg',
+          ),
+        },
+      ]);
+    } finally {
+      await snapshot.close();
+    }
+    expect(await _sqliteFiles(source), sidecarsBefore);
+    await sourceDb.close();
+  });
+
+  test('源库损坏时即使设置有效也失败且不发布半成品', () async {
+    final oldExe = Directory(path.join(temp.path, 'old-install'));
+    final newExe = Directory(path.join(temp.path, 'new-install'));
+    await newExe.create(recursive: true);
+    final source = Directory(path.join(oldExe.path, 'hgame_manager_data'));
+    await source.create(recursive: true);
+    await File(path.join(source.path, 'settings.json'))
+        .writeAsString(jsonEncode({'theme': 'dark'}));
+    final invalidDb = File(path.join(source.path, 'hgame_manager.db'));
+    const invalidBytes = 'not a sqlite database';
+    await invalidDb.writeAsString(invalidBytes);
+
+    await expectLater(
+      AppDataMigrationService(
+        currentExecutableDirectory: newExe.path,
+        candidateExecutableDirectories: [oldExe.path],
+      ).migrateIfNeeded(),
+      throwsA(isA<FileSystemException>()),
+    );
+
+    expect(await invalidDb.readAsString(), invalidBytes);
+    expect(
+      await Directory(path.join(newExe.path, 'hgame_manager_data')).exists(),
+      isFalse,
+    );
+  });
+
+  test('只迁设置时不创建空数据库', () async {
+    final old = Directory(path.join(temp.path, 'old', 'hgame_manager_data'));
+    await old.create(recursive: true);
+    await File(path.join(old.path, 'settings.json'))
+        .writeAsString('{"theme":"dark"}');
+    final result = await AppDataMigrationService(
+        currentExecutableDirectory: path.join(temp.path, 'new'),
+        candidateExecutableDirectories: [old.parent.path]).migrateIfNeeded();
+    expect(result.migrated, isTrue);
+    expect(await File(path.join(result.target!, 'hgame_manager.db')).exists(),
+        isFalse);
+    expect(
+        await File(path.join(result.target!, 'settings.json')).readAsString(),
+        '{"theme":"dark"}');
+  });
+
+  test('发布时保留目标标记、其他文件及原有 SQLite sidecar', () async {
+    final oldExe = Directory(path.join(temp.path, 'old-install'));
+    final newExe = Directory(path.join(temp.path, 'new-install'));
+    final source = Directory(path.join(oldExe.path, 'hgame_manager_data'));
+    final sourceDb = await _createDatabase(source);
+    await sourceDb.close();
+    final target = Directory(path.join(newExe.path, 'hgame_manager_data'));
+    await target.create(recursive: true);
+    await File(path.join(target.path, AppPaths.rootSelectionFileName))
+        .writeAsString('selected');
+    await File(path.join(target.path, 'keep.txt')).writeAsString('keep');
+    const staleWal = [1, 2, 3, 4];
+    await File('${path.join(target.path, 'hgame_manager.db')}-wal')
+        .writeAsBytes(staleWal);
+
+    final result = await AppDataMigrationService(
+      currentExecutableDirectory: newExe.path,
+      candidateExecutableDirectories: [oldExe.path],
     ).migrateIfNeeded();
 
     expect(result.migrated, isTrue);
     expect(
-      await File(
-              path.join(newExeDir.path, 'hgame_manager_data', 'settings.json'))
-          .readAsString(),
-      allOf(contains('library_path'), contains('window_width')),
-    );
-    expect(
-      await File(path.join(
-              newExeDir.path, 'hgame_manager_data', 'hgame_manager.db'))
-          .readAsString(),
-      'database',
-    );
-    expect(
-      await File(path.join(
-        newExeDir.path,
-        'hgame_manager_data',
-        'game_images',
-        'cover.jpg',
-      )).exists(),
-      isTrue,
-    );
-    expect(result.backup, isNotNull);
-    expect(await Directory(result.backup!).exists(), isTrue);
-    expect(
-      await File(path.join(
-        newExeDir.path,
-        'hgame_manager_data',
-        AppDataMigrationService.markerFileName,
-      )).exists(),
-      isTrue,
-    );
-
-    final secondRun = await AppDataMigrationService(
-      currentExecutableDirectory: newExeDir.path,
-      candidateExecutableDirectories: [oldExeDir.path],
-    ).migrateIfNeeded();
-    expect(secondRun.migrated, isFalse);
-  });
-
-  for (final errorCode in [5, 1337]) {
-    test('候选目录检测返回 $errorCode 时跳过该目录并迁移可访问的数据', () async {
-      final inaccessibleExeDir = path.join(tempDir.path, 'inaccessible');
-      final oldRoot = await _createOldRoot(path.join(tempDir.path, 'old'));
-      final newExeDir = path.join(tempDir.path, 'new');
-      final overrides = _DirectoryErrorOverrides(
-        path.join(inaccessibleExeDir, 'hgame_manager_data'),
-        errorCode: errorCode,
-      );
-
-      final result = await IOOverrides.runWithIOOverrides(
-        () => AppDataMigrationService(
-          currentExecutableDirectory: newExeDir,
-          candidateExecutableDirectories: [
-            inaccessibleExeDir,
-            oldRoot.parent.path,
-          ],
-        ).migrateIfNeeded(),
-        overrides,
-      );
-
-      expect(overrides.failureCount, greaterThan(0));
-      expect(result.source, oldRoot.path);
-      expect(
-        await File(
-                path.join(newExeDir, 'hgame_manager_data', 'hgame_manager.db'))
+        await File(path.join(target.path, AppPaths.rootSelectionFileName))
             .readAsString(),
-        'database',
-      );
-    });
-  }
-
-  test('候选数据目录递归枚举失败时继续选择其他可访问的数据', () async {
-    final inaccessibleRoot =
-        await _createOldRoot(path.join(tempDir.path, 'inaccessible'));
-    final oldRoot = await _createOldRoot(path.join(tempDir.path, 'old'));
-    final overrides = _DirectoryErrorOverrides(
-      inaccessibleRoot.path,
-      failOnList: true,
-    );
-
-    final result = await IOOverrides.runWithIOOverrides(
-      () => AppDataMigrationService(
-        currentExecutableDirectory: path.join(tempDir.path, 'new'),
-        candidateExecutableDirectories: [
-          inaccessibleRoot.parent.path,
-          oldRoot.parent.path,
-        ],
-      ).migrateIfNeeded(),
-      overrides,
-    );
-
-    expect(overrides.failureCount, greaterThan(0));
-    expect(result.source, oldRoot.path);
-  });
-
-  test('自动发现遇到 WpSystem 候选权限异常时仍能迁移其他旧目录', () async {
-    final scanRoot = path.join(tempDir.path, 'scan');
-    final newExeDir = path.join(scanRoot, 'apps', 'current');
-    final wpSystem = Directory(path.join(scanRoot, 'WpSystem'));
-    await wpSystem.create(recursive: true);
-    final oldRoot = await _createOldRoot(path.join(scanRoot, 'old'));
-    final overrides = _DirectoryErrorOverrides(
-      path.join(wpSystem.path, 'hgame_manager_data'),
-    );
-
-    final result = await IOOverrides.runWithIOOverrides(
-      () => AppDataMigrationService(
-        currentExecutableDirectory: newExeDir,
-      ).migrateIfNeeded(),
-      overrides,
-    );
-
-    expect(overrides.failureCount, greaterThan(0));
-    expect(result.source, oldRoot.path);
-  });
-
-  test('父目录枚举失败后继续检查祖父目录中的旧数据', () async {
-    final scanRoot = path.join(tempDir.path, 'scan');
-    final newExeDir = path.join(scanRoot, 'apps', 'current');
-    final oldRoot = await _createOldRoot(path.join(scanRoot, 'old'));
-    final overrides = _DirectoryErrorOverrides(
-      path.dirname(newExeDir),
-      failOnList: true,
-    );
-
-    final result = await IOOverrides.runWithIOOverrides(
-      () => AppDataMigrationService(
-        currentExecutableDirectory: newExeDir,
-      ).migrateIfNeeded(),
-      overrides,
-    );
-
-    expect(overrides.failureCount, greaterThan(0));
-    expect(result.source, oldRoot.path);
-  });
-
-  test('所有候选均不可访问时不写迁移标记，恢复访问后仍可重试', () async {
-    final oldExeDir = path.join(tempDir.path, 'old');
-    final newExeDir = path.join(tempDir.path, 'new');
-    final service = AppDataMigrationService(
-      currentExecutableDirectory: newExeDir,
-      candidateExecutableDirectories: [oldExeDir],
-    );
-    final overrides = _DirectoryErrorOverrides(
-      path.join(oldExeDir, 'hgame_manager_data'),
-    );
-
-    final result = await IOOverrides.runWithIOOverrides(
-      service.migrateIfNeeded,
-      overrides,
-    );
-
-    expect(overrides.failureCount, greaterThan(0));
-    expect(result.migrated, isFalse);
+        'selected');
     expect(
-      await File(path.join(newExeDir, 'hgame_manager_data',
-              AppDataMigrationService.markerFileName))
-          .exists(),
-      isFalse,
+        await File(path.join(target.path, 'keep.txt')).readAsString(), 'keep');
+    final backupFolders =
+        await Directory(path.join(target.path, 'migration_backups'))
+            .list()
+            .where((entry) =>
+                path.basename(entry.path).startsWith('target-sidecars-'))
+            .toList();
+    expect(backupFolders, hasLength(1));
+    expect(
+      await File(path.join(backupFolders.single.path, 'hgame_manager.db-wal'))
+          .readAsBytes(),
+      staleWal,
     );
+    expect(
+        await File('${path.join(target.path, 'hgame_manager.db')}-wal')
+            .exists(),
+        isFalse);
+  });
 
-    final oldRoot = await _createOldRoot(oldExeDir);
-    final retry = await service.migrateIfNeeded();
-    expect(retry.source, oldRoot.path);
+  test('目标已有设置时保留用户选择，不导入便携库', () async {
+    final executable = Directory(path.join(temp.path, 'install'));
+    final portable =
+        Directory(path.join(executable.path, 'hgame_manager_data'));
+    final local = Directory(path.join(temp.path, 'local'));
+    final userRoot =
+        Directory(path.join(local.path, 'HGame-Manager', 'hgame_manager_data'));
+    final sourceDb = await _createDatabase(portable);
+    await sourceDb.insert('games', {'id': 5, 'title': 'portable'});
+    await sourceDb.close();
+    await userRoot.create(recursive: true);
+    final userSettings = File(path.join(userRoot.path, 'settings.json'));
+    const targetSettings = '{"library_path":"user-selected"}';
+    await userSettings.writeAsString(targetSettings);
+    final sentinel = File(path.join(userRoot.path, 'keep.txt'));
+    await sentinel.writeAsString('preserve');
+
+    AppPaths.configureForTesting(
+      executableDirectory: executable.path,
+      localAppDataDirectory: local.path,
+    );
+    AppDataRootConflictException? conflict;
+    try {
+      await AppPaths.rootDir;
+    } on AppDataRootConflictException catch (error) {
+      conflict = error;
+    }
+    expect(conflict, isNotNull);
+    await AppPaths.selectRootAfterConflict(conflict!.userRoot);
+
+    final result = await AppDataMigrationService().migrateIfNeeded();
+    expect(result.migrated, isFalse);
+    expect(await userSettings.readAsString(), targetSettings);
+    expect(await sentinel.readAsString(), 'preserve');
+    expect(await File(path.join(userRoot.path, 'hgame_manager.db')).exists(),
+        isFalse);
+    expect(await File(path.join(portable.path, 'hgame_manager.db')).exists(),
+        isTrue);
+  });
+
+  test('已选目标中的空 JSON 设置也不被便携数据替换', () async {
+    final executable = Directory(path.join(temp.path, 'install'));
+    final portable =
+        Directory(path.join(executable.path, 'hgame_manager_data'));
+    final local = Directory(path.join(temp.path, 'local'));
+    final userRoot =
+        Directory(path.join(local.path, 'HGame-Manager', 'hgame_manager_data'));
+    final sourceDb = await _createDatabase(portable);
+    await sourceDb.close();
+    await userRoot.create(recursive: true);
+    final settings = File(path.join(userRoot.path, 'settings.json'));
+    await settings.writeAsString('{}');
+    AppPaths.configureForTesting(
+      executableDirectory: executable.path,
+      localAppDataDirectory: local.path,
+    );
+    AppDataRootConflictException? conflict;
+    try {
+      await AppPaths.rootDir;
+    } on AppDataRootConflictException catch (error) {
+      conflict = error;
+    }
+    expect(conflict, isNotNull);
+    await AppPaths.selectRootAfterConflict(conflict!.userRoot);
+
+    final result = await AppDataMigrationService().migrateIfNeeded();
+    expect(result.migrated, isFalse);
+    expect(await settings.readAsString(), '{}');
+    expect(await File(path.join(userRoot.path, 'hgame_manager.db')).exists(),
+        isFalse);
+    expect(await File(path.join(portable.path, 'hgame_manager.db')).exists(),
+        isTrue);
   });
 }
 
-Future<Directory> _createOldRoot(String exeDir) async {
-  final root = Directory(path.join(exeDir, 'hgame_manager_data'));
+Future<Database> _createDatabase(Directory root) async {
   await root.create(recursive: true);
-  await File(path.join(root.path, 'hgame_manager.db'))
-      .writeAsString('database');
-  return root;
+  return databaseFactory.openDatabase(
+    path.join(root.path, 'hgame_manager.db'),
+    options: OpenDatabaseOptions(
+      version: 1,
+      singleInstance: false,
+      onConfigure: (db) async {
+        await db.execute('PRAGMA journal_mode = WAL');
+      },
+      onCreate: (db, _) async {
+        await db
+            .execute('CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT)');
+        await db
+            .execute('CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT)');
+        await db.execute(
+            'CREATE TABLE game_images (id INTEGER PRIMARY KEY, image_path TEXT)');
+        await db.execute(
+            'CREATE TABLE game_tag_relation (game_id INTEGER, tag_id INTEGER)');
+      },
+    ),
+  );
 }
 
-// 通过覆盖指定临时目录的访问操作模拟 Windows 文件系统错误。
-final class _DirectoryErrorOverrides extends IOOverrides {
-  final String targetPath;
-  final int errorCode;
-  final bool failOnList;
-  int failureCount = 0;
-
-  _DirectoryErrorOverrides(
-    this.targetPath, {
-    this.errorCode = 1337,
-    this.failOnList = false,
-  });
-
-  @override
-  Directory createDirectory(String value) {
-    final directory = super.createDirectory(value);
-    if (path.normalize(value) != path.normalize(targetPath)) return directory;
-    return _ErrorDirectory(directory, this);
+Future<Map<String, List<int>>> _sqliteFiles(Directory root) async {
+  final files = <String, List<int>>{};
+  for (final suffix in ['', '-wal', '-shm', '-journal']) {
+    final file = File('${path.join(root.path, 'hgame_manager.db')}$suffix');
+    if (await file.exists()) files[file.path] = await file.readAsBytes();
   }
-
-  FileSystemException failure(String operation) {
-    failureCount++;
-    return FileSystemException(
-      operation,
-      targetPath,
-      OSError(errorCode == 1337 ? '安全 ID 结构无效' : '拒绝访问', errorCode),
-    );
-  }
-}
-
-class _ErrorDirectory implements Directory {
-  final Directory directory;
-  final _DirectoryErrorOverrides overrides;
-
-  _ErrorDirectory(this.directory, this.overrides);
-
-  @override
-  String get path => directory.path;
-
-  @override
-  Directory get parent => directory.parent;
-
-  @override
-  Future<bool> exists() async {
-    if (!overrides.failOnList) throw overrides.failure('目录存在性检查失败');
-    return directory.exists();
-  }
-
-  @override
-  Future<Directory> create({bool recursive = false}) =>
-      directory.create(recursive: recursive);
-
-  @override
-  Stream<FileSystemEntity> list({
-    bool recursive = false,
-    bool followLinks = true,
-  }) async* {
-    if (overrides.failOnList) throw overrides.failure('目录枚举失败');
-    yield* directory.list(recursive: recursive, followLinks: followLinks);
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+  return files;
 }

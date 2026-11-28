@@ -84,11 +84,13 @@ class AppUpdateProgressController extends ValueNotifier<AppUpdateTaskState?> {
     } catch (error, stackTrace) {
       AppLogger.instance.error('AppUpdate', '准备更新失败', error, stackTrace);
       if (_disposed) return false;
-      final message = switch (value?.phase) {
-        AppUpdateTaskPhase.ready => '无法启动安装程序，请重试。',
-        AppUpdateTaskPhase.verifying => '更新包校验失败，请重试。',
-        _ => '更新包下载失败，请重试。',
-      };
+      final message = error is AppUpdateManualDownloadRequired
+          ? error.toString()
+          : switch (value?.phase) {
+              AppUpdateTaskPhase.ready => '无法启动安装程序，请重试。',
+              AppUpdateTaskPhase.verifying => '更新包校验失败，请重试。',
+              _ => '更新包下载失败，请重试。',
+            };
       value = AppUpdateTaskState(
         version: version,
         phase: AppUpdateTaskPhase.failed,
