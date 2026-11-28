@@ -14,6 +14,8 @@ import 'package:hgame_manager/core/utils/app_paths.dart';
 import 'package:hgame_manager/core/utils/app_settings.dart';
 import 'package:hgame_manager/core/utils/game_data_paths.dart';
 import 'package:hgame_manager/ui/pages/games/game_detail_page.dart';
+import 'package:hgame_manager/ui/pages/games/detail_review_dialog.dart';
+import 'package:hgame_manager/ui/theme/app_theme.dart';
 import 'package:hgame_manager/scraper/html_parser.dart';
 import 'package:hgame_manager/scraper/parse_utils.dart';
 import 'package:html/dom.dart' as dom;
@@ -316,6 +318,50 @@ void main() {
       if (await temporary.exists()) await temporary.delete(recursive: true);
     }
   }
+
+  testWidgets('详情评论弹窗提交回调失败后保留内容并允许重试', (tester) async {
+    var attempts = 0;
+    final submissions = <(double?, String)>[];
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.lightTheme(),
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => ElevatedButton(
+            onPressed: () => showGlassDialog<void>(
+              context: context,
+              child: DetailReviewDialog(
+                game: Game(path: '', title: '评论验收游戏', rating: 4, review: '原评论'),
+                onSubmit: (rating, review) async {
+                  attempts++;
+                  if (attempts == 1) throw StateError('合成保存失败');
+                  submissions.add((rating, review));
+                },
+              ),
+            ),
+            child: const Text('打开评论'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('打开评论'));
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    expect(tester.widget<TextField>(field).controller!.text, '原评论');
+    await tester.enterText(field, '更新评论');
+    await tester.tap(find.widgetWithText(ElevatedButton, '保存'));
+    for (var i = 0;
+        i < 30 && find.text('评论未保存，请稍后重试').evaluate().isEmpty;
+        i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    expect(find.text('评论未保存，请稍后重试'), findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, '更新评论');
+    await tester.tap(find.widgetWithText(ElevatedButton, '保存'));
+    await tester.pumpAndSettle();
+    expect(attempts, 2);
+    expect(submissions, [(4.0, '更新评论')]);
+    expect(find.byType(DetailReviewDialog), findsNothing);
+  }, skip: !Platform.isWindows);
 
   testWidgets('保存新来源后选择立即，使用新来源重刮一次并自动保存', (tester) async {
     await runSave(
