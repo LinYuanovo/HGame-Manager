@@ -23,6 +23,8 @@ void main() {
       '页面控件字体': RegExp(r'\btextStyle:\s*(?:const\s+)?TextStyle\s*\('),
       '按钮与控件字体覆盖': RegExp(
           r'textStyle:\s*(?:const\s+)?(?:WidgetStatePropertyAll\s*\(\s*)?(?:const\s+)?TextStyle\s*\('),
+      '默认原生弹窗或提示':
+          RegExp(r'\b(?:AlertDialog|SimpleDialog|SnackBar|showDialog)\s*\('),
     };
     for (final file in [
       ...Directory('lib/ui').listSync(recursive: true).whereType<File>(),

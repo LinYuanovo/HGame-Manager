@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -66,15 +69,37 @@ exit /b $exitCode
       if (await temporary.exists()) await temporary.delete(recursive: true);
     });
 
+    final captureKey = GlobalKey();
+    const evidenceDir = String.fromEnvironment('TOOL_CARD_EVIDENCE');
+
     Future<void> showPage() async {
-      await tester.pumpWidget(ProviderScope(
-        overrides: [allToolsProvider.overrideWith((ref) async => tools)],
-        child: MaterialApp(
-          theme: AppTheme.lightTheme(),
-          home: Scaffold(body: ToolsPage(launchService: service)),
+      await tester.pumpWidget(RepaintBoundary(
+        key: captureKey,
+        child: ProviderScope(
+          overrides: [allToolsProvider.overrideWith((ref) async => tools)],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme(),
+            home: Scaffold(body: ToolsPage(launchService: service)),
+          ),
         ),
       ));
       await tester.pumpAndSettle();
+    }
+
+    Future<void> captureCard(String name) async {
+      if (evidenceDir.isEmpty) return;
+      await tester.pumpAndSettle();
+      final boundary = captureKey.currentContext!.findRenderObject()!
+          as RenderRepaintBoundary;
+      final image = await boundary.toImage();
+      try {
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        await Directory(evidenceDir).create(recursive: true);
+        await File(path.join(evidenceDir, name))
+            .writeAsBytes(bytes!.buffer.asUint8List());
+      } finally {
+        image.dispose();
+      }
     }
 
     Future<void> waitFor(FutureOr<bool> Function() condition) async {
@@ -99,16 +124,27 @@ exit /b $exitCode
       await tester.pump();
     }
 
-    Finder button(Tool tool, {bool retry = false}) =>
-        find.byKey(ValueKey('tool-${retry ? 'retry' : 'launch'}-${tool.id}'));
+    Finder body(Tool tool) => find.byKey(ValueKey('tool-body-${tool.id}'));
+    Finder retryButton(Tool tool) =>
+        find.byKey(ValueKey('tool-retry-${tool.id}'));
     Finder status(Tool tool) => find.byKey(ValueKey('tool-status-${tool.id}'));
 
+    Future<void> doubleTapTool(Tool tool) async {
+      await tester.tap(body(tool), buttons: kPrimaryButton);
+      await tester.pump(kDoubleTapMinTime);
+      await tester.tap(body(tool), buttons: kPrimaryButton);
+      await tester.pump();
+    }
+
     await showPage();
-    await tester.tap(button(first));
-    await tester.tap(button(first));
+    expect(find.byKey(ValueKey('tool-launch-${first.id}')), findsNothing);
+    await captureCard('k14-tools-after.png');
+    await doubleTapTool(first);
+    await doubleTapTool(first);
     await waitFor(() async => (await events(first)).isNotEmpty);
     expect(service.stateFor(first.id!).phase, ToolLaunchPhase.running);
-    await tester.tap(button(second));
+    expect(tester.widget<Text>(status(first)).data, '运行中');
+    await doubleTapTool(second);
     await waitExit(second, 1, 0);
     expect(tester.widget<Text>(status(second)).data, '已正常退出');
     expect(service.stateFor(first.id!).phase, ToolLaunchPhase.running);
@@ -116,27 +152,26 @@ exit /b $exitCode
     await tester.pumpWidget(const SizedBox.shrink());
     await showPage();
     expect(service.stateFor(first.id!).phase, ToolLaunchPhase.running);
-    await tester.tap(button(second));
+    await doubleTapTool(second);
     await waitExit(second, 2, 0);
 
-    await tester.tap(button(failure));
+    await doubleTapTool(failure);
     await waitExit(failure, 1, 23);
     expect(tester.widget<Text>(status(failure)).data, '异常退出，退出码：23');
     expect(service.stateFor(failure.id!).exitCode, 23);
-    expect(find.descendant(of: button(first), matching: find.text('运行中')),
-        findsOneWidget);
+    expect(tester.widget<Text>(status(first)).data, '运行中');
     expect(tester.widget<Text>(status(second)).data, '已正常退出');
-    await tester.tap(button(failure, retry: true));
+    await tester.tap(retryButton(failure));
     await waitExit(failure, 2, 23);
     expect(service.stateFor(failure.id!).exitCode, 23);
 
-    await tester.tap(button(missing));
-    await waitFor(() => button(missing, retry: true).evaluate().isNotEmpty);
+    await doubleTapTool(missing);
+    await waitFor(() => retryButton(missing).evaluate().isNotEmpty);
     expect(tester.widget<Text>(status(missing)).data, '启动失败，请检查路径或权限。');
     expect(service.stateFor(first.id!).phase, ToolLaunchPhase.running);
     expect(service.stateFor(failure.id!).exitCode, 23);
     await script(missing);
-    await tester.tap(button(missing, retry: true));
+    await tester.tap(retryButton(missing));
     await waitExit(missing, 1, 0);
     expect(service.stateFor(missing.id!).exitCode, 0);
 
@@ -150,7 +185,7 @@ exit /b $exitCode
       await tester.pump();
       FocusManager.instance.primaryFocus?.context
           ?.visitAncestorElements((element) {
-        focused = element.widget.key == ValueKey('tool-launch-${first.id}');
+        focused = element.widget.key == ValueKey('tool-focus-${first.id}');
         return !focused;
       });
     }

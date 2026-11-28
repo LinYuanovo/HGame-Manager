@@ -237,8 +237,7 @@ class _RenameManagerDialogState extends State<RenameManagerDialog> {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(GlassConstants.radiusSmall),
             ),
-            leading: Row(
-              mainAxisSize: MainAxisSize.min,
+            title: Row(
               children: [
                 ReorderableDragStartListener(
                   index: index,
@@ -250,7 +249,8 @@ class _RenameManagerDialogState extends State<RenameManagerDialog> {
                   ),
                 ),
                 const SizedBox(width: GlassConstants.spacingCompact),
-                Text(
+                Expanded(
+                    child: Text(
                   rule.name,
                   style: TextStyle(
                     fontSize: GlassConstants.fontBodyLarge,
@@ -259,16 +259,13 @@ class _RenameManagerDialogState extends State<RenameManagerDialog> {
                         : AppTheme.getTextSecondary(context)
                             .withValues(alpha: 0.5),
                   ),
-                ),
-              ],
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+                )),
                 // 包裹符号输入
                 SizedBox(
-                  width: 40,
+                  width: LayoutConstants.renameAffixFieldWidth,
+                  height: AppControlMetrics.height(context, compact: true),
                   child: TextField(
+                    textAlignVertical: TextAlignVertical.center,
                     controller: TextEditingController(text: rule.wrapBefore),
                     textAlign: TextAlign.center,
                     style: TextStyle(
@@ -282,7 +279,8 @@ class _RenameManagerDialogState extends State<RenameManagerDialog> {
                           borderRadius:
                               BorderRadius.circular(GlassConstants.radiusTiny)),
                       hintText: '前',
-                      isDense: true,
+                      isDense: false,
+                      visualDensity: VisualDensity.standard,
                     ),
                     onChanged: (value) {
                       setState(() {
@@ -293,8 +291,10 @@ class _RenameManagerDialogState extends State<RenameManagerDialog> {
                 ),
                 const SizedBox(width: GlassConstants.spacingTiny),
                 SizedBox(
-                  width: 40,
+                  width: LayoutConstants.renameAffixFieldWidth,
+                  height: AppControlMetrics.height(context, compact: true),
                   child: TextField(
+                    textAlignVertical: TextAlignVertical.center,
                     controller: TextEditingController(text: rule.wrapAfter),
                     textAlign: TextAlign.center,
                     style: TextStyle(
@@ -308,7 +308,8 @@ class _RenameManagerDialogState extends State<RenameManagerDialog> {
                           borderRadius:
                               BorderRadius.circular(GlassConstants.radiusTiny)),
                       hintText: '后',
-                      isDense: true,
+                      isDense: false,
+                      visualDensity: VisualDensity.standard,
                     ),
                     onChanged: (value) {
                       setState(() {

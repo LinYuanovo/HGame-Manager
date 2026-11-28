@@ -52,28 +52,26 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('按钮、双击与玻璃右键共用启动入口，同一工具互斥', (tester) async {
-    await showTools(tester);
-
-    await tester.tap(find.byKey(const ValueKey('tool-launch-1')));
+  Future<void> doubleTapBody(WidgetTester tester, int id) async {
+    final target = find.byKey(ValueKey('tool-body-$id'));
+    await tester.tap(target, buttons: kPrimaryButton);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(target, buttons: kPrimaryButton);
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+  }
+
+  testWidgets('双击、键盘与玻璃右键共用启动入口，同一工具互斥', (tester) async {
+    await showTools(tester);
+    expect(find.byKey(const ValueKey('tool-launch-1')), findsNothing);
+
+    await doubleTapBody(tester, 1);
     expect(controller.requests.single.executablePath, r'C:\fixture\alpha.exe');
     expect(controller.requests.single.arguments, isEmpty);
     expect(controller.requests.single.workingDirectory, r'C:\fixture');
     expect(find.text('运行中'), findsOneWidget);
-    expect(
-        tester
-            .widget<ButtonStyleButton>(
-                find.byKey(const ValueKey('tool-launch-1')))
-            .enabled,
-        isTrue);
 
-    await tester.tap(find.byKey(const ValueKey('tool-body-1')),
-        buttons: kPrimaryButton);
-    await tester.pump(kDoubleTapMinTime);
-    await tester.tap(find.byKey(const ValueKey('tool-body-1')),
-        buttons: kPrimaryButton);
-    await tester.pump();
+    await doubleTapBody(tester, 1);
     expect(controller.requests, hasLength(1));
     expect(find.text('该工具正在运行，请勿重复启动'), findsOneWidget);
 
@@ -87,12 +85,11 @@ void main() {
     controller.complete(0, 0);
     await tester.pump();
     expect(find.text('已正常退出'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('tool-launch-1')));
-    await tester.pump();
+    await doubleTapBody(tester, 1);
     expect(controller.requests, hasLength(2));
   });
 
-  testWidgets('真实 Tab 聚焦启动按钮，返回页面保留状态', (tester) async {
+  testWidgets('真实 Tab 聚焦工具卡，回车启动且返回页面保留状态', (tester) async {
     await showTools(tester);
     var focused = false;
     for (var index = 0; index < 8 && !focused; index++) {
@@ -100,11 +97,11 @@ void main() {
       await tester.pump();
       FocusManager.instance.primaryFocus?.context
           ?.visitAncestorElements((element) {
-        focused = element.widget.key == const ValueKey('tool-launch-1');
+        focused = element.widget.key == const ValueKey('tool-focus-1');
         return !focused;
       });
     }
-    expect(focused, isTrue, reason: 'Tab 必须实际进入第一项启动按钮');
+    expect(focused, isTrue, reason: 'Tab 必须实际进入第一项工具卡');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(controller.requests, hasLength(1));
@@ -117,12 +114,10 @@ void main() {
   testWidgets('启动拒绝和非零退出分别显示重试，成功退出不伪造重试', (tester) async {
     await showTools(tester);
     controller.refuseNext = true;
-    await tester.tap(find.byKey(const ValueKey('tool-launch-1')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('tool-launch-2')));
-    await tester.pump();
+    await doubleTapBody(tester, 1);
+    await doubleTapBody(tester, 2);
     controller.complete(0, 17);
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('tool-retry-1')), findsOneWidget);
     expect(find.text('启动失败，请检查路径或权限。'), findsOneWidget);
@@ -145,10 +140,9 @@ void main() {
     for (final dark in [false, true]) {
       for (final scale in [1.5, 2.0]) {
         await showTools(tester, dark: dark, textScale: scale);
-        await tester.tap(find.byKey(const ValueKey('tool-launch-1')));
-        await tester.pump();
+        await doubleTapBody(tester, 1);
         controller.complete(0, 9);
-        await tester.pump();
+        await tester.pumpAndSettle();
         expect(find.text('异常退出，退出码：9'), findsOneWidget);
         expect(tester.takeException(), isNull, reason: '$dark / $scale');
         controller.reset();

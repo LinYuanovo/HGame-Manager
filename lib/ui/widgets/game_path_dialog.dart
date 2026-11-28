@@ -4,14 +4,16 @@ import 'package:path/path.dart' as path;
 
 import '../theme/app_theme.dart';
 
-Future<String?> showRelocateGameDialog(BuildContext context,
-        {required String currentPath}) =>
+Future<String?> showGamePathDialog(BuildContext context,
+        {required String currentPath, required bool relocate}) =>
     showGlassDialog<String>(
-        context: context, child: _GamePathDialog(currentPath: currentPath));
+        context: context,
+        child: _GamePathDialog(currentPath: currentPath, relocate: relocate));
 
 class _GamePathDialog extends StatefulWidget {
   final String currentPath;
-  const _GamePathDialog({required this.currentPath});
+  final bool relocate;
+  const _GamePathDialog({required this.currentPath, required this.relocate});
 
   @override
   State<_GamePathDialog> createState() => _GamePathDialogState();
@@ -31,10 +33,12 @@ class _GamePathDialogState extends State<_GamePathDialog> {
   Future<void> _pick() async {
     setState(() => _picking = true);
     try {
-      final selected =
-          await FilePicker.getDirectoryPath(dialogTitle: '选择游戏现在所在的文件夹');
+      final selected = await FilePicker.getDirectoryPath(
+          dialogTitle: widget.relocate ? '选择游戏现在所在的文件夹' : '选择接收游戏的父文件夹');
       if (selected == null || !mounted) return;
-      _destination.text = selected;
+      _destination.text = widget.relocate
+          ? selected
+          : path.join(selected, path.basename(widget.currentPath));
       setState(() => _error = null);
     } catch (error) {
       if (mounted) setState(() => _error = '选择文件夹失败：$error');
@@ -68,7 +72,8 @@ class _GamePathDialogState extends State<_GamePathDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('重新定位游戏文件夹', style: AppTypography.dialogTitle(context)),
+                Text(widget.relocate ? '重新定位游戏文件夹' : '移动游戏文件夹',
+                    style: AppTypography.dialogTitle(context)),
                 const SizedBox(height: GlassConstants.spacingMedium),
                 Text('当前记录：${widget.currentPath}',
                     style: AppTypography.supporting(context)),
@@ -96,7 +101,10 @@ class _GamePathDialogState extends State<_GamePathDialog> {
                   },
                 ),
                 const SizedBox(height: GlassConstants.spacingMedium),
-                Text('关联已改名或移动的现有目录，保留这条游戏记录的收藏、评分和游玩数据。',
+                Text(
+                    widget.relocate
+                        ? '关联已改名或移动的现有目录，保留这条游戏记录的收藏、评分和游玩数据。'
+                        : '将当前游戏文件夹移动到新路径，并同步图片、启动器等引用。',
                     style: AppTypography.supporting(context)),
                 const SizedBox(height: GlassConstants.spacingLarge),
                 Wrap(
@@ -112,7 +120,7 @@ class _GamePathDialogState extends State<_GamePathDialog> {
                           child: const Text('取消')),
                       ElevatedButton(
                           onPressed: _picking ? null : _confirm,
-                          child: const Text('确认关联')),
+                          child: Text(widget.relocate ? '确认关联' : '确认移动')),
                     ]),
               ],
             )),

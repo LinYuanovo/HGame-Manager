@@ -195,8 +195,10 @@ class _MetadataTranslationSettingsState
           onChanged: (value) => _change(enabled: value),
         ),
         AnimatedSize(
-          duration: AppMotion.duration(context, AppMotion.fast),
-          curve: AppMotion.curve,
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : GlassConstants.animFast,
+          curve: GlassConstants.animCurve,
           alignment: Alignment.topLeft,
           child: widget.config.enabled
               ? Column(
@@ -224,7 +226,7 @@ class _MetadataTranslationSettingsState
                         widget.config.provider == 'llm'
                             ? '正式翻译时，LLM 不可用会尝试 Google；全部失败时保留原文。'
                             : 'Google 翻译无需密钥，使用应用的网络代理设置。',
-                        style: AppTypography.settingHint(context)),
+                        style: secondary),
                     if (widget.config.provider == 'llm') ...[
                       _field(_baseUrl, '接口地址',
                           focus: widget.baseUrlFocusNode,
@@ -240,7 +242,7 @@ class _MetadataTranslationSettingsState
                     ],
                     const SizedBox(height: GlassConstants.spacingMedium),
                     Text('启用后会将游戏文字发送到翻译服务。修改后点击设置页底部“保存”生效。',
-                        style: AppTypography.settingHint(context)),
+                        style: secondary),
                     const SizedBox(height: GlassConstants.spacingSmall),
                     Align(
                       alignment: Alignment.centerLeft,

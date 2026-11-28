@@ -45,6 +45,9 @@ lib/
 │   │   ├── game_scanner_service.dart # 游戏扫描服务
 │   │   ├── game_move_service.dart # 目录搬运与数据库路径同步
 │   │   ├── scrape_apply_service.dart # 共享刮削处理
+│   │   ├── scrape_review_service.dart # 候选确认、自动保存与集中移动
+│   │   ├── game_tag_edit_service.dart # 资料、标签和同步改名
+│   │   ├── metadata_translation_service.dart # 元信息翻译与原文快照
 │   │   ├── database_backup_service.dart # 数据库快照与还原
 │   │   ├── backup_service.dart  # 游戏存档备份与还原
 │   │   ├── app_data_migration_service.dart # 应用数据迁移
@@ -77,6 +80,7 @@ lib/
 │   │   └── app_theme.dart       # 玻璃拟态主题和组件
 │   └── widgets/                 # 共享组件
 │       ├── game_list_widget.dart # 游戏列表组件
+│       ├── game_path_dialog.dart # 游戏移动与重新定位输入
 │       ├── sidebar_widget.dart  # 侧边栏组件
 │       └── title_bar_widget.dart # 标题栏组件
 └── scraper/                     # 网页抓取器
@@ -346,7 +350,7 @@ enum NavRoute {
 - 批量写入数据库
 - 支持取消扫描
 - 增量扫描（跳过未修改游戏）
-- 普通游戏路径失效时保留原记录并标记「路径失效」；扫描恢复手动名称及自动名称，游戏库刷新扫描元数据，刮削中心另行扫描来源链接
+- 普通游戏路径失效时保留原记录并提示重新定位；扫描恢复手动名称及自动名称，游戏库刷新扫描元数据，刮削中心另行扫描来源链接
 
 ### AppDataMigrationService / GameDataMigrationService
 - 前者在启动时查找旧安装数据，保留迁移备份；无权限的候选目录会跳过，迁移检查异常记录日志后继续启动
@@ -393,7 +397,7 @@ enum NavRoute {
 - 两阶段提交：校验通过后先调 `commit`（写库），再删除源；`commit` 失败时跨卷删除目标副本、同卷尝试 rename 回原名，回滚失败会报告文件实际位置
 
 ### GameMoveService
-- 列表右键的 `move_folder` 根据原目录是否存在，分别执行「移动文件夹」或「重新定位」。前者实际搬运文件，后者通过 `relocateGame` 只关联现有目录。详情编辑同步改名、刮削整理及通关移入/移回也复用路径服务。
+- 移动游戏文件夹共享入口（列表移动、详情修改路径、自动重命名、刮削整理、通关移入/移回共用）
 - 委托 FolderTransferService 完成搬运，写库作为 `commit` 在两阶段提交中执行：`GameRepository.moveGameRecords` 在同一 SQLite 事务中更新数据库路径、图片引用、启动器、存档路径与正文引用；metadata 写入或事务提交失败时回滚并还原原文件
 - 写库失败时尝试回滚，瞬时锁冲突自动重试 2 次；回滚未完成时报告文件实际位置和清理提示
 - 搬运失败/取消时数据库保持不变
@@ -507,6 +511,8 @@ enum NavRoute {
 - `GlassSearchBar` - 搜索栏
 - `ReviewPreviewButton` - 详情评论入口。预览通过 `OverlayPortal` 相对按钮布局，避开窗口边缘；停留和移出宽限独立于进场动效。关闭预览、路由失活或组件卸载会释放计时器，评论保存或删除成功后同步当前详情记录。
 - `GlassTabBar` - 标签栏
+- `AppDropdown<T>` - 按选项实际内容定宽的选择菜单；鼠标点击定位，没有点击位置时菜单右边缘对齐选择框右边缘；支持键盘选择、滚动、窗口边界约束及圆角状态反馈
+- `AppControlRow` - 单行表单中输入框、选择框与按钮共用可见高度；紧凑行和普通行由 `AppControlMetrics` 按当前字体与文字缩放计算尺寸
 - `showGlassDialog` - 对话框函数
 
 ### 多选控制器
@@ -522,6 +528,12 @@ enum NavRoute {
 ## 主题配置
 
 UI 使用 `AppTheme` 的动态取色接口和 `GlassConstants` 的字号、图标、间距及圆角档位。固定语义色与媒体遮罩前景也由主题层提供。`test/ui/theme/design_token_usage_test.dart` 检查各页面、共享组件和主错误页面的使用规则；新增视觉值先扩展主题定义，再引用到使用处。
+
+表单的同一操作行以可见表面的上下边缘对齐为准。`AppControlRow` 只约束该行高度，按钮宽度由内容和原有横向内边距决定；普通、紧凑行分别以 `LayoutConstants.controlHeight`（44）和 `compactControlHeight`（36）为基准，`AppControlMetrics.height` 在字体需要时增高。刮削操作区沿用自身的 52 基准。验收测量按钮 `Material` 和输入框 `InputDecorator` 的可见边界。
+
+游戏列表工具栏由 `Wrap` 逐行垂直居中。纯图标按钮使用方形图标和四边等距的主题内边距，搜索框、排序标签及数量控件按各自内容取高。相同布局用于游戏、收藏、已玩和通关列表。
+
+下拉菜单内部使用 `PopupRoute` 与内容固有宽度布局，菜单和选项分别裁切。父页面重建时，选项值、顺序和可用状态不变就保留菜单与键盘焦点，并更新显示内容和回调；选择值或选项结构改变、窗口尺寸改变、来源组件退出时关闭。当前项、悬停和焦点样式由共享主题绘制，焦点随键盘导航滚入可见区域。进场和退场分别使用 `AppMotion.overlayStyle` 对应的时长和曲线，减弱动效时直接切换。
 
 ### 颜色系统
 - 支持浅色和暗色模式，UI 通过 `AppTheme.get…(context)` 读取动态颜色；以下为浅色主题示例，常量定义以 `app_theme.dart` 为准
@@ -583,8 +595,20 @@ class GlassConstants {
 - `game_list_sort_mode_games` / `game_list_sort_mode_played` / `game_list_sort_mode_cleared` - 游戏、已玩、通关页面各自的排序模式
 - `game_list_pagination_mode` - 游戏列表分页模式 ('paginated' | 'infiniteScroll')
 - `game_list_items_per_page` - 列表视图每页显示数量 (int, 3-20, 默认5)
+- `theme_mode` - 浅色或深色；`reduce_motion` - 减弱页面、弹窗及图片动效
+- `no_image_mode` - 无图模式；`double_click_launch` - 双击卡片启动游戏
+- `keep_played_in_games` / `favorite_first` - 已玩游戏保留在游戏库 / 收藏游戏优先
+- `scrape_mode_configs` / `rename_rules` - 五种入口的整理行为与文件夹命名规则
+- `scan_ignore_folders` / `game_blacklist` - 扫描忽略目录与游戏黑名单
+- `backup_images` / `poster_cover_aspect_ratio` - 备份包含图片 / 海报封面比例
+- `sidebar_config` / `context_menu_games` / `context_menu_played` - 侧边栏和两类游戏右键菜单
+- `auto_update_enabled` / `auto_update_frequency` / `last_successful_update_check` - 应用更新检查配置
+- `xpath_parsers` / `metadata_translation` - 自定义站点解析器与元信息翻译配置
+- `proxy_mode` / `proxy_url` / `proxy_test_url` - 网络代理模式、地址及测试目标；测试目标留空时使用 `https://www.google.com/`
+- `cookie_*` / `domain_*` / `webdav_*` - 站点凭据、自定义域名及 WebDAV 配置
 - `guide_window_hotkey_toggle` / `guide_window_hotkey_pin` / `guide_window_hotkey_scroll_up` / `guide_window_hotkey_scroll_down` - 攻略浮窗全局快捷键（HotKey JSON 格式）
-- 代理设置、Cookie 设置等
+
+设置分为「通用、管理、刮削、网络、备份、关于」。外观和部分通用开关立即保存；目录、刮削、网络与备份表单按页面底部「保存」提交。密钥、Cookie 等以本地 JSON 保存，不纳入源码或公开文档。
 
 ## 网页抓取器
 

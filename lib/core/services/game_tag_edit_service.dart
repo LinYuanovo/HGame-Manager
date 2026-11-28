@@ -53,6 +53,12 @@ class GameTagEditService {
       }
     }
     final updated = game.copyWith(tags: normalized);
+    metadataChanges = {
+      ...metadataChanges,
+      'title': updated.title,
+      'custom_title': updated.customTitle,
+      'scraped_title': updated.scrapedTitle
+    };
     if (destinationPath != null && destinationPath != game.path) {
       final occupied = await repository.getStoredGameByPath(destinationPath);
       if (occupied != null && occupied.id != game.id) {
@@ -86,8 +92,7 @@ class GameTagEditService {
       return (await repository.getGameById(game.id!))!;
     }
     if (!await Directory(game.path).exists()) {
-      return _saveMissingDirectoryGame(
-          updated, {...metadataChanges, ...updated.namingFields});
+      return _saveMissingDirectoryGame(updated, metadataChanges);
     }
     await _saveDirectoryGame(updated, metadataChanges);
     return await repository.getGameById(game.id!) ?? updated;
@@ -117,7 +122,6 @@ class GameTagEditService {
             if (game.makerUrl != null) 'maker_url': game.makerUrl,
           };
     metadata.addAll(metadataChanges);
-    metadata.addAll(game.namingFields);
     metadata['tags'] = game.tags
         .where((tag) => tag.type == Tag.typeCustom)
         .map((tag) => tag.name)

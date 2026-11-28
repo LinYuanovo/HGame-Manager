@@ -496,8 +496,9 @@ class GameScannerService {
       final gamesToWrite = parsedGames.where((data) {
         final key = _normalizedPathKey(data.folderPath);
         final existing = existingGameMap[key];
-        if (!seenPaths.add(key) || currentPaths[key] != existing?.id) {
-          _log.info('Scan', '路径记录已变化，跳过旧扫描结果: ${data.folderPath}');
+        if (!seenPaths.add(key) ||
+            (existing == null && currentPaths.containsKey(key))) {
+          _log.info('Scan', '路径已入库，跳过写入: ${data.folderPath}');
           return false;
         }
         return true;

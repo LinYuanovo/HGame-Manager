@@ -169,181 +169,214 @@ class _CloudBackupDialogState extends ConsumerState<CloudBackupDialog> {
         },
         child: Focus(
           autofocus: true,
-          child: AlertDialog(
-            backgroundColor: AppTheme.getSurfaceColor(context),
-            shape: RoundedRectangleBorder(
-                borderRadius:
-                    BorderRadius.circular(GlassConstants.radiusLarge)),
-            title: Row(
-              children: [
-                if (_isOperating)
-                  SizedBox(
-                    width: GlassConstants.iconSection,
-                    height: GlassConstants.iconSection,
-                    child: AppProgressIndicator(
-                        strokeWidth: 2,
-                        color: AppTheme.getPrimaryColor(context)),
-                  )
-                else
-                  Icon(Icons.cloud_queue,
-                      color: AppTheme.getPrimaryColor(context),
-                      size: GlassConstants.iconSection),
-                const SizedBox(width: GlassConstants.spacingSmall),
-                Expanded(
-                  child: Text(
-                    _isOperating
-                        ? '正在处理云端备份…'
-                        : '云端备份 - ${widget.game.title ?? "未知游戏"}',
-                    style: TextStyle(
-                        color: AppTheme.getDetailTextPrimary(context),
-                        fontSize: GlassConstants.fontTitle),
-                    overflow: TextOverflow.ellipsis,
+          child: Dialog(
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            child: GlassContainer(
+              borderRadius: GlassConstants.radiusLarge,
+              blur: GlassConstants.blurLarge,
+              color: AppTheme.getSurfaceColor(context),
+              border: Border.all(color: AppTheme.getBorderColor(context)),
+              padding: const EdgeInsets.all(GlassConstants.spacingLarge),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      if (_isOperating)
+                        SizedBox(
+                          width: GlassConstants.iconSection,
+                          height: GlassConstants.iconSection,
+                          child: AppProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppTheme.getPrimaryColor(context)),
+                        )
+                      else
+                        Icon(Icons.cloud_queue,
+                            color: AppTheme.getPrimaryColor(context),
+                            size: GlassConstants.iconSection),
+                      const SizedBox(width: GlassConstants.spacingSmall),
+                      Expanded(
+                        child: Text(
+                          _isOperating
+                              ? '正在处理云端备份…'
+                              : '云端备份 - ${widget.game.title ?? "未知游戏"}',
+                          style: AppTypography.dialogTitle(context),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.refresh,
+                            size: GlassConstants.iconControl),
+                        color: AppTheme.getTextSecondary(context),
+                        onPressed: _isLoading || _isOperating
+                            ? null
+                            : _loadCloudBackups,
+                        tooltip: '刷新',
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close,
+                            size: GlassConstants.iconControl),
+                        color: AppTheme.getTextSecondary(context),
+                        tooltip: '关闭',
+                        onPressed: () => Navigator.of(context).pop(),
+                      ),
+                    ],
                   ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.refresh,
-                      size: GlassConstants.iconControl),
-                  color: AppTheme.getTextSecondary(context),
-                  onPressed:
-                      _isLoading || _isOperating ? null : _loadCloudBackups,
-                  tooltip: '刷新',
-                ),
-                IconButton(
-                  icon:
-                      const Icon(Icons.close, size: GlassConstants.iconControl),
-                  color: AppTheme.getTextSecondary(context),
-                  onPressed: () => Navigator.of(context).pop(),
-                ),
-              ],
-            ),
-            content: SizedBox(
-              width: 700,
-              height: 360,
-              child: _isLoading && _files.isEmpty
-                  ? const Padding(
-                      padding: EdgeInsets.symmetric(
-                          vertical: GlassConstants.spacingXLarge),
-                      child: AppSkeleton(label: '正在加载云端备份', height: 220),
-                    )
-                  : _loadError != null && _files.isEmpty
-                      ? AppLoadError(
-                          message: _loadError!, onRetry: _loadCloudBackups)
-                      : _files.isEmpty
-                          ? Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  vertical: GlassConstants.spacingXLarge),
-                              child: Center(
-                                child: Text(
-                                  _matchedFolder == null
-                                      ? '未找到匹配的云端备份文件夹'
-                                      : '暂无云端备份',
-                                  style: TextStyle(
-                                      color:
-                                          AppTheme.getTextSecondary(context)),
-                                ),
-                              ),
-                            )
-                          : Column(children: [
-                              if (_loadError != null)
-                                Row(children: [
-                                  Expanded(
+                  const SizedBox(height: GlassConstants.spacingMedium),
+                  SizedBox(
+                    width: 700,
+                    height: 360,
+                    child: _isLoading && _files.isEmpty
+                        ? const Padding(
+                            padding: EdgeInsets.symmetric(
+                                vertical: GlassConstants.spacingXLarge),
+                            child: AppSkeleton(label: '正在加载云端备份', height: 220),
+                          )
+                        : _loadError != null && _files.isEmpty
+                            ? AppLoadError(
+                                message: _loadError!,
+                                onRetry: _loadCloudBackups)
+                            : _files.isEmpty
+                                ? Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        vertical: GlassConstants.spacingXLarge),
+                                    child: Center(
                                       child: Text(
-                                          '$_loadError，以下为上次成功列表，请重试后再操作。',
-                                          key: const ValueKey(
-                                              'cloud-backup-stale'))),
-                                  TextButton(
-                                      onPressed:
-                                          _isLoading ? null : _loadCloudBackups,
-                                      child: const Text('重试'))
-                                ]),
-                              Expanded(
-                                  child: SingleChildScrollView(
-                                      child: DataTable(
-                                columnSpacing: 32,
-                                horizontalMargin: 12,
-                                headingTextStyle: TextStyle(
-                                  color: AppTheme.getDetailTextPrimary(context),
-                                  fontWeight: AppTypography.semibold,
-                                  fontSize: GlassConstants.fontBody,
-                                ),
-                                dataTextStyle: TextStyle(
-                                    color:
-                                        AppTheme.getDetailTextPrimary(context),
-                                    fontSize: GlassConstants.fontBody),
-                                columns: const [
-                                  DataColumn(label: Text('名称')),
-                                  DataColumn(label: Text('大小'), numeric: true),
-                                  DataColumn(label: Text('操作'), numeric: true),
-                                ],
-                                rows: _files
-                                    .where((f) => f.sizeBytes > 0)
-                                    .map((f) {
-                                  return DataRow(key: ValueKey(f.name), cells: [
-                                    DataCell(
-                                      ConstrainedBox(
-                                        constraints:
-                                            const BoxConstraints(maxWidth: 350),
-                                        child: Text(
-                                          _fileStatus[f.name] == null
-                                              ? f.name
-                                              : '${f.name} · ${_fileStatus[f.name]}',
-                                          softWrap: true,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
+                                        _matchedFolder == null
+                                            ? '未找到匹配的云端备份文件夹'
+                                            : '暂无云端备份',
+                                        style: TextStyle(
+                                            color: AppTheme.getTextSecondary(
+                                                context)),
                                       ),
                                     ),
-                                    DataCell(Text(f.sizeFormatted)),
-                                    DataCell(
-                                      Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          AppMiniIconButton(
-                                            icon: Icons.download,
-                                            tooltip: '下载此备份',
-                                            color: AppTheme.getPrimaryColor(
-                                                context),
-                                            onTap: _isOperating ||
-                                                    _loadError != null
+                                  )
+                                : Column(children: [
+                                    if (_loadError != null)
+                                      Row(children: [
+                                        Expanded(
+                                            child: Text(
+                                                '$_loadError，以下为上次成功列表，请重试后再操作。',
+                                                key: const ValueKey(
+                                                    'cloud-backup-stale'))),
+                                        TextButton(
+                                            onPressed: _isLoading
                                                 ? null
-                                                : () => _runOperation(f,
-                                                    () => _downloadBackup(f)),
-                                          ),
-                                          const SizedBox(
-                                              width:
-                                                  GlassConstants.spacingTiny),
-                                          AppMiniIconButton(
-                                            icon: Icons.restore,
-                                            tooltip: '恢复到此备份',
-                                            color: AppTheme.successColor,
-                                            onTap: _isOperating ||
-                                                    _loadError != null
-                                                ? null
-                                                : () => _runOperation(f,
-                                                    () => _restoreFromCloud(f)),
-                                          ),
-                                          const SizedBox(
-                                              width:
-                                                  GlassConstants.spacingTiny),
-                                          AppMiniIconButton(
-                                            icon: Icons.delete_outline,
-                                            tooltip: '删除',
-                                            color: AppTheme.errorColor,
-                                            onTap: _isOperating ||
-                                                    _loadError != null
-                                                ? null
-                                                : () => _runOperation(
-                                                    f,
-                                                    () =>
-                                                        _deleteCloudBackup(f)),
-                                          ),
-                                        ],
+                                                : _loadCloudBackups,
+                                            child: const Text('重试'))
+                                      ]),
+                                    Expanded(
+                                        child: SingleChildScrollView(
+                                            child: DataTable(
+                                      columnSpacing: 32,
+                                      horizontalMargin: 12,
+                                      headingTextStyle: TextStyle(
+                                        color: AppTheme.getDetailTextPrimary(
+                                            context),
+                                        fontWeight: AppTypography.semibold,
+                                        fontSize: GlassConstants.fontBody,
                                       ),
-                                    ),
-                                  ]);
-                                }).toList(),
-                              ))),
-                            ]),
+                                      dataTextStyle: TextStyle(
+                                          color: AppTheme.getDetailTextPrimary(
+                                              context),
+                                          fontSize: GlassConstants.fontBody),
+                                      columns: const [
+                                        DataColumn(label: Text('名称')),
+                                        DataColumn(
+                                            label: Text('大小'), numeric: true),
+                                        DataColumn(
+                                            label: Text('操作'), numeric: true),
+                                      ],
+                                      rows: _files
+                                          .where((f) => f.sizeBytes > 0)
+                                          .map((f) {
+                                        return DataRow(
+                                            key: ValueKey(f.name),
+                                            cells: [
+                                              DataCell(
+                                                ConstrainedBox(
+                                                  constraints:
+                                                      const BoxConstraints(
+                                                          maxWidth: 350),
+                                                  child: Text(
+                                                    _fileStatus[f.name] == null
+                                                        ? f.name
+                                                        : '${f.name} · ${_fileStatus[f.name]}',
+                                                    softWrap: true,
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                  ),
+                                                ),
+                                              ),
+                                              DataCell(Text(f.sizeFormatted)),
+                                              DataCell(
+                                                Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    AppMiniIconButton(
+                                                      icon: Icons.download,
+                                                      tooltip: '下载此备份',
+                                                      color: AppTheme
+                                                          .getPrimaryColor(
+                                                              context),
+                                                      onTap: _isOperating ||
+                                                              _loadError != null
+                                                          ? null
+                                                          : () => _runOperation(
+                                                              f,
+                                                              () =>
+                                                                  _downloadBackup(
+                                                                      f)),
+                                                    ),
+                                                    const SizedBox(
+                                                        width: GlassConstants
+                                                            .spacingTiny),
+                                                    AppMiniIconButton(
+                                                      icon: Icons.restore,
+                                                      tooltip: '恢复到此备份',
+                                                      color:
+                                                          AppTheme.successColor,
+                                                      onTap: _isOperating ||
+                                                              _loadError != null
+                                                          ? null
+                                                          : () => _runOperation(
+                                                              f,
+                                                              () =>
+                                                                  _restoreFromCloud(
+                                                                      f)),
+                                                    ),
+                                                    const SizedBox(
+                                                        width: GlassConstants
+                                                            .spacingTiny),
+                                                    AppMiniIconButton(
+                                                      icon:
+                                                          Icons.delete_outline,
+                                                      tooltip: '删除',
+                                                      color:
+                                                          AppTheme.errorColor,
+                                                      onTap: _isOperating ||
+                                                              _loadError != null
+                                                          ? null
+                                                          : () => _runOperation(
+                                                              f,
+                                                              () =>
+                                                                  _deleteCloudBackup(
+                                                                      f)),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ]);
+                                      }).toList(),
+                                    ))),
+                                  ]),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

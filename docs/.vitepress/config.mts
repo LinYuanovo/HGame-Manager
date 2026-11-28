@@ -61,6 +61,7 @@ export default defineConfig({
           items: [
             { text: '下载与安装', link: '/guide/getting-started' },
             { text: '添加游戏（多种方式）', link: '/guide/add-games' },
+            { text: '游戏资料与路径', link: '/guide/game-management' },
           ],
         },
         {
@@ -73,6 +74,7 @@ export default defineConfig({
             { text: '导入工具与转区启动', link: '/guide/tools' },
             { text: '自定义管理', link: '/guide/customize' },
             { text: '设置说明', link: '/guide/settings' },
+            { text: '通关记录', link: '/guide/cleared' },
             { text: '软件更新', link: '/guide/update-app' },
             { text: 'WebDav', link: '/guide/webdav' },
             { text: '网络代理', link: '/guide/network-proxy' },

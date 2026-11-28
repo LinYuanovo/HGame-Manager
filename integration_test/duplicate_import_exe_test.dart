@@ -1,3 +1,4 @@
+import 'package:hgame_manager/ui/widgets/app_dropdown.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -145,7 +146,7 @@ void main() {
           .writeAsString(jsonEncode({'title': '新游戏'}));
       await showBatch([folders.first, newFolder, '$newFolder\\.'], false);
       final dropdowns =
-          find.byWidgetPredicate((widget) => widget is DropdownButton);
+          find.byWidgetPredicate((widget) => widget is AppDropdown);
       final dropdownCount = dropdowns.evaluate().length;
       expect(dropdownCount, 3);
       for (int index = 0; index < dropdownCount; index++) {

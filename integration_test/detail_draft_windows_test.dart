@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -435,5 +437,60 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('draft-continue')), findsOneWidget);
+  });
+
+  testWidgets('草稿确认弹窗点击保存并关闭后落盘并退出详情', (tester) async {
+    final fixture = await pumpDetail(tester);
+    await tester.tap(find.byTooltip('编辑'));
+    await tester.pumpAndSettle();
+    await editTitle(tester, '弹窗保存关闭标题');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    const evidenceDir = String.fromEnvironment('DRAFT_DIALOG_EVIDENCE');
+    if (evidenceDir.isNotEmpty) {
+      final dialogFinder = find.byKey(const ValueKey('draft-dialog'));
+      final dialogBox = tester.renderObject(dialogFinder) as RenderBox;
+      RenderRepaintBoundary? boundary;
+      tester.element(dialogFinder).visitAncestorElements((el) {
+        if (el.renderObject is RenderRepaintBoundary) {
+          boundary = el.renderObject as RenderRepaintBoundary;
+          return false;
+        }
+        return true;
+      });
+      if (boundary != null) {
+        final rect = MatrixUtils.transformRect(
+          dialogBox.getTransformTo(boundary),
+          Offset.zero & dialogBox.size,
+        ).inflate(24);
+        final full = await boundary!.toImage();
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        canvas.drawImageRect(
+          full,
+          rect,
+          Offset.zero & rect.size,
+          Paint(),
+        );
+        final pic = recorder.endRecording();
+        final cropped =
+            await pic.toImage(rect.width.ceil(), rect.height.ceil());
+        final data = await cropped.toByteData(format: ui.ImageByteFormat.png);
+        await Directory(evidenceDir).create(recursive: true);
+        await File(path.join(evidenceDir, 'draft-dialog-after.png'))
+            .writeAsBytes(data!.buffer.asUint8List());
+        cropped.dispose();
+        pic.dispose();
+        full.dispose();
+      }
+    }
+
+    expect(find.byKey(const ValueKey('draft-save')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('draft-save')));
+    await _waitFor(
+        tester, () => find.byType(GameDetailDialog).evaluate().isEmpty);
+    final saved = await fixture.repository.getGameById(fixture.id);
+    expect(saved?.title, '弹窗保存关闭标题');
   });
 }

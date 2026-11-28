@@ -616,7 +616,9 @@ class ScrapeApplyService {
               ...buildMetadataJson(gameInfo,
                   intro: gameInfo.isDlsiteUserOnly ? merged.intro : null,
                   previousMetadata: previousMetadata),
-              ...merged.namingFields,
+              'title': merged.title,
+              'custom_title': merged.customTitle,
+              'scraped_title': merged.scrapedTitle,
             })),
             flush: true);
         metadataSaved = true;

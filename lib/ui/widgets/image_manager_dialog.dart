@@ -222,8 +222,8 @@ class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
     });
   }
 
-  Future<void> _saveChanges() async {
-    if (_isLoading || _draftClosed) return;
+  Future<bool> _saveChanges({bool popOnSuccess = true}) async {
+    if (_isLoading || _draftClosed) return false;
     setState(() {
       _isLoading = true;
       _isCommitting = true;
@@ -293,7 +293,7 @@ class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
       _draft = null;
 
       // 刷新数据
-      if (!mounted) return;
+      if (!mounted) return true;
       ref.invalidate(allGamesProvider);
       ref.invalidate(playedGamesProvider);
       ref.invalidate(favoriteGamesProvider);
@@ -301,10 +301,11 @@ class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
 
       if (mounted) {
         _isCommitting = false;
-        Navigator.pop(context, true);
+        if (popOnSuccess) Navigator.pop(context, true);
         AppTheme.showGlassToast(context,
             message: cleanupIncomplete ? '图片已保存，部分清理未完成' : '图片保存成功');
       }
+      return true;
     } catch (_) {
       if (mounted) {
         AppTheme.showGlassToast(context,
@@ -312,6 +313,7 @@ class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
       }
+      return false;
     } finally {
       if (mounted) {
         setState(() {
@@ -329,6 +331,9 @@ class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
         subject: '图库',
         isDirty: () => _isDirty,
         isBusy: () => _isCommitting,
+        onSave: _isCommitting
+            ? null
+            : () async => await _saveChanges(popOnSuccess: false),
         onDiscard: _isCommitting ? null : _discardDraft,
         child: Dialog(
           backgroundColor: Colors.transparent,

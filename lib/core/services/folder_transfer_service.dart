@@ -28,13 +28,6 @@ class FolderTransferService {
   final List<Duration> retryDelays;
   final Future<void> Function(Directory target)? onAfterCopy;
 
-  static Future<bool> isCaseOnlyRename(
-          Directory source, Directory target) async =>
-      Platform.isWindows &&
-      path.equals(source.path, target.path) &&
-      path.normalize(source.path) != path.normalize(target.path) &&
-      await FileSystemEntity.identical(source.path, target.path);
-
   FolderTransferService({
     this.forceCopy = false,
     this.retryDelays = const [
@@ -56,9 +49,7 @@ class FolderTransferService {
     if (!await source.exists()) {
       throw FolderMoveException('源文件夹不存在：${source.path}');
     }
-    final targetExists = await target.exists();
-    final caseOnly = targetExists && await isCaseOnlyRename(source, target);
-    if (targetExists && !caseOnly) {
+    if (await target.exists()) {
       throw FolderMoveException('目标文件夹已存在：${target.path}');
     }
 
@@ -96,9 +87,8 @@ class FolderTransferService {
       ));
     }
 
-    if (caseOnly ||
-        (!forceCopy &&
-            path.rootPrefix(source.path) == path.rootPrefix(target.path))) {
+    if (!forceCopy &&
+        path.rootPrefix(source.path) == path.rootPrefix(target.path)) {
       reportCommitting(copied: false);
       await source.rename(target.path);
       if (commit != null) {

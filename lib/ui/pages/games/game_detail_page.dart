@@ -17,6 +17,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../../core/models/models.dart';
 import '../../../core/models/rename_rule.dart';
+import '../../widgets/game_path_dialog.dart';
 import '../../widgets/draft_exit_guard.dart';
 import '../../../core/providers/providers.dart';
 import '../../../core/providers/scrape_review_provider.dart';
@@ -45,6 +46,7 @@ import '../../../core/services/play_time_tracker.dart';
 import '../../../core/utils/backup_image_reference_resolver.dart';
 import '../../../core/utils/game_data_paths.dart';
 import '../../../core/utils/media_reference_parser.dart';
+import '../../../core/utils/path_reference_rewriter.dart';
 import '../../widgets/image_manager_dialog.dart';
 import '../../widgets/picture_motion.dart';
 import '../../widgets/rating_input.dart';
@@ -52,6 +54,7 @@ import '../../widgets/review_preview_button.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/tag_input_dialog.dart';
 import '../../widgets/cloudflare_browser_dialog.dart';
+import '../../widgets/folder_move_progress_dialog.dart';
 import '../../../core/services/folder_move_progress.dart'
     show FolderMoveException;
 import '../../widgets/markdown_editor.dart';
@@ -106,7 +109,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
   late TextEditingController _makerController;
   bool _syncRenameFolder = true;
   bool _restoreScrapedTitle = false;
-  late bool _gameDirectoryExists = !_currentGame.pathMissing;
+  bool _gameDirectoryExists = false;
   String? _missingOriginalPath;
   String get _recordPath => _missingOriginalPath ?? _currentGame.path;
   late Future<List<RenameRule>> _renameRules;
@@ -691,6 +694,10 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         subject: '游戏资料',
         isDirty: () => _hasUnsavedChanges,
         isBusy: () => _isSavingTags || _isRescraping,
+        onSave: () async {
+          await _saveChanges();
+          return mounted && !_isEditing && _saveError == null;
+        },
         onBackFirst: () {
           final viewer = _pictureViewerContext;
           if (!_isImageViewerOpen || viewer == null || !viewer.mounted) {
@@ -835,12 +842,13 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           if (!_isEditing) ...[
             SizedBox(
               width: 320,
-              height: 36,
+              height: AppControlMetrics.height(context),
               child: TextField(
                 contextMenuBuilder: buildAppEditableTextContextMenu,
                 controller: _quickScrapeController,
+                textAlignVertical: TextAlignVertical.center,
                 style: TextStyle(
-                    fontSize: GlassConstants.fontBody,
+                    fontSize: GlassConstants.fontControl,
                     color: AppTheme.getDetailTextPrimary(context)),
                 decoration: InputDecoration(
                   hintText: '输入链接/id/关键词回车刮削',
@@ -851,7 +859,8 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                   contentPadding: const EdgeInsets.symmetric(
                       horizontal: GlassConstants.spacingCompact,
                       vertical: GlassConstants.spacingSmall),
-                  isDense: true,
+                  isDense: false,
+                  visualDensity: VisualDensity.standard,
                   filled: true,
                   fillColor: AppTheme.getGlassFillColor(context),
                   border: OutlineInputBorder(
@@ -1504,10 +1513,30 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               value: _recordPath,
               isPath: true),
           if (!_gameDirectoryExists)
-            Text('游戏文件夹路径失效',
+            Text('路径失效，请重新定位游戏文件夹',
                 style: const TextStyle(
                     color: AppTheme.warningColor,
                     fontSize: GlassConstants.fontSmall)),
+          Wrap(spacing: GlassConstants.spacingSmall, children: [
+            TextButton.icon(
+                onPressed: _isSavingTags ||
+                        _isRescraping ||
+                        _currentGame.id == null ||
+                        !_gameDirectoryExists
+                    ? null
+                    : () => _changeGamePath(relocate: false),
+                icon: const Icon(Icons.drive_file_move_outlined,
+                    size: GlassConstants.iconAction),
+                label: const Text('移动文件夹')),
+            TextButton.icon(
+                onPressed:
+                    _isSavingTags || _isRescraping || _currentGame.id == null
+                        ? null
+                        : () => _changeGamePath(relocate: true),
+                icon: const Icon(Icons.folder_open_outlined,
+                    size: GlassConstants.iconAction),
+                label: const Text('重新定位')),
+          ]),
           if (_isEditing) ...[
             const SizedBox(height: GlassConstants.spacingInline),
             Row(
@@ -4460,7 +4489,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               : (value) => setState(() => _syncRenameFolder = value ?? false),
           title: Text('同步重命名文件夹', style: AppTypography.control(context)),
           subtitle: Text(
-              _gameDirectoryExists ? '按现有命名规则生成文件夹名称' : '游戏文件夹不存在，不能同步改名',
+              _gameDirectoryExists ? '按现有命名规则生成文件夹名称' : '路径失效，重新定位后可同步改名',
               style: AppTypography.supporting(context)),
         ),
         if (_syncRenameFolder && _gameDirectoryExists)
@@ -4490,6 +4519,70 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               }),
       ],
     ]);
+  }
+
+  Future<void> _changeGamePath({required bool relocate}) async {
+    if (_isSavingTags || _isRescraping || _currentGame.id == null) return;
+    final oldPath = _recordPath;
+    final destination = await showGamePathDialog(context,
+        currentPath: oldPath, relocate: relocate);
+    if (destination == null || !mounted) return;
+    setState(() => _isSavingTags = true);
+    try {
+      final service = ref.read(gameMoveServiceProvider);
+      if (relocate) {
+        await service.relocateGame(
+            gameId: _currentGame.id!, oldPath: oldPath, newPath: destination);
+      } else {
+        await runFolderMoveWithProgress(
+            context: context,
+            title: '移动游戏文件夹',
+            task: (onProgress, shouldCancel) =>
+                service.moveGameFolderCrossDrive(
+                    gameId: _currentGame.id!,
+                    oldPath: oldPath,
+                    newPath: destination,
+                    onProgress: onProgress,
+                    shouldCancel: shouldCancel));
+      }
+      if (!mounted) return;
+      final refreshed =
+          await ref.read(gameRepositoryProvider).getGameById(_currentGame.id!);
+      if (!mounted || refreshed == null) return;
+      for (final controller in [
+        _introController,
+        _featuresController,
+        _changelogController,
+        _guideController
+      ]) {
+        controller.text = PathReferenceRewriter.relocateReferences(
+            controller.text, oldPath, destination)!;
+      }
+      _gameLauncherController.text = PathReferenceRewriter.relocateLocalPath(
+              _gameLauncherController.text, oldPath, destination) ??
+          '';
+      setState(() {
+        _currentGame = refreshed;
+        _missingOriginalPath = null;
+        _gameDirectoryExists = true;
+        _imageVersion++;
+      });
+      _refreshAllProviders();
+      await _checkIsLocal();
+      await _loadMetadataHtml();
+      await _preloadMediaFiles();
+      if (mounted)
+        AppTheme.showGlassToast(context,
+            message: relocate ? '游戏文件夹已重新关联' : '游戏文件夹已移动');
+    } catch (error) {
+      if (mounted)
+        AppTheme.showGlassToast(context,
+            message: '${relocate ? '重新定位' : '移动'}失败：$error',
+            iconColor: AppTheme.errorColor,
+            maxLines: null);
+    } finally {
+      if (mounted) setState(() => _isSavingTags = false);
+    }
   }
 
   Future<void> _saveChanges() async {

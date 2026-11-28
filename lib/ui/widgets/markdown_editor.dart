@@ -137,31 +137,39 @@ class _MarkdownEditorState extends State<MarkdownEditor> {
       ),
       child: Row(
         children: [
-          _toggleButton(
-            icon: Icons.edit,
-            label: '编辑',
-            active: !_isPreview,
-            onTap: () => _switchMode(false),
-          ),
-          _toggleButton(
-            icon: Icons.preview,
-            label: '预览',
-            active: _isPreview,
-            onTap: () => _switchMode(true),
-          ),
-          const SizedBox(width: GlassConstants.spacingSmall),
-          Container(
-              width: 1,
-              height: 20,
-              color: AppTheme.getTextSecondary(context).withValues(alpha: 0.3)),
-          const SizedBox(width: GlassConstants.spacingSmall),
-          _formatButton(
-              Icons.format_bold, '粗体', () => _insert('**', suffix: '**')),
-          _formatButton(
-              Icons.format_italic, '斜体', () => _insert('*', suffix: '*')),
-          _formatButton(Icons.title, '标题', () => _insert('### ')),
-          _formatButton(Icons.format_list_bulleted, '列表', () => _insert('- ')),
-          const Spacer(),
+          Expanded(
+              child: Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            runSpacing: GlassConstants.spacingTiny,
+            children: [
+              _toggleButton(
+                icon: Icons.edit,
+                label: '编辑',
+                active: !_isPreview,
+                onTap: () => _switchMode(false),
+              ),
+              _toggleButton(
+                icon: Icons.preview,
+                label: '预览',
+                active: _isPreview,
+                onTap: () => _switchMode(true),
+              ),
+              const SizedBox(width: GlassConstants.spacingSmall),
+              Container(
+                  width: GlassConstants.spacingHairline,
+                  height: GlassConstants.iconControl,
+                  color: AppTheme.getTextSecondary(context)
+                      .withValues(alpha: 0.3)),
+              const SizedBox(width: GlassConstants.spacingSmall),
+              _formatButton(
+                  Icons.format_bold, '粗体', () => _insert('**', suffix: '**')),
+              _formatButton(
+                  Icons.format_italic, '斜体', () => _insert('*', suffix: '*')),
+              _formatButton(Icons.title, '标题', () => _insert('### ')),
+              _formatButton(
+                  Icons.format_list_bulleted, '列表', () => _insert('- ')),
+            ],
+          )),
           if (widget.imagePaths.isNotEmpty) _imagePickerButton(),
         ],
       ),
@@ -178,6 +186,7 @@ class _MarkdownEditorState extends State<MarkdownEditor> {
       onTap: onTap,
       borderRadius: BorderRadius.circular(GlassConstants.radiusCompact),
       child: AnimatedContainer(
+        height: AppControlMetrics.height(context, compact: true),
         duration: AppMotion.duration(context, AppMotion.fast),
         curve: AppMotion.curve,
         padding: const EdgeInsets.symmetric(
@@ -221,11 +230,14 @@ class _MarkdownEditorState extends State<MarkdownEditor> {
       child: AppActionSurface(
         onTap: onPressed,
         borderRadius: BorderRadius.circular(GlassConstants.radiusTight),
-        child: Padding(
-          padding: const EdgeInsets.all(GlassConstants.spacingTight),
-          child: Icon(icon,
-              size: GlassConstants.iconAction,
-              color: AppTheme.getTextSecondary(context)),
+        child: SizedBox(
+          height: AppControlMetrics.height(context, compact: true),
+          child: Padding(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: GlassConstants.spacingTight),
+              child: Icon(icon,
+                  size: GlassConstants.iconAction,
+                  color: AppTheme.getTextSecondary(context))),
         ),
       ),
     );
@@ -245,6 +257,7 @@ class _MarkdownEditorState extends State<MarkdownEditor> {
                 style: const TextStyle(fontSize: GlassConstants.fontBody)));
       }).toList(),
       child: Container(
+        height: AppControlMetrics.height(context, compact: true),
         padding: const EdgeInsets.symmetric(
             horizontal: GlassConstants.spacingSmall,
             vertical: GlassConstants.spacingTiny),

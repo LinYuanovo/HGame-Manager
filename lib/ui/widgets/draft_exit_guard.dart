@@ -3,12 +3,15 @@ import 'package:flutter/material.dart';
 import '../controllers/window_controller.dart';
 import '../theme/app_theme.dart';
 
+enum _DraftExitAction { continueEditing, discard, saveAndClose }
+
 class DraftExitGuard extends StatefulWidget {
   final String subject;
   final bool Function() isDirty;
   final bool Function() isBusy;
   final bool Function()? onBackFirst;
   final Future<void> Function()? onDiscard;
+  final Future<bool> Function()? onSave;
   final Widget child;
 
   const DraftExitGuard({
@@ -18,6 +21,7 @@ class DraftExitGuard extends StatefulWidget {
     required this.isBusy,
     this.onBackFirst,
     this.onDiscard,
+    this.onSave,
     required this.child,
   });
 
@@ -43,10 +47,12 @@ class DraftExitGuardState extends State<DraftExitGuard> implements WindowDraft {
   @override
   bool get blocksWindowClose => !mounted || _deciding || widget.isBusy();
 
-  Future<bool> _ask() async {
-    if (!widget.isDirty()) return true;
-    final discard = await showAppDialog<bool>(
+  Future<_DraftExitAction> _ask() async {
+    if (!widget.isDirty()) return _DraftExitAction.discard;
+    final hasSave = widget.onSave != null;
+    final action = await showAppDialog<_DraftExitAction>(
       context: context,
+      barrierColor: AppTheme.getDialogBarrierColor(context),
       builder: (dialogContext) => Dialog(
         backgroundColor: Colors.transparent,
         elevation: 0,
@@ -55,48 +61,83 @@ class DraftExitGuardState extends State<DraftExitGuard> implements WindowDraft {
               maxWidth: LayoutConstants.compactFormDialogWidth),
           child: GlassContainer(
             key: const ValueKey('draft-dialog'),
+            borderRadius: GlassConstants.radiusLarge,
+            blur: GlassConstants.blurLarge,
+            color: AppTheme.getSurfaceColor(dialogContext),
+            border: Border.all(color: AppTheme.getBorderColor(dialogContext)),
             padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('放弃未保存的修改？',
-                    style: AppTypography.dialogTitle(dialogContext)),
-                const SizedBox(height: GlassConstants.spacingSmall),
-                Text('${widget.subject}有未保存的修改。',
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text('放弃未保存的修改？',
+                            style: AppTypography.dialogTitle(dialogContext)),
+                      ),
+                      IconButton(
+                        tooltip: '关闭',
+                        onPressed: () => Navigator.pop(
+                            dialogContext, _DraftExitAction.continueEditing),
+                        icon: Icon(Icons.close,
+                            size: GlassConstants.iconControl,
+                            color: AppTheme.getTextSecondary(dialogContext)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: GlassConstants.spacingMedium),
+                  Text(
+                    '${widget.subject}有未保存的修改。',
                     style: TextStyle(
-                        color: AppTheme.getTextSecondary(dialogContext))),
-                const SizedBox(height: GlassConstants.spacingComfortable),
-                Align(
-                    alignment: Alignment.centerRight,
-                    child: Wrap(
-                      alignment: WrapAlignment.end,
-                      spacing: GlassConstants.spacingSmall,
-                      runSpacing: GlassConstants.spacingSmall,
-                      children: [
-                        TextButton(
-                          key: const ValueKey('draft-continue'),
-                          autofocus: true,
-                          style: AppButtonStyles.muted(dialogContext),
-                          onPressed: () => Navigator.pop(dialogContext, false),
-                          child: const Text('继续编辑'),
-                        ),
+                      fontSize: GlassConstants.fontControl,
+                      height: AppTypography.bodyHeight,
+                      color: AppTheme.getTextPrimary(dialogContext),
+                    ),
+                  ),
+                  const SizedBox(height: GlassConstants.spacingLarge),
+                  OverflowBar(
+                    alignment: MainAxisAlignment.end,
+                    overflowAlignment: OverflowBarAlignment.end,
+                    spacing: GlassConstants.spacingSmall,
+                    overflowSpacing: GlassConstants.spacingSmall,
+                    children: [
+                      TextButton(
+                        key: const ValueKey('draft-continue'),
+                        autofocus: true,
+                        onPressed: () => Navigator.pop(
+                            dialogContext, _DraftExitAction.continueEditing),
+                        child: const Text('继续编辑'),
+                      ),
+                      OutlinedButton(
+                        key: const ValueKey('draft-discard'),
+                        style:
+                            AppButtonStyles.outline(color: AppTheme.errorColor),
+                        onPressed: () => Navigator.pop(
+                            dialogContext, _DraftExitAction.discard),
+                        child: const Text('放弃修改'),
+                      ),
+                      if (hasSave)
                         ElevatedButton(
-                          key: const ValueKey('draft-discard'),
-                          style: AppButtonStyles.tinted(dialogContext,
-                              color: AppTheme.errorColor),
-                          onPressed: () => Navigator.pop(dialogContext, true),
-                          child: const Text('放弃修改'),
+                          key: const ValueKey('draft-save'),
+                          style: AppButtonStyles.solid(
+                              color: AppTheme.getPrimaryColor(dialogContext)),
+                          onPressed: () => Navigator.pop(
+                              dialogContext, _DraftExitAction.saveAndClose),
+                          child: const Text('保存并关闭'),
                         ),
-                      ],
-                    )),
-              ],
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       ),
     );
-    return discard == true && mounted && !widget.isBusy();
+    if (!mounted || widget.isBusy()) return _DraftExitAction.continueEditing;
+    return action ?? _DraftExitAction.continueEditing;
   }
 
   Future<bool> _finishDiscard() async {
@@ -114,14 +155,28 @@ class DraftExitGuardState extends State<DraftExitGuard> implements WindowDraft {
     }
   }
 
+  Future<bool> _finishSave() async {
+    final save = widget.onSave;
+    if (save == null) return false;
+    try {
+      final saved = await save();
+      return saved && mounted;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> confirmDiscard() async {
     if (blocksWindowClose) return false;
     _deciding = true;
     try {
-      return await _ask() &&
-          mounted &&
-          !widget.isBusy() &&
-          await _finishDiscard();
+      final action = await _ask();
+      if (!mounted || widget.isBusy()) return false;
+      return switch (action) {
+        _DraftExitAction.continueEditing => false,
+        _DraftExitAction.discard => await _finishDiscard(),
+        _DraftExitAction.saveAndClose => await _finishSave(),
+      };
     } finally {
       _deciding = false;
     }
@@ -142,7 +197,13 @@ class DraftExitGuardState extends State<DraftExitGuard> implements WindowDraft {
     if (blocksWindowClose || widget.onBackFirst?.call() == true) return false;
     _deciding = true;
     try {
-      return await _ask();
+      final action = await _ask();
+      if (!mounted || widget.isBusy()) return false;
+      return switch (action) {
+        _DraftExitAction.continueEditing => false,
+        _DraftExitAction.discard => true,
+        _DraftExitAction.saveAndClose => await _finishSave(),
+      };
     } finally {
       _deciding = false;
     }

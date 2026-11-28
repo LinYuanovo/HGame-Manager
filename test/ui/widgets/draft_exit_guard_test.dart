@@ -101,6 +101,37 @@ void main() {
     });
   }
 
+  testWidgets('支持保存并关闭按钮，保存失败时保留表单', (tester) async {
+    var shouldSucceed = false;
+    var saveCalls = 0;
+    await _open(
+        tester,
+        DraftExitGuard(
+            subject: '游戏资料',
+            isDirty: () => true,
+            isBusy: () => false,
+            onSave: () async {
+              saveCalls++;
+              return shouldSucceed;
+            },
+            child: _editor('详情编辑器')));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('draft-save')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('draft-save')));
+    await tester.pumpAndSettle();
+    expect(saveCalls, 1);
+    expect(find.text('详情编辑器'), findsOneWidget);
+
+    shouldSucceed = true;
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('draft-save')));
+    await tester.pumpAndSettle();
+    expect(saveCalls, 2);
+    expect(find.text('详情编辑器'), findsNothing);
+  });
+
   testWidgets('忙碌不能退出，预览先关闭，改回原值后退出无需确认', (tester) async {
     var dirty = true;
     var busy = true;

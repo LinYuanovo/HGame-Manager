@@ -1,5 +1,3 @@
-import 'dart:ui' show SemanticsValidationResult;
-
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -70,7 +68,7 @@ Future<void> showScrapeReviewDialog({
           });
       if (!context.mounted) return;
       final failed = automatic.where((item) => !item.applied).toList();
-      if (!singleEntry && (canPresent?.call() ?? true)) {
+      if ((!singleEntry || failed.isNotEmpty) && (canPresent?.call() ?? true)) {
         AppTheme.showGlassToast(context,
             message: [
               '已保存 ${automatic.where((item) => item.applied).length} 项${failed.isEmpty ? '' : '，${failed.length} 项失败'}',
@@ -131,19 +129,18 @@ Future<Game?> reviewSingleScrapeResult({
 }) async {
   if (!context.mounted) return null;
   final pending = ref.read(scrapeReviewItemsProvider);
-  final samePath =
-      pending.where((item) => path.equals(item.game.path, game.path));
-  final item = samePath.where((entry) => entry.recoveryRequired).firstOrNull ??
-      samePath
-          .where((entry) =>
-              entry.wasPresented &&
-              entry.game.id == game.id &&
-              entry.mode == mode &&
-              entry.candidate?.sourceUrl == gameInfo.sourceUrl &&
-              !entry.applied &&
-              entry.decision != ScrapeReviewDecision.discard)
-          .firstOrNull ??
-      ScrapeReviewItem(game: game, candidate: gameInfo, mode: mode);
+  final previous = pending.where((item) =>
+      path.equals(item.game.path, game.path) &&
+      (item.recoveryRequired ||
+          (item.wasPresented &&
+              item.game.id == game.id &&
+              item.mode == mode &&
+              item.candidate?.sourceUrl == gameInfo.sourceUrl &&
+              !item.applied &&
+              item.decision != ScrapeReviewDecision.discard)));
+  final item = previous.isEmpty
+      ? ScrapeReviewItem(game: game, candidate: gameInfo, mode: mode)
+      : previous.first;
   // 已进入确认流程的候选保留当时的选择，设置修改只作用于新任务。
   ref.read(scrapeReviewItemsProvider.notifier).state = [
     ...pending.where((entry) =>
@@ -176,9 +173,6 @@ Future<Game?> reviewSingleScrapeResult({
         ref.invalidate(allSeriesProvider);
       });
   notices?.addAll(item.notices);
-  if (!item.applied && !item.wasPresented && context.mounted) {
-    throw StateError(item.applyError ?? item.fetchError ?? item.status);
-  }
   return item.applied ? item.game : null;
 }
 
@@ -219,10 +213,7 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
   String? _destinationError;
   VoidCallback? _dismissHint;
 
-  double get _controlHeight =>
-      LayoutConstants.controlHeight +
-      MediaQuery.textScalerOf(context).scale(GlassConstants.fontControl) -
-      GlassConstants.fontControl;
+  double get _controlHeight => AppControlMetrics.height(context);
 
   ScrapeReviewItem get _active => widget.items[_activeIndex];
   bool get _locked => _busy || _pickingFolder;
@@ -726,7 +717,47 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
                           path.basename(item.originalGame.path)),
                 _detail('候选标题', info?.title ?? '未取得'),
                 if (info != null) ...[
-                  _buildTitleEditor(item),
+                  TextField(
+                    key: const ValueKey('review-game-title'),
+                    controller: _titles.putIfAbsent(item,
+                        () => TextEditingController(text: item.displayTitle)),
+                    contextMenuBuilder: buildAppEditableTextContextMenu,
+                    enabled:
+                        !_locked && !item.applied && !item.recoveryRequired,
+                    style: AppTypography.control(context),
+                    decoration: InputDecoration(
+                      labelText: '游戏名称',
+                      labelStyle: AppTypography.control(context)
+                          .copyWith(color: AppTheme.getTextSecondary(context)),
+                      helperStyle: AppTypography.supporting(context),
+                      errorStyle: AppTypography.supporting(context)
+                          .copyWith(color: AppTheme.errorColor),
+                      errorText:
+                          item.displayTitle.trim().isEmpty ? '游戏名称不能为空' : null,
+                      helperText: item.customTitle == null
+                          ? '可修改为自己的名称'
+                          : '手动名称将在重刮和翻译时保留',
+                    ),
+                    onChanged: (value) {
+                      setState(() => item.editTitle(value));
+                    },
+                  ),
+                  Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        style: AppButtonStyles.compact,
+                        onPressed: _locked ||
+                                item.applied ||
+                                item.recoveryRequired ||
+                                item.customTitle == null
+                            ? null
+                            : () {
+                                item.restoreTitle();
+                                _titles[item]!.text = item.displayTitle;
+                                setState(() {});
+                              },
+                        child: const Text('恢复使用抓取名称'),
+                      )),
                   const SizedBox(height: GlassConstants.spacingSmall),
                 ],
                 _detail('当前目录', item.game.path),
@@ -840,74 +871,6 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
           ),
       ],
     );
-  }
-
-  Widget _buildTitleEditor(ScrapeReviewItem item) {
-    final enabled = !_locked && !item.applied && !item.recoveryRequired;
-    final controller = _titles.putIfAbsent(
-        item, () => TextEditingController(text: item.displayTitle));
-    final invalid = item.displayTitle.trim().isEmpty;
-    final hint = invalid
-        ? '游戏名称不能为空'
-        : item.customTitle == null
-            ? '可修改为自己的名称'
-            : '手动名称将在重刮和翻译时保留';
-    final hintStyle = AppTypography.supporting(context);
-    const errorBorder = OutlineInputBorder(
-        borderRadius:
-            BorderRadius.all(Radius.circular(GlassConstants.radiusMedium)),
-        borderSide: BorderSide(color: AppTheme.errorColor));
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      SizedBox(
-          height: _controlHeight,
-          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Expanded(
-                child: Semantics(
-                    validationResult: invalid
-                        ? SemanticsValidationResult.invalid
-                        : SemanticsValidationResult.none,
-                    child: TextField(
-                      key: const ValueKey('review-game-title'),
-                      controller: controller,
-                      contextMenuBuilder: buildAppEditableTextContextMenu,
-                      enabled: enabled,
-                      style: AppTypography.control(context),
-                      textAlignVertical: TextAlignVertical.center,
-                      decoration: InputDecoration(
-                          labelText: '游戏名称',
-                          labelStyle: AppTypography.control(context).copyWith(
-                              color: invalid
-                                  ? AppTheme.errorColor
-                                  : AppTheme.getTextSecondary(context)),
-                          enabledBorder: invalid ? errorBorder : null,
-                          focusedBorder: invalid ? errorBorder : null),
-                      onChanged: (value) =>
-                          setState(() => item.editTitle(value)),
-                    ))),
-            const SizedBox(width: GlassConstants.spacingCompact),
-            OutlinedButton.icon(
-              style: AppButtonStyles.inputAction,
-              onPressed: !enabled || item.customTitle == null
-                  ? null
-                  : () => setState(() {
-                        item.restoreTitle();
-                        controller.text = item.displayTitle;
-                      }),
-              icon: const Icon(Icons.restore, size: GlassConstants.iconAction),
-              label: const Text('恢复使用抓取名称'),
-            ),
-          ])),
-      Padding(
-          padding: const EdgeInsets.only(
-              left: GlassConstants.spacingMedium,
-              top: GlassConstants.spacingTiny),
-          child: Semantics(
-              liveRegion: invalid,
-              child: Text(hint,
-                  style: invalid
-                      ? hintStyle.copyWith(color: AppTheme.errorColor)
-                      : hintStyle))),
-    ]);
   }
 
   Widget _detail(String label, String value) {

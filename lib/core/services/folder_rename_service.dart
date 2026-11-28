@@ -8,9 +8,10 @@ import '../repositories/game_repository.dart';
 import '../utils/app_settings.dart';
 import 'dlsite_service.dart';
 import 'game_move_service.dart';
-import 'folder_transfer_service.dart';
+import 'folder_move_progress.dart';
 import '../utils/game_data_paths.dart';
 import '../utils/game_path_utils.dart';
+import 'game_tag_edit_service.dart';
 
 class FolderRenameService {
   final GameRepository _gameRepository;
@@ -171,6 +172,7 @@ class FolderRenameService {
     if (name == null) return;
     validateFolderName(name);
     final newPath = path.join(path.dirname(oldPath), name);
+    if (oldPath == newPath) return;
     final oldMetadata = await GameDataPaths.existingMetadataFile(oldPath);
     // 查找备份也用于只读封面兜底；修改目录时要求明确引用或标题精确匹配。
     if (previous.clearedBackupPath != oldPath) {
@@ -179,8 +181,37 @@ class FolderRenameService {
           jsonDecode(await oldMetadata.readAsString()) as Map<String, dynamic>;
       if (data['title'] != previous.title) return;
     }
-    await GameMoveService(gameRepository: _gameRepository)
-        .renameRelatedBackup(updated, oldPath, newPath);
+    final backupRecord = await _gameRepository.getStoredGameByPath(oldPath);
+    if (backupRecord != null) {
+      await GameTagEditService(repository: _gameRepository).saveTags(
+          backupRecord.copyWith(
+              title: updated.title,
+              customTitle: updated.customTitle,
+              scrapedTitle: updated.scrapedTitle),
+          backupRecord.tags,
+          destinationPath: newPath);
+    } else {
+      await GameMoveService(gameRepository: _gameRepository)
+          .moveGameFolderCrossDrive(
+              gameId: null, oldPath: oldPath, newPath: newPath);
+    }
+    if (updated.isCleared && updated.clearedBackupPath == oldPath) {
+      await _gameRepository.updateClearedStatus(updated.id!, true,
+          clearedBackupPath: newPath);
+    }
+    final file = await GameDataPaths.existingMetadataFile(newPath);
+    if (backupRecord == null && await file.exists()) {
+      final metadata =
+          jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      metadata.addAll({
+        'title': updated.title,
+        'custom_title': updated.customTitle,
+        'scraped_title': updated.scrapedTitle
+      });
+      final temporary = File('${file.path}.rename.tmp');
+      await temporary.writeAsString(jsonEncode(metadata), flush: true);
+      await temporary.rename(file.path);
+    }
   }
 
   /// 重命名单个游戏文件夹
@@ -201,6 +232,12 @@ class FolderRenameService {
       AppLogger.instance.info(
           'FolderRename', '[FolderRename] Already correctly named: $oldPath');
       return null;
+    }
+
+    if (await Directory(newPath).exists()) {
+      AppLogger.instance.info(
+          'FolderRename', '[FolderRename] Target already exists: $newPath');
+      throw const FolderMoveException('目标文件夹已存在，请调整名称后重试');
     }
 
     AppLogger.instance
@@ -237,9 +274,7 @@ class FolderRenameService {
       final newPath = path.join(parentDir, newName);
 
       if (oldPath == newPath) continue;
-      if (await Directory(newPath).exists() &&
-          !await FolderTransferService.isCaseOnlyRename(
-              Directory(oldPath), Directory(newPath))) continue;
+      if (await Directory(newPath).exists()) continue;
 
       count++;
     }

@@ -7,6 +7,7 @@ import '../../../core/providers/providers.dart';
 import '../../../core/services/app_logger.dart';
 import '../../../core/utils/app_settings.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/app_control_row.dart';
 import '../../widgets/app_reorder_grid.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/app_dropdown.dart';
@@ -215,7 +216,7 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
           children: [
             Padding(
               padding: const EdgeInsets.all(GlassConstants.spacingMedium),
-              child: Row(
+              child: AppControlRow(
                 children: [
                   Expanded(
                     child: GlassSearchBar(

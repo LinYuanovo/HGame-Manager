@@ -14,6 +14,7 @@ import '../../../core/providers/providers.dart';
 import '../../../core/services/fan2d_service.dart';
 import '../../../core/services/webdav_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/app_control_row.dart';
 import 'cloud_backup_dialog.dart';
 
 /// 存档管理对话框
@@ -243,7 +244,7 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
       padding: const EdgeInsets.symmetric(
           horizontal: GlassConstants.spacingLarge,
           vertical: GlassConstants.spacingSmall),
-      child: Row(
+      child: AppControlRow(
         children: [
           Icon(Icons.folder_open,
               size: GlassConstants.iconSmall,
@@ -252,10 +253,11 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
           if (_isEditingPath) ...[
             Expanded(
               child: TextField(
+                textAlignVertical: TextAlignVertical.center,
                 controller: _pathEditController,
-                style: const TextStyle(fontSize: GlassConstants.fontBody),
+                style: AppTypography.control(context),
                 decoration: const InputDecoration(
-                  isDense: true,
+                  isDense: false,
                   contentPadding: EdgeInsets.symmetric(
                       horizontal: GlassConstants.spacingSmall,
                       vertical: GlassConstants.spacingSmall),
@@ -287,16 +289,19 @@ class _SaveManagementDialogState extends ConsumerState<SaveManagementDialog> {
             ),
           ] else ...[
             Expanded(
-              child: Text(
-                _savePath ?? '未设置存档路径',
-                style: TextStyle(
-                  fontSize: GlassConstants.fontBody,
-                  color: _savePath != null
-                      ? AppTheme.getTextSecondary(context)
-                      : AppTheme.warningColor,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
+              child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    _savePath ?? '未设置存档路径',
+                    style: TextStyle(
+                      fontSize: GlassConstants.fontBody,
+                      color: _savePath != null
+                          ? AppTheme.getTextSecondary(context)
+                          : AppTheme.warningColor,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  )),
             ),
             const SizedBox(width: GlassConstants.spacingSmall),
             OutlinedButton.icon(

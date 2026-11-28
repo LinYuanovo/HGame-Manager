@@ -27,7 +27,6 @@ import '../../../core/utils/game_data_paths.dart';
 import 'multi_select_controller.dart';
 import 'game_batch_delete_dialog.dart';
 import 'folder_move_progress_dialog.dart';
-import 'game_path_dialog.dart';
 import 'picture_motion.dart';
 import 'result_location.dart';
 import 'rating_input.dart';
@@ -145,9 +144,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     // game.path 可能已被切换成实际存在的 Backup 目录，需要检查同级的本体目录。
     final backupDir = Directory(game.path).parent;
     final clearedDir = backupDir.parent;
-    if (!await Directory(game.path).exists() ||
-        path.basename(backupDir.path).toLowerCase() != 'backup' ||
-        !await clearedDir.exists()) {
+    if (!await Directory(game.path).exists() || !await clearedDir.exists()) {
       return true;
     }
 
@@ -759,21 +756,21 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           ),
         ),
         const SizedBox(width: GlassConstants.spacingTiny),
-        Container(
-          width: 36,
-          height: 28,
-          alignment: Alignment.center,
+        SizedBox(
+          width: LayoutConstants.columnCountFieldWidth,
           child: TextField(
             controller: _columnCountController,
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
             textAlign: TextAlign.center,
+            textAlignVertical: TextAlignVertical.center,
             style: TextStyle(
-                fontSize: GlassConstants.fontBody,
+                fontSize: GlassConstants.fontControl,
                 color: AppTheme.getTextPrimary(context),
                 fontWeight: AppTypography.semibold),
             decoration: InputDecoration(
-              contentPadding: EdgeInsets.zero,
+              contentPadding: const EdgeInsets.symmetric(
+                  vertical: GlassConstants.spacingTiny),
               filled: true,
               fillColor:
                   AppTheme.getBackgroundColor(context).withValues(alpha: 0.3),
@@ -1142,11 +1139,11 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              SizedBox(
-                width: 14,
-                height: 14,
+              SizedBox.square(
+                dimension: GlassConstants.iconCompact,
                 child: AppProgressIndicator(
-                    strokeWidth: 2, color: AppTheme.getPrimaryColor(context)),
+                    strokeWidth: GlassConstants.spacingMicro,
+                    color: AppTheme.getPrimaryColor(context)),
               ),
               const SizedBox(width: GlassConstants.spacingTight),
               Text(widget.scanProgress,
@@ -1265,6 +1262,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                   : null),
           const SizedBox(width: GlassConstants.spacingSmall),
           Container(
+            height: AppControlMetrics.height(context, compact: true),
             padding: const EdgeInsets.symmetric(
                 horizontal: GlassConstants.spacingCompact,
                 vertical: GlassConstants.spacingTight),
@@ -1272,11 +1270,13 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
               color: AppTheme.getPrimaryColor(context).withValues(alpha: 0.15),
               borderRadius: BorderRadius.circular(GlassConstants.radiusCompact),
             ),
-            child: Text('${_currentPage + 1} / $totalPages',
-                style: TextStyle(
-                    fontSize: GlassConstants.fontBody,
-                    fontWeight: AppTypography.medium,
-                    color: AppTheme.getPrimaryColor(context))),
+            child: Center(
+                widthFactor: 1,
+                child: Text('${_currentPage + 1} / $totalPages',
+                    style: TextStyle(
+                        fontSize: GlassConstants.fontBody,
+                        fontWeight: AppTypography.medium,
+                        color: AppTheme.getPrimaryColor(context)))),
           ),
           const SizedBox(width: GlassConstants.spacingSmall),
           _buildPageButton(
@@ -1287,11 +1287,12 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           const SizedBox(width: GlassConstants.spacingMedium),
           SizedBox(
             width: 80,
-            height: 30,
+            height: AppControlMetrics.height(context, compact: true),
             child: TextField(
               controller: _pageJumpController,
               keyboardType: TextInputType.number,
               textAlign: TextAlign.center,
+              textAlignVertical: TextAlignVertical.center,
               decoration: InputDecoration(
                 hintText: '页码',
                 hintStyle: TextStyle(
@@ -1299,8 +1300,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                     color: AppTheme.getTextSecondary(context)
                         .withValues(alpha: 0.5)),
                 contentPadding: const EdgeInsets.symmetric(
-                    horizontal: GlassConstants.spacingComfortable,
-                    vertical: GlassConstants.spacingInline),
+                    horizontal: GlassConstants.spacingComfortable, vertical: 0),
                 filled: true,
                 fillColor:
                     AppTheme.getBackgroundColor(context).withValues(alpha: 0.3),
@@ -1321,10 +1321,11 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                       color: AppTheme.getPrimaryColor(context)
                           .withValues(alpha: 0.5)),
                 ),
-                isDense: true,
+                isDense: false,
+                visualDensity: VisualDensity.standard,
               ),
               style: TextStyle(
-                  fontSize: GlassConstants.fontSmall,
+                  fontSize: GlassConstants.fontControl,
                   color: AppTheme.getTextPrimary(context)),
               onSubmitted: (value) {
                 final page = int.tryParse(value);
@@ -1675,7 +1676,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis),
                       if (game.pathMissing)
-                        const Text('路径失效',
+                        const Text('路径失效 · 打开详情重新定位',
                             style: TextStyle(
                                 color: AppTheme.warningColor,
                                 fontSize: GlassConstants.fontSmall)),
@@ -2006,7 +2007,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           color: AppTheme.getCardTitleColor(context)),
                     ),
                     if (game.pathMissing)
-                      const Text('路径失效',
+                      const Text('路径失效 · 可重新定位',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -2168,15 +2169,15 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                     label: '仅备份',
                     icon: Icons.cloud_queue,
                     background: AppTheme.getOverlayColor(context),
-                    foreground: AppTheme.lightForegroundColor.withValues(
-                        alpha: GlassConstants.coverBadgeMutedOpacity),
+                    foreground: AppTheme.lightForegroundColor
+                        .withValues(alpha: GlassConstants.coverBadgeMutedOpacity),
                     weight: AppTypography.medium,
                   ),
                 badge(
                   label: '通关',
                   icon: Icons.emoji_events,
-                  background: AppTheme.getStarColor(context).withValues(
-                      alpha: GlassConstants.coverBadgeAccentOpacity),
+                  background: AppTheme.getStarColor(context)
+                      .withValues(alpha: GlassConstants.coverBadgeAccentOpacity),
                   foreground: AppTheme.lightForegroundColor,
                   weight: AppTypography.semibold,
                 ),
@@ -2454,14 +2455,6 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
   void _showContextMenu(BuildContext context, Offset position, Game game,
       {VoidCallback? onEdit}) async {
     if (!context.mounted) return;
-    final storedPath = game.isCleared && game.id != null
-        ? await ref.read(gameRepositoryProvider).getStoredGamePath(game.id!) ??
-            game.path
-        : game.path;
-    final relocate = game.isCleared
-        ? !await Directory(storedPath).exists()
-        : game.pathMissing;
-    if (!context.mounted) return;
     final isMultiSelect = _multiSelectController.isMultiSelectMode;
 
     // 获取菜单配置
@@ -2496,11 +2489,10 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           child: ListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,
-              leading: Icon(
-                  relocate ? Icons.folder_open_outlined : Icons.drive_file_move,
+              leading: Icon(Icons.drive_file_move,
                   size: GlassConstants.iconAction,
                   color: AppTheme.getPrimaryColor(context)),
-              title: Text(relocate ? '重新定位' : '移动文件夹')));
+              title: const Text('移动文件夹')));
     }
 
     if (widget.contextMenuMode == ContextMenuMode.played &&
@@ -2670,13 +2662,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           }
           break;
         case 'move_folder':
-          final exists = await Directory(storedPath).exists();
-          if (!mounted) return;
-          if (!exists) {
-            await _relocateGame(game, storedPath);
-          } else {
-            await _moveGameFolder(game, storedPath);
-          }
+          await _moveGameFolder(game);
           break;
         case 'favorite':
           final newFav = !game.isFavorite;
@@ -3201,33 +3187,14 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     }
   }
 
-  Future<void> _relocateGame(Game game, String storedPath) async {
-    final destination =
-        await showRelocateGameDialog(context, currentPath: storedPath);
-    if (destination == null || !mounted) return;
-    try {
-      await ref.read(gameMoveServiceProvider).relocateGame(
-          gameId: game.id!, oldPath: storedPath, newPath: destination);
-      if (!mounted) return;
-      _refreshAllProviders();
-      AppTheme.showGlassToast(context, message: '游戏文件夹已重新关联');
-    } catch (error) {
-      if (mounted)
-        AppTheme.showGlassToast(context,
-            message: '重新定位失败：$error',
-            iconColor: AppTheme.errorColor,
-            maxLines: null);
-    }
-  }
-
-  Future<void> _moveGameFolder(Game game, String storedPath) async {
+  Future<void> _moveGameFolder(Game game) async {
     final targetDir = await FilePicker.getDirectoryPath(
       dialogTitle: '选择移动目标文件夹',
-      initialDirectory: path.dirname(storedPath),
+      initialDirectory: path.dirname(game.path),
     );
     if (targetDir == null || !mounted) return;
 
-    final folderName = path.basename(storedPath);
+    final folderName = path.basename(game.path);
     final newPath = path.join(targetDir, folderName);
 
     final confirmed = await showGlassDialog<bool>(
@@ -3242,7 +3209,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
             children: [
               Text('确认移动文件夹', style: AppTypography.dialogTitle(context)),
               const SizedBox(height: GlassConstants.spacingMedium),
-              Text('原路径: $storedPath',
+              Text('原路径: ${game.path}',
                   style: TextStyle(
                       color: AppTheme.getTextSecondary(context),
                       fontSize: GlassConstants.fontBody)),
@@ -3284,7 +3251,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
         task: (onProgress, shouldCancel) =>
             moveService.moveGameFolderCrossDrive(
           gameId: game.id!,
-          oldPath: storedPath,
+          oldPath: game.path,
           newPath: newPath,
           onProgress: onProgress,
           shouldCancel: shouldCancel,
@@ -3619,9 +3586,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
         if (_isClearedBackupPath(freshGame.path, clearedPath)) return;
       }
 
-      final savePath =
-          await saveService.scanWithConfidence(
-              freshGame?.path ?? game.path, freshGame?.title ?? game.title);
+      final savePath = await saveService.scanWithConfidence(
+          freshGame?.path ?? game.path, freshGame?.title ?? game.title);
       if (savePath != null) {
         await repo.updateSavePath(game.id!, savePath);
         if (mounted) {

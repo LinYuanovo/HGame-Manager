@@ -40,8 +40,13 @@ class LayoutConstants {
   static const double scraperControlWidth = 240;
   // 表单控件与批量导入布局
   static const double controlHeight = 44;
+  static const double compactControlHeight = 36;
+  static const double searchFieldContentHeight = 40;
+  static const double compactDropdownContentHeight = 24;
+  static const double columnCountFieldWidth = 36;
+  static const double renameAffixFieldWidth = 40;
+  static const double dropdownMaxHeight = 320;
   static const double formCompactWidth = 640;
-  static const double singleImportDialogHeight = 450;
   static const double gameListToolbarCompactWidth = 1000;
   static const double toolCardWidth = 196;
   static const double toolCardHeight = 190;
@@ -147,7 +152,7 @@ class GlassConstants {
   static const Duration animSlow = AppMotion.slow;
   static const Duration toastStatusDuration = Duration(seconds: 2);
   static const Duration toastActionDuration = Duration(seconds: 8);
-  static const Duration reviewPreviewOpenDelay = Duration(milliseconds: 800);
+  static const Duration reviewPreviewOpenDelay = Duration(milliseconds: 400);
   static const Duration reviewPreviewCloseDelay = Duration(milliseconds: 350);
   static const Duration toastDetailDuration = Duration(seconds: 8);
 
@@ -207,9 +212,6 @@ abstract final class AppTypography {
             color: AppTheme.getTextSecondary(context),
             height: bodyHeight,
           );
-
-  static TextStyle settingHint(BuildContext context) => supporting(context)
-      .copyWith(fontSize: GlassConstants.fontSmall, height: compactHeight);
 }
 
 abstract final class AppButtonStyles {
@@ -228,6 +230,38 @@ abstract final class AppButtonStyles {
       return Colors.transparent;
     });
   }
+
+  static ButtonStyle dropdown(BuildContext context, {bool selected = false}) =>
+      TextButton.styleFrom(
+        minimumSize: Size(0, AppControlMetrics.height(context, compact: true)),
+        padding: const EdgeInsets.symmetric(
+            horizontal: GlassConstants.spacingCompact),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.standard,
+      ).copyWith(
+        animationDuration: AppMotion.duration(context, AppMotion.fast),
+        textStyle: WidgetStatePropertyAll(AppTypography.control(context)),
+        foregroundColor: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.disabled)
+                ? AppTheme.getTextSecondary(context)
+                : AppTheme.getTextPrimary(context)),
+        backgroundColor: WidgetStatePropertyAll(selected
+            ? AppTheme.getPrimaryColor(context).withValues(alpha: 0.12)
+            : Colors.transparent),
+        overlayColor: controlOverlay(context),
+        splashFactory:
+            AppMotion.reduced(context) ? NoSplash.splashFactory : null,
+        side: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.focused)
+                ? BorderSide(color: AppTheme.getPrimaryColor(context))
+                : BorderSide.none),
+        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius:
+                BorderRadius.all(Radius.circular(GlassConstants.radiusSmall)))),
+        alignment: Alignment.centerLeft,
+        foregroundBuilder: (context, states, child) =>
+            child ?? const SizedBox.shrink(),
+      );
 
   static const _compactPadding = EdgeInsets.symmetric(
     horizontal: GlassConstants.spacingCompact,
@@ -268,14 +302,6 @@ abstract final class AppButtonStyles {
   static ButtonStyle get compact =>
       ElevatedButton.styleFrom(padding: _compactPadding);
 
-  static ButtonStyle get inputAction => OutlinedButton.styleFrom(
-        padding: const EdgeInsets.symmetric(
-            horizontal: GlassConstants.spacingMedium),
-        shape: const RoundedRectangleBorder(
-            borderRadius:
-                BorderRadius.all(Radius.circular(GlassConstants.radiusMedium))),
-      );
-
   static ButtonStyle muted(BuildContext context) =>
       TextButton.styleFrom(foregroundColor: AppTheme.getTextSecondary(context));
 
@@ -302,6 +328,25 @@ abstract final class AppButtonStyles {
                   ? AppTheme.getPrimaryColor(context)
                   : AppTheme.getTextSecondary(context)),
     );
+  }
+}
+
+/// 根据当前字体真实行高决定同一行使用的控件高度。
+abstract final class AppControlMetrics {
+  static double height(BuildContext context,
+      {bool compact = false, TextStyle? style}) {
+    final painter = TextPainter(
+      text:
+          TextSpan(text: '国Mg', style: style ?? AppTypography.control(context)),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final contentHeight = painter.height + GlassConstants.spacingSmall * 2;
+    painter.dispose();
+    final base = compact
+        ? LayoutConstants.compactControlHeight
+        : LayoutConstants.controlHeight;
+    return contentHeight > base ? contentHeight.ceilToDouble() : base;
   }
 }
 
@@ -1851,11 +1896,12 @@ class _GlassSearchBarState extends State<GlassSearchBar> {
         ),
       ],
       child: SizedBox(
-        height: 40,
+        height: LayoutConstants.searchFieldContentHeight,
         child: TextField(
           controller: widget.controller,
           focusNode: widget.focusNode,
           onChanged: widget.onChanged,
+          textAlignVertical: TextAlignVertical.center,
           style: TextStyle(
               color: AppTheme.getTextPrimary(context),
               fontSize: GlassConstants.fontControl),
@@ -1877,8 +1923,8 @@ class _GlassSearchBarState extends State<GlassSearchBar> {
             disabledBorder: InputBorder.none,
             errorBorder: InputBorder.none,
             focusedErrorBorder: InputBorder.none,
-            contentPadding: const EdgeInsets.symmetric(
-                vertical: GlassConstants.spacingInline),
+            isDense: true,
+            contentPadding: EdgeInsets.zero,
           ),
         ),
       ),
@@ -1892,7 +1938,6 @@ class GlassChip extends StatelessWidget {
   final Color? color;
   final VoidCallback? onTap;
   final bool isSelected;
-
   const GlassChip({
     super.key,
     required this.label,
@@ -1934,13 +1979,17 @@ class GlassChip extends StatelessWidget {
             ),
           ],
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isSelected ? chipColor : AppTheme.getTextSecondary(context),
-            fontSize: GlassConstants.fontBody,
-            fontWeight:
-                isSelected ? AppTypography.semibold : AppTypography.regular,
+        child: Center(
+          widthFactor: 1,
+          child: Text(
+            label,
+            style: TextStyle(
+              color:
+                  isSelected ? chipColor : AppTheme.getTextSecondary(context),
+              fontSize: GlassConstants.fontBody,
+              fontWeight:
+                  isSelected ? AppTypography.semibold : AppTypography.regular,
+            ),
           ),
         ),
       ),

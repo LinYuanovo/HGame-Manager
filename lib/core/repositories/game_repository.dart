@@ -484,7 +484,9 @@ class GameRepository implements PlayTimeRepository {
   }
 
   static Map<String, Object?> _scrapedFields(Game game) => {
-        ...game.namingFields,
+        'title': game.title,
+        'custom_title': game.customTitle,
+        'scraped_title': game.scrapedTitle,
         'version': game.version,
         'intro': game.intro,
         'features': game.features,
@@ -664,38 +666,6 @@ class GameRepository implements PlayTimeRepository {
             where: 'id = ? AND game_id = ?', whereArgs: [image['id'], gameId]);
       }
     }
-  }
-
-  Future<void> renameBackupRecords({
-    required Game owner,
-    required int? backupId,
-    required String oldPath,
-    required String newPath,
-    required Future<void> Function() beforeCommit,
-  }) async {
-    await transaction((txn) async {
-      if (backupId != null) {
-        await _moveGameRecords(txn,
-            gameId: backupId, oldPath: oldPath, newPath: newPath);
-        await txn.update('games', owner.namingFields,
-            where: 'id = ?', whereArgs: [backupId]);
-      } else {
-        final occupied = await getGameIdsByPathKey(executor: txn);
-        if ([oldPath, newPath].any((value) =>
-            occupied.containsKey(GamePathUtils.comparisonKey(value)))) {
-          throw StateError('备份路径已被其他游戏记录占用');
-        }
-      }
-      if (owner.isCleared) {
-        final changed = await txn.update(
-            'games', {'cleared_backup_path': newPath},
-            where: 'id = ? AND is_cleared = 1 AND cleared_backup_path IS ?',
-            whereArgs: [owner.id, owner.clearedBackupPath]);
-        if (changed != 1) throw StateError('关联备份已变化，请刷新后重试');
-      }
-      await beforeCommit();
-    });
-    invalidatePathCache();
   }
 
   /// 撤销本次刮削对该游戏的写入，保留全局标签及其他游戏的修改。

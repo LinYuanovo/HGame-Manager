@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../../core/models/tool.dart';
@@ -198,46 +199,69 @@ class _ToolsPageState extends ConsumerState<ToolsPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
+          child: FocusableActionDetector(
+            key: ValueKey('tool-focus-$identity'),
+            shortcuts: const <ShortcutActivator, Intent>{
+              SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+            },
+            actions: <Type, Action<Intent>>{
+              ActivateIntent: CallbackAction<ActivateIntent>(
+                onInvoke: (_) => _launchTool(tool),
+              ),
+            },
             child: GestureDetector(
-                key: ValueKey('tool-body-$identity'),
-                behavior: HitTestBehavior.opaque,
-                onDoubleTap: () => _launchTool(tool),
-                child: Column(children: [
-                  Expanded(
-                      child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Icon(iconData,
-                              size: GlassConstants.iconBrand,
-                              color: iconColor))),
-                  const SizedBox(height: GlassConstants.spacingSmall),
-                  Text(
-                    tool.name,
-                    style: TextStyle(
-                      fontSize: GlassConstants.fontSmall,
-                      color: AppTheme.getTextPrimary(context),
-                      fontWeight: AppTypography.medium,
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
+              key: ValueKey('tool-body-$identity'),
+              behavior: HitTestBehavior.opaque,
+              onDoubleTap: () => _launchTool(tool),
+              child: Column(children: [
+                Expanded(
+                    child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Icon(iconData,
+                            size: GlassConstants.iconBrand, color: iconColor))),
+                const SizedBox(height: GlassConstants.spacingSmall),
+                Text(
+                  tool.name,
+                  style: TextStyle(
+                    fontSize: GlassConstants.fontSmall,
+                    color: AppTheme.getTextPrimary(context),
+                    fontWeight: AppTypography.medium,
                   ),
-                ]))),
-        const SizedBox(height: GlassConstants.spacingSmall),
-        _buildLaunchAction(tool, launchState),
-        if (!launchState.isActive &&
-            launchState.phase != ToolLaunchPhase.idle) ...[
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                ),
+              ]),
+            ),
+          ),
+        ),
+        if (launchState.phase != ToolLaunchPhase.idle) ...[
           const SizedBox(height: GlassConstants.spacingSmall),
           _buildLaunchStatus(tool, launchState),
         ],
-        if (_isFailure(launchState))
-          Center(
-            child: TextButton(
-              key: ValueKey('tool-fix-${tool.id ?? tool.path}'),
-              onPressed: () => _changeToolPath(tool),
-              style: AppButtonStyles.muted(context),
-              child: const Text('修改工具路径'),
-            ),
+        if (_isFailure(launchState)) ...[
+          const SizedBox(height: GlassConstants.spacingTight),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: GlassConstants.spacingTight,
+            runSpacing: GlassConstants.spacingMicro,
+            children: [
+              TextButton(
+                key: ValueKey('tool-retry-${tool.id ?? tool.path}'),
+                onPressed: () => _launchTool(tool),
+                style: AppButtonStyles.muted(context),
+                child: const Text('重试启动'),
+              ),
+              TextButton(
+                key: ValueKey('tool-fix-${tool.id ?? tool.path}'),
+                onPressed: () => _changeToolPath(tool),
+                style: AppButtonStyles.muted(context),
+                child: const Text('修改工具路径'),
+              ),
+            ],
           ),
+        ],
       ],
     );
 
@@ -256,36 +280,10 @@ class _ToolsPageState extends ConsumerState<ToolsPage> {
     );
   }
 
-  Widget _buildLaunchAction(Tool tool, ToolLaunchState state) {
-    final retry = _isFailure(state);
-    final label = switch (state.phase) {
-      ToolLaunchPhase.starting => '正在启动',
-      ToolLaunchPhase.running => '运行中',
-      ToolLaunchPhase.launchFailed => '重试启动',
-      ToolLaunchPhase.exited when state.exitCode != 0 => '重试启动',
-      _ => '启动工具',
-    };
-    return SizedBox(
-      width: double.infinity,
-      child: OutlinedButton.icon(
-        key: ValueKey(
-            '${retry ? 'tool-retry' : 'tool-launch'}-${tool.id ?? tool.path}'),
-        onPressed: () => _launchTool(tool),
-        style: AppButtonStyles.tinted(context,
-            color: retry
-                ? AppTheme.warningColor
-                : AppTheme.getPrimaryColor(context),
-            compact: true),
-        icon: Icon(retry ? Icons.refresh : Icons.play_arrow,
-            size: GlassConstants.iconAction),
-        label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-      ),
-    );
-  }
-
   Widget _buildLaunchStatus(Tool tool, ToolLaunchState state) {
     final message = switch (state.phase) {
-      ToolLaunchPhase.starting || ToolLaunchPhase.running => '',
+      ToolLaunchPhase.starting => '正在启动',
+      ToolLaunchPhase.running => '运行中',
       ToolLaunchPhase.launchFailed => '启动失败，请检查路径或权限。',
       ToolLaunchPhase.exited =>
         state.exitCode == 0 ? '已正常退出' : '异常退出，退出码：${state.exitCode}',

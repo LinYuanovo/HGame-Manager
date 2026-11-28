@@ -113,11 +113,11 @@
 
 ### 第七轮：工具启动
 
-工具启动按钮在工具卡内常驻，卡面的双击与右键沿用同一入口。进程实际创建后才显示运行中；无法启动可修正路径，非零退出显示真实退出码。按工具标识跟踪，旧任务退出不会改写新状态。独立提交候选通过 9 项组件／错误回归，以及 1 项 Windows 真实进程用例。后者在含空格的临时目录核对启动次数、去重、退出码 23、缺失文件修复后重试、切页返回和键盘再次启动。浅深色与 1.5／2 倍文字由组件专项覆盖；系统 ACL 拒绝仅用替身注入。
+工具卡默认不常驻启动按钮，保持卡片简洁；双击卡面、键盘聚焦卡面按回车/空格与右键「启动该工具」共用同一入口。进程实际创建后在卡面显示「运行中」；无法启动或非零退出时显示真实退出码及原位「重试启动」「修改工具路径」入口。按工具标识跟踪，旧任务退出不会改写新状态。
 
-| 修改前 | 修改后 |
+| 修改前（曾带常驻启动按钮） | 修改后（移除常驻按钮，保留状态与失败重试） |
 | --- | --- |
-| ![原工具卡](../validation/images/k14-tools-before.png) | ![带启动按钮的工具卡](../validation/images/k14-tools-after.png) |
+| ![原工具卡](../validation/images/k14-tools-before.png) | ![移除启动按钮后的工具卡](../validation/images/k14-tools-after.png) |
 
 ### 第八轮：攻略浮窗配图
 
@@ -199,6 +199,11 @@
 | 六列海报 | ![通关徽标被裁切并与收藏重叠](../validation/images/v02-cleared-badges-poster-before.png) | ![徽标换行并避开收藏按钮](../validation/images/v02-cleared-badges-poster.png) |
 
 [Windows 专项](../../integration_test/cleared_backup_path_windows_test.dart)检查徽标的可见表面：旧版未通过海报边界断言，修改后列表两枚徽标不重叠，海报两枚徽标均位于封面内且避开收藏按钮。本次截图未覆盖多屏 DPI 或系统高对比度模式。
+
+### 五入口与最小窗口验收（2026-11-27）
+
+- **五入口矩阵。** [五入口原生专项](../../integration_test/five_scrape_entries_windows_test.dart)在 1200×700 最小窗口、浅深色与 1.5 倍文字下实走回环 HTTP 与临时 SQLite：详情快速刮削（确认开保留放弃不覆盖原资料 / 确认关自动保存并保留收藏、评分与游玩时长）、详情重新刮削（确认关自动更新）、刮削中心（扫描并自动保存）、单个添加（DLsite 确认开保存到库）、批量添加（1200×700 Esc 关闭不抛异常）。
+- **横排控件与下拉对齐。** `test/ui/widgets/app_dropdown_test.dart` 与 `test/ui/widgets/control_alignment_test.dart` 共 41 项通过；[下拉与控件对齐](../../integration_test/dropdown_control_exe_test.dart)（1 项）及[刮削与存档布局](../../integration_test/control_layout_test.dart)（1 项）Windows 原生验证通过；`test/ui/theme/design_token_usage_test.dart`、`theme_test.dart`、`app_motion_test.dart` 等主题令牌校验通过；`npm run docs:build` 构建通过。
 
 ## 资料索引
 
