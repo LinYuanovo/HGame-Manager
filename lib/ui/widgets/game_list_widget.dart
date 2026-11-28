@@ -1687,7 +1687,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis),
                       if (game.pathMissing)
-                        const Text('路径失效 · 打开详情重新定位',
+                        const Text('路径失效 · 右键重新定位',
                             style: TextStyle(
                                 color: AppTheme.warningColor,
                                 fontSize: GlassConstants.fontSmall)),
@@ -2018,7 +2018,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           color: AppTheme.getCardTitleColor(context)),
                     ),
                     if (game.pathMissing)
-                      const Text('路径失效 · 可重新定位',
+                      const Text('路径失效 · 右键重新定位',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -3217,8 +3217,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
   }
 
   Future<void> _relocateGame(Game game, String storedPath) async {
-    final destination = await showGamePathDialog(context,
-        currentPath: storedPath, relocate: true);
+    final destination =
+        await showGamePathDialog(context, currentPath: storedPath);
     if (destination == null || !mounted) return;
     try {
       await ref.read(gameMoveServiceProvider).relocateGame(

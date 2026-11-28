@@ -202,7 +202,7 @@ void main() {
                 builder: (context) => TextButton(
                     onPressed: () async {
                       selected = await showGamePathDialog(context,
-                          currentPath: r'C:\Games\old', relocate: true);
+                          currentPath: r'C:\Games\old');
                     },
                     child: const Text('重新定位'))))));
     await tester.tap(find.text('重新定位'));

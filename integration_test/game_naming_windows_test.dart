@@ -32,7 +32,7 @@ import 'package:window_manager/window_manager.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   for (final dark in [false, true]) {
-    testWidgets('${dark ? '深色放大文字' : '浅色'}命名、确认设置和列表右键重新定位完整流程',
+    testWidgets('${dark ? '深色放大文字' : '浅色'}命名、确认设置和列表右键路径操作完整流程',
         (tester) async {
       final temporary =
           await Directory.systemTemp.createTemp('hgm_naming_native_');
@@ -104,6 +104,17 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
         }
         expect(condition(), isTrue);
+      }
+
+      Future<void> openGameMenu() async {
+        await tester.tap(find.text('打开游戏列表'));
+        final row = find.descendant(
+            of: find.byType(GameListWidget), matching: find.text('库内自定名'));
+        await waitFor(() => row.hitTestable().evaluate().isNotEmpty);
+        await tester.pumpAndSettle();
+        await tester.tap(row,
+            buttons: kSecondaryMouseButton, kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
       }
 
       Finder expectTitleActionOnRight(Finder field,
@@ -251,6 +262,16 @@ void main() {
         await waitFor(
             () => find.byType(GameDetailDialog).evaluate().isNotEmpty);
         await tester.pumpAndSettle();
+        expect(find.text('路径:'), findsOneWidget);
+        expect(find.text('状态:'), findsOneWidget);
+        await capture('detail-path',
+            region: find
+                .ancestor(
+                    of: find.byKey(const ValueKey('game-tag-section-title')),
+                    matching: find.byType(Container))
+                .first);
+        expect(find.text('移动文件夹'), findsNothing);
+        expect(find.text('重新定位'), findsNothing);
         await tester.tap(find.byTooltip('编辑'));
         await tester.pumpAndSettle();
         final titleField = find.byWidgetPredicate((widget) =>
@@ -285,6 +306,14 @@ void main() {
         final detailContext = tester.element(find.byType(GameDetailDialog));
         Navigator.of(detailContext).pop();
         await tester.pumpAndSettle();
+        await openGameMenu();
+        final move = find.text('移动文件夹');
+        expect(move, findsOneWidget);
+        expect(find.text('重新定位'), findsNothing);
+        Navigator.of(tester.element(move)).pop();
+        await tester.pumpAndSettle();
+        Navigator.of(tester.element(find.byType(GameListWidget))).pop();
+        await tester.pumpAndSettle();
         final external = path.join(path.dirname(saved.path), '外部改名');
         await Directory(saved.path).rename(external);
         await tester.tap(find.text('打开详情'));
@@ -292,23 +321,14 @@ void main() {
             () => find.byType(GameDetailDialog).evaluate().isNotEmpty);
         await tester.pumpAndSettle();
         expect(find.text('路径失效，请从游戏列表右键重新定位'), findsOneWidget);
-        expect(find.widgetWithText(TextButton, '重新定位'), findsNothing);
-        expect(
-            tester
-                .widget<TextButton>(find.widgetWithText(TextButton, '移动文件夹'))
-                .onPressed,
-            isNull);
+        expect(find.text('重新定位'), findsNothing);
+        expect(move, findsNothing);
         final missingDetailContext =
             tester.element(find.byType(GameDetailDialog));
         Navigator.of(missingDetailContext).pop();
         await tester.pumpAndSettle();
-        await tester.tap(find.text('打开游戏列表'));
-        await tester.pumpAndSettle();
-        final listRow = find.descendant(
-            of: find.byType(GameListWidget), matching: find.text('库内自定名'));
-        await tester.tap(listRow,
-            buttons: kSecondaryMouseButton, kind: PointerDeviceKind.mouse);
-        await tester.pumpAndSettle();
+        await openGameMenu();
+        expect(move, findsNothing);
         expect(find.text('重新定位'), findsOneWidget);
         await tester.tap(find.text('重新定位'));
         await tester.pumpAndSettle();

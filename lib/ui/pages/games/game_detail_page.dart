@@ -17,7 +17,6 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../../core/models/models.dart';
 import '../../../core/models/rename_rule.dart';
-import '../../widgets/game_path_dialog.dart';
 import '../../widgets/game_title_editor.dart';
 import '../../widgets/draft_exit_guard.dart';
 import '../../../core/providers/providers.dart';
@@ -48,7 +47,6 @@ import '../../../core/services/play_time_tracker.dart';
 import '../../../core/utils/backup_image_reference_resolver.dart';
 import '../../../core/utils/game_data_paths.dart';
 import '../../../core/utils/media_reference_parser.dart';
-import '../../../core/utils/path_reference_rewriter.dart';
 import '../../widgets/image_manager_dialog.dart';
 import '../../widgets/picture_motion.dart';
 import '../../widgets/rating_input.dart';
@@ -56,7 +54,6 @@ import '../../widgets/review_preview_button.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/tag_input_dialog.dart';
 import '../../widgets/cloudflare_browser_dialog.dart';
-import '../../widgets/folder_move_progress_dialog.dart';
 import '../../../core/services/folder_move_progress.dart'
     show FolderMoveException;
 import '../../widgets/markdown_editor.dart';
@@ -1526,18 +1523,6 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 style: const TextStyle(
                     color: AppTheme.warningColor,
                     fontSize: GlassConstants.fontSmall)),
-          Wrap(spacing: GlassConstants.spacingSmall, children: [
-            TextButton.icon(
-                onPressed: _isSavingTags ||
-                        _isRescraping ||
-                        _currentGame.id == null ||
-                        !_gameDirectoryExists
-                    ? null
-                    : _moveGameFolder,
-                icon: const Icon(Icons.drive_file_move_outlined,
-                    size: GlassConstants.iconAction),
-                label: const Text('移动文件夹')),
-          ]),
           if (_isEditing) ...[
             const SizedBox(height: GlassConstants.spacingInline),
             Row(
@@ -4519,62 +4504,6 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               }),
       ],
     ]);
-  }
-
-  Future<void> _moveGameFolder() async {
-    if (_isSavingTags || _isRescraping || _currentGame.id == null) return;
-    final oldPath = _recordPath;
-    final destination = await showGamePathDialog(context,
-        currentPath: oldPath, relocate: false);
-    if (destination == null || !mounted) return;
-    setState(() => _isSavingTags = true);
-    try {
-      final service = ref.read(gameMoveServiceProvider);
-      await runFolderMoveWithProgress(
-          context: context,
-          title: '移动游戏文件夹',
-          task: (onProgress, shouldCancel) => service.moveGameFolderCrossDrive(
-              gameId: _currentGame.id!,
-              oldPath: oldPath,
-              newPath: destination,
-              onProgress: onProgress,
-              shouldCancel: shouldCancel));
-      if (!mounted) return;
-      final refreshed =
-          await ref.read(gameRepositoryProvider).getGameById(_currentGame.id!);
-      if (!mounted || refreshed == null) return;
-      for (final controller in [
-        _introController,
-        _featuresController,
-        _changelogController,
-        _guideController
-      ]) {
-        controller.text = PathReferenceRewriter.relocateReferences(
-            controller.text, oldPath, destination)!;
-      }
-      _gameLauncherController.text = PathReferenceRewriter.relocateLocalPath(
-              _gameLauncherController.text, oldPath, destination) ??
-          '';
-      setState(() {
-        _currentGame = refreshed;
-        _missingOriginalPath = null;
-        _gameDirectoryExists = true;
-        _imageVersion++;
-      });
-      _refreshAllProviders();
-      await _checkIsLocal();
-      await _loadMetadataHtml();
-      await _preloadMediaFiles();
-      if (mounted) AppTheme.showGlassToast(context, message: '游戏文件夹已移动');
-    } catch (error) {
-      if (mounted)
-        AppTheme.showGlassToast(context,
-            message: '移动失败：$error',
-            iconColor: AppTheme.errorColor,
-            maxLines: null);
-    } finally {
-      if (mounted) setState(() => _isSavingTags = false);
-    }
   }
 
   Future<void> _saveChanges() async {
