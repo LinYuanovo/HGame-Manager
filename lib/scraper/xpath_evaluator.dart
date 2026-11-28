@@ -36,8 +36,9 @@ class _XPathStep {
 class _XPathQuery {
   final List<_XPathStep> steps;
   final String? attribute;
+  final bool directText;
 
-  const _XPathQuery(this.steps, this.attribute);
+  const _XPathQuery(this.steps, this.attribute, this.directText);
 }
 
 class XPathSyntaxException implements Exception {
@@ -84,6 +85,11 @@ class XPathEvaluator {
 
   static List<Element> queryAll(Document doc, String xpath) {
     final parsed = _parse(xpath);
+    if (parsed.attribute != null || parsed.directText) return [];
+    return _queryElements(doc, parsed);
+  }
+
+  static List<Element> _queryElements(Document doc, _XPathQuery parsed) {
     final root = doc.documentElement ?? doc.body;
     if (root == null) return [];
 
@@ -110,7 +116,7 @@ class XPathEvaluator {
       current = _documentOrder(root, next);
       if (current.isEmpty) break;
     }
-    _traceLog('[queryAll] xpath=${xpath.trim()} -> ${current.length} elements');
+    _traceLog('[queryAll] ${current.length} elements');
     return current;
   }
 
@@ -119,10 +125,8 @@ class XPathEvaluator {
     return results.isEmpty ? null : results.first;
   }
 
-  static String? queryText(Document doc, String xpath) {
-    final element = query(doc, xpath);
-    return element == null ? null : _elementToText(element).trim();
-  }
+  static String? queryText(Document doc, String xpath) =>
+      _textValues(doc, _parse(xpath)).firstOrNull;
 
   /// 保留旧调用接口，仅执行配置的 XPath，不再猜测相邻位置。
   static Element? queryWithFallback(Document doc, String xpath) =>
@@ -137,28 +141,35 @@ class XPathEvaluator {
 
   static String? queryAttribute(Document doc, String xpath) {
     final parsed = _parse(xpath);
-    final attribute = parsed.attribute;
-    if (attribute == null) return null;
-    final elements = queryAll(doc, xpath);
-    return elements.isEmpty
+    return parsed.attribute == null
         ? null
-        : elements.first.attributes[attribute]?.trim();
+        : _textValues(doc, parsed).firstOrNull;
   }
 
   static List<String> queryAllTexts(Document doc, String xpath) =>
-      queryAll(doc, xpath)
-          .map((element) => element.text.trim())
-          .where((text) => text.isNotEmpty)
-          .toList();
+      _textValues(doc, _parse(xpath)).where((text) => text.isNotEmpty).toList();
 
   static List<String> queryAllAttributes(Document doc, String xpath) {
     final parsed = _parse(xpath);
-    final attribute = parsed.attribute;
-    if (attribute == null) return [];
-    return queryAll(doc, xpath)
-        .map((element) => element.attributes[attribute]?.trim() ?? '')
-        .where((value) => value.isNotEmpty)
-        .toList();
+    return parsed.attribute == null
+        ? []
+        : _textValues(doc, parsed).where((value) => value.isNotEmpty).toList();
+  }
+
+  static Iterable<String> _textValues(Document doc, _XPathQuery parsed) sync* {
+    for (final element in _queryElements(doc, parsed)) {
+      if (parsed.attribute != null) {
+        final value = element.attributes[parsed.attribute];
+        if (value != null) yield value.trim();
+      } else if (parsed.directText) {
+        for (final node in element.nodes.whereType<Text>()) {
+          final text = node.text.trim();
+          if (text.isNotEmpty) yield text;
+        }
+      } else {
+        yield _elementToText(element).trim();
+      }
+    }
   }
 
   static List<Element> _descendantMatches(Element root, _XPathStep step,
@@ -252,11 +263,12 @@ class XPathEvaluator {
 
     var path = expression;
     String? attribute;
+    final directText = path.endsWith('/text()');
     final attributeSuffix = RegExp(r'/@([A-Za-z_][\w:.-]*)$').firstMatch(path);
     if (attributeSuffix != null) {
       attribute = attributeSuffix.group(1);
       path = path.substring(0, attributeSuffix.start);
-    } else if (path.endsWith('/text()')) {
+    } else if (directText) {
       path = path.substring(0, path.length - '/text()'.length);
     }
 
@@ -317,7 +329,8 @@ class XPathEvaluator {
       throw XPathSyntaxException(expression, '谓词括号未闭合');
     }
     addSegment();
-    final parsed = _XPathQuery(List.unmodifiable(segments), attribute);
+    final parsed =
+        _XPathQuery(List.unmodifiable(segments), attribute, directText);
     if (_parseCache.length >= _maxCacheSize) {
       _parseCache.remove(_parseCache.keys.first);
     }

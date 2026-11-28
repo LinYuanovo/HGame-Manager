@@ -102,6 +102,31 @@ void main() {
       );
     });
 
+    test('文本字段读取所选属性，缺失属性时继续找下一项', () {
+      final document = html_parser.parse('''<html><head>
+        <meta name="title"><meta name="title" content="Example title">
+        <meta name="summary" content="Example description">
+        </head><body><a data-tag="Puzzle">Other text</a></body></html>''');
+      final parser = XpathParser('sample.test', {
+        'title': '//meta[@name="title"]/@content',
+        'description': '//meta[@name="summary"]/@content',
+        'tags': '//a/@data-tag',
+      });
+      final game = parser.parseGameInfo(document, 'https://sample.test/item');
+      expect(game?.title, 'Example title');
+      expect(game?.description, 'Example description');
+      expect(game?.tags, contains('Puzzle'));
+      expect(game?.tags, isNot(contains('Other text')));
+    });
+
+    test('显式 text() 仅读取直接文本，元素选择仍保留后代正文', () {
+      final document = html_parser.parse('<h1>First<b>Nested</b>Last</h1>');
+      expect(XPathEvaluator.queryText(document, '//h1/text()'), 'First');
+      expect(XPathEvaluator.queryAllTexts(document, '//h1/text()'),
+          ['First', 'Last']);
+      expect(XPathEvaluator.queryText(document, '//h1'), 'FirstNestedLast');
+    });
+
     test('位置谓词在每个父节点组内计算', () {
       final document = html_parser.parse('''
         <html><body>
