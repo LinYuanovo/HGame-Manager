@@ -12,6 +12,7 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 import 'detail_video.dart';
 import 'detail_image_dialogs.dart';
+import 'detail_info_row.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../../core/models/models.dart';
@@ -1510,7 +1511,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
             ),
             const SizedBox(height: GlassConstants.spacingInline),
           ],
-          _InfoRow(
+          DetailInfoRow(
               icon: Icons.folder_outlined,
               label: '路径',
               value: _recordPath,
@@ -1605,11 +1606,11 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
             ),
           ] else if (_currentGame.version != null) ...[
             const SizedBox(height: GlassConstants.spacingInline),
-            _InfoRow(
+            DetailInfoRow(
                 icon: Icons.tag, label: '版本', value: _currentGame.version!),
           ],
           const SizedBox(height: GlassConstants.spacingInline),
-          _InfoRow(
+          DetailInfoRow(
             icon: _currentGame.isPlayed
                 ? Icons.check_circle
                 : Icons.circle_outlined,
@@ -1623,7 +1624,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           ),
           if (_currentGame.lastPlayedTime != null) ...[
             const SizedBox(height: GlassConstants.spacingInline),
-            _InfoRow(
+            DetailInfoRow(
                 icon: Icons.access_time,
                 label: '最后游玩',
                 value: _formatDate(_currentGame.lastPlayedTime!)),
@@ -1810,7 +1811,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           ] else if (_currentGame.savePath != null &&
               _currentGame.savePath!.isNotEmpty) ...[
             const SizedBox(height: GlassConstants.spacingInline),
-            _InfoRow(
+            DetailInfoRow(
                 icon: Icons.folder_special,
                 label: '存档',
                 value: _currentGame.savePath!,
@@ -5459,70 +5460,6 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     _refreshAllProviders();
     AppTheme.showGlassToast(context,
         message: rating == null ? '评论已删除' : '评论已保存');
-  }
-}
-
-class _InfoRow extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String value;
-  final Color? valueColor;
-  final bool isPath;
-  final bool isLink;
-
-  const _InfoRow({
-    required this.icon,
-    required this.label,
-    required this.value,
-    this.valueColor,
-    this.isPath = false,
-    this.isLink = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon,
-            size: GlassConstants.iconInline,
-            color: AppTheme.getDetailTextPrimary(context)),
-        const SizedBox(width: GlassConstants.spacingSmall),
-        Text('$label:',
-            style: TextStyle(
-                fontSize: GlassConstants.fontSmall,
-                color: AppTheme.getDetailTextPrimary(context))),
-        const SizedBox(width: GlassConstants.spacingTight),
-        Expanded(
-          child: isLink
-              ? InkWell(
-                  onTap: () async {
-                    try {
-                      await launchUrl(Uri.parse(value));
-                    } catch (_) {
-                      // 外部浏览器打开失败时静默处理
-                    }
-                  },
-                  child: Text(value,
-                      style: TextStyle(
-                          fontSize: GlassConstants.fontSmall,
-                          color: AppTheme.getPrimaryColor(context),
-                          decoration: TextDecoration.underline),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis),
-                )
-              : SelectableText(
-                  value,
-                  contextMenuBuilder: buildAppEditableTextContextMenu,
-                  style: TextStyle(
-                      fontSize: GlassConstants.fontSmall,
-                      color:
-                          valueColor ?? AppTheme.getDetailTextPrimary(context)),
-                  maxLines: isPath ? 2 : 1,
-                ),
-        ),
-      ],
-    );
   }
 }
 
