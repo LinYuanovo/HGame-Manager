@@ -5,8 +5,76 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hgame_manager/core/services/backup_image_service.dart';
 import 'package:hgame_manager/core/services/webdav_service.dart';
 import 'package:hgame_manager/core/utils/proxy_client.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 void main() {
+  test('PUT 在读取请求体前连接失败时立即返回，不等待无人消费的文件流', () async {
+    final temporary = await Directory.systemTemp.createTemp('hgm_put_');
+    addTearDown(() => temporary.delete(recursive: true));
+    final archive = File('${temporary.path}/backup.zip');
+    await archive.writeAsBytes([1, 2, 3]);
+    var attempted = false;
+    final service = WebdavService(
+        clientFactory: ({required autoUncompress}) async =>
+            MockClient.streaming((request, body) async {
+              if (request.method == 'PUT') {
+                attempted = true;
+                throw const SocketException('连接不可用');
+              }
+              await body.drain<void>();
+              return http.StreamedResponse(const Stream.empty(), 201);
+            }));
+    expect(
+        await service
+            .uploadBackup(
+                serverUrl: 'http://dav.test',
+                username: '',
+                password: '',
+                localFilePath: archive.path)
+            .timeout(const Duration(seconds: 2)),
+        isFalse);
+    expect(attempted, isTrue);
+  });
+
+  test('持续有进度的上传可超过单次超时，等待响应停滞才报错', () async {
+    final temporary = await Directory.systemTemp.createTemp('hgm_slow_put_');
+    addTearDown(() => temporary.delete(recursive: true));
+    final archive = File('${temporary.path}/backup.zip');
+    await archive.writeAsBytes(List.filled(1024 * 1024, 1));
+    const idle = Duration(milliseconds: 300);
+    var stall = false;
+    var received = 0;
+    final service = WebdavService(
+        transferTimeout: idle,
+        clientFactory: ({required autoUncompress}) async =>
+            MockClient.streaming((request, body) async {
+              if (request.method == 'PUT') {
+                await for (final chunk in body) {
+                  received += chunk.length;
+                  if (!stall)
+                    await Future<void>.delayed(
+                        const Duration(milliseconds: 40));
+                }
+                if (stall) await Future<void>.delayed(idle * 2);
+              } else {
+                await body.drain<void>();
+              }
+              return http.StreamedResponse(const Stream.empty(), 201);
+            }));
+    Future<bool> upload() => service.uploadBackup(
+        serverUrl: 'http://dav.test',
+        username: '',
+        password: '',
+        localFilePath: archive.path);
+    final elapsed = Stopwatch()..start();
+    expect(await upload(), isTrue);
+    expect(received, await archive.length());
+    expect(elapsed.elapsed, greaterThan(idle));
+    stall = true;
+    expect(await upload(), isFalse);
+  });
+
   test('WebDAV 方法共用代理客户端，PUT 与 gzip GET 保留完整字节', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final temporary =

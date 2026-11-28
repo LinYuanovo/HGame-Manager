@@ -51,14 +51,16 @@ class WebDavListException implements Exception {
 class WebdavService {
   static const String _backupFolder = 'hgame_manager_backups';
   final Duration listTimeout;
-  static const _transferTimeout = Duration(seconds: 30);
+  final Duration _transferTimeout;
   final Future<http.Client> Function({required bool autoUncompress})
       _clientFactory;
 
   WebdavService({
     this.listTimeout = const Duration(seconds: 20),
+    Duration transferTimeout = const Duration(seconds: 30),
     Future<http.Client> Function({required bool autoUncompress})? clientFactory,
-  }) : _clientFactory = clientFactory ?? _createProxyClient;
+  })  : _transferTimeout = transferTimeout,
+        _clientFactory = clientFactory ?? _createProxyClient;
 
   static Future<http.Client> _createProxyClient(
       {required bool autoUncompress}) async {
@@ -343,21 +345,30 @@ class WebdavService {
     required String localPath,
   }) async {
     final file = File(localPath);
-    final request =
-        http.StreamedRequest('PUT', _buildUri(serverUrl, remotePath));
+    final timeout = Completer<http.StreamedResponse>();
+    Timer? timer;
+    void markProgress() {
+      if (timeout.isCompleted) return;
+      timer?.cancel();
+      timer = Timer(_transferTimeout,
+          () => timeout.completeError(TimeoutException('WebDAV 上传超时')));
+    }
+
+    final request = _FileUploadRequest(
+        _buildUri(serverUrl, remotePath), file, markProgress);
     request.headers.addAll({
       ..._authHeaders(username, password),
       'Content-Type': 'application/octet-stream',
     });
     request.contentLength = await file.length();
-    final response = await (() async {
-      final responseFuture = client.send(request);
-      await request.sink.addStream(file.openRead()).timeout(_transferTimeout);
-      await request.sink.close().timeout(_transferTimeout);
-      final sent = await responseFuture.timeout(_transferTimeout);
-      await sent.stream.drain<void>().timeout(_transferTimeout);
-      return sent;
-    })();
+    final http.StreamedResponse response;
+    markProgress();
+    try {
+      response = await Future.any([client.send(request), timeout.future]);
+    } finally {
+      timer?.cancel();
+    }
+    await response.stream.timeout(_transferTimeout).drain<void>();
     AppLogger.instance.info('WebDAV',
         'PUT ${_buildUri(serverUrl, remotePath)} status=${response.statusCode}, bytes=${request.contentLength}');
     return response.statusCode == 200 ||
@@ -971,5 +982,21 @@ class WebdavService {
       }
     }
     return null;
+  }
+}
+
+class _FileUploadRequest extends http.BaseRequest {
+  final File file;
+  final void Function() markProgress;
+
+  _FileUploadRequest(Uri uri, this.file, this.markProgress) : super('PUT', uri);
+
+  @override
+  http.ByteStream finalize() {
+    super.finalize();
+    return http.ByteStream(file.openRead().map((chunk) {
+      markProgress();
+      return chunk;
+    }));
   }
 }
