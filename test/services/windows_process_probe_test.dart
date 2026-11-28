@@ -11,11 +11,13 @@ void main() {
     final child = await Process.start(executable, []);
     const probe = WindowsProcessProbe();
     try {
-      final processes = await probe.snapshot();
-      final entry = processes.singleWhere((item) => item.pid == child.pid);
-      expect(entry.parentPid, pid);
-      expect(entry.normalizedName, 'sort.exe');
-      expect(entry.executablePath?.toLowerCase(), executable.toLowerCase());
+      for (var attempt = 0; attempt < 12; attempt++) {
+        final processes = await probe.snapshot();
+        final entry = processes.singleWhere((item) => item.pid == child.pid);
+        expect(entry.parentPid, pid);
+        expect(entry.normalizedName, 'sort.exe');
+        expect(entry.executablePath?.toLowerCase(), executable.toLowerCase());
+      }
     } finally {
       await child.stdin.close();
       await child.exitCode.timeout(const Duration(seconds: 10), onTimeout: () {

@@ -72,7 +72,6 @@ List<RunningProcess> _windowsSnapshot() => using((arena) {
       final lastError = kernel
           .lookupFunction<Uint32 Function(), int Function()>('GetLastError',
               isLeaf: true);
-      lastError();
       const snapshotProcesses = 2;
       final handle = createSnapshot(snapshotProcesses, 0);
       if (handle == win32.INVALID_HANDLE_VALUE) {
@@ -118,7 +117,9 @@ List<RunningProcess> _windowsSnapshot() => using((arena) {
           found = next(handle, entry);
         }
         final end = lastError();
-        if (end != win32.ERROR_NO_MORE_FILES) throw OSError('进程快照读取中断', end);
+        if (end != win32.ERROR_SUCCESS && end != win32.ERROR_NO_MORE_FILES) {
+          throw OSError('进程快照读取中断', end);
+        }
         return processes;
       } finally {
         win32.CloseHandle(handle);
