@@ -303,6 +303,14 @@ abstract final class AppButtonStyles {
   static ButtonStyle get compact =>
       ElevatedButton.styleFrom(padding: _compactPadding);
 
+  static ButtonStyle get inputAction => OutlinedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(
+            horizontal: GlassConstants.spacingMedium),
+        shape: const RoundedRectangleBorder(
+            borderRadius:
+                BorderRadius.all(Radius.circular(GlassConstants.radiusMedium))),
+      );
+
   static ButtonStyle muted(BuildContext context) =>
       TextButton.styleFrom(foregroundColor: AppTheme.getTextSecondary(context));
 

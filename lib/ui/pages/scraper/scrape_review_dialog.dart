@@ -15,6 +15,7 @@ import '../../../core/services/scrape_review_service.dart';
 import '../../../core/utils/proxy_client.dart';
 import '../../../scraper/parse_utils.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/game_title_editor.dart';
 import '../../widgets/scraped_image_cleanup_dialog.dart';
 import '../settings/settings_page.dart';
 
@@ -717,47 +718,7 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
                           path.basename(item.originalGame.path)),
                 _detail('候选标题', info?.title ?? '未取得'),
                 if (info != null) ...[
-                  TextField(
-                    key: const ValueKey('review-game-title'),
-                    controller: _titles.putIfAbsent(item,
-                        () => TextEditingController(text: item.displayTitle)),
-                    contextMenuBuilder: buildAppEditableTextContextMenu,
-                    enabled:
-                        !_locked && !item.applied && !item.recoveryRequired,
-                    style: AppTypography.control(context),
-                    decoration: InputDecoration(
-                      labelText: '游戏名称',
-                      labelStyle: AppTypography.control(context)
-                          .copyWith(color: AppTheme.getTextSecondary(context)),
-                      helperStyle: AppTypography.supporting(context),
-                      errorStyle: AppTypography.supporting(context)
-                          .copyWith(color: AppTheme.errorColor),
-                      errorText:
-                          item.displayTitle.trim().isEmpty ? '游戏名称不能为空' : null,
-                      helperText: item.customTitle == null
-                          ? '可修改为自己的名称'
-                          : '手动名称将在重刮和翻译时保留',
-                    ),
-                    onChanged: (value) {
-                      setState(() => item.editTitle(value));
-                    },
-                  ),
-                  Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton(
-                        style: AppButtonStyles.compact,
-                        onPressed: _locked ||
-                                item.applied ||
-                                item.recoveryRequired ||
-                                item.customTitle == null
-                            ? null
-                            : () {
-                                item.restoreTitle();
-                                _titles[item]!.text = item.displayTitle;
-                                setState(() {});
-                              },
-                        child: const Text('恢复使用抓取名称'),
-                      )),
+                  _buildTitleEditor(item),
                   const SizedBox(height: GlassConstants.spacingSmall),
                 ],
                 _detail('当前目录', item.game.path),
@@ -870,6 +831,45 @@ class _ScrapeReviewDialogState extends State<ScrapeReviewDialog> {
             ],
           ),
       ],
+    );
+  }
+
+  Widget _buildTitleEditor(ScrapeReviewItem item) {
+    final enabled = !_locked && !item.applied && !item.recoveryRequired;
+    final controller = _titles.putIfAbsent(
+        item, () => TextEditingController(text: item.displayTitle));
+    final invalid = item.displayTitle.trim().isEmpty;
+    const errorBorder = OutlineInputBorder(
+        borderRadius:
+            BorderRadius.all(Radius.circular(GlassConstants.radiusMedium)),
+        borderSide: BorderSide(color: AppTheme.errorColor));
+    return GameTitleEditor(
+      field: TextField(
+        key: const ValueKey('review-game-title'),
+        controller: controller,
+        contextMenuBuilder: buildAppEditableTextContextMenu,
+        enabled: enabled,
+        style: AppTypography.control(context),
+        textAlignVertical: TextAlignVertical.center,
+        decoration: InputDecoration(
+          labelText: '游戏名称',
+          labelStyle: AppTypography.control(context).copyWith(
+              color: invalid
+                  ? AppTheme.errorColor
+                  : AppTheme.getTextSecondary(context)),
+          enabledBorder: invalid ? errorBorder : null,
+          focusedBorder: invalid ? errorBorder : null,
+        ),
+        onChanged: (value) => setState(() => item.editTitle(value)),
+      ),
+      onRestore: !enabled || item.customTitle == null
+          ? null
+          : () => setState(() {
+                item.restoreTitle();
+                controller.text = item.displayTitle;
+              }),
+      helperText: item.customTitle == null ? '可修改为自己的名称' : '手动名称将在重刮和翻译时保留',
+      errorText: invalid ? '游戏名称不能为空' : null,
     );
   }
 

@@ -204,9 +204,12 @@ void main() {
     await tester.pump();
     if (settings.getBool(AppSettings.scrapeReviewEnabledKey) == true) {
       final save = find.byKey(const ValueKey('save-reviewed-results'));
-      await _waitFor(tester, () => save.evaluate().isNotEmpty);
+      await _waitFor(
+          tester,
+          () =>
+              save.hitTestable().evaluate().isNotEmpty &&
+              tester.widget<ButtonStyleButton>(save).onPressed != null);
       expect(await database.query('games'), isEmpty);
-      await tester.pumpAndSettle();
       await tester.tap(save);
       await tester.pump();
     }

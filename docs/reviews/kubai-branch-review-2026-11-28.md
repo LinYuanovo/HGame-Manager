@@ -38,6 +38,14 @@
 
 `docs/validation/ui-before-after-compare.html` 另有评论、拖排、工具和更新等历次迭代截图；其中的“修改前”不一定是当前 `master`。此处的主分支对照以两个工作树的实装为准。
 
+### 游戏名称操作行复验
+
+同一 1440 × 1000 Windows 窗口、同一候选游戏、同一未修改状态：[修正前](../validation/images/kubai-title-layout-before.png)／[修正后](../validation/images/kubai-title-layout-after.png)。名称输入框在左，恢复按钮在右，提示文字单独位于下一行。单项和批量刮削确认以及详情编辑共用这一排列，详情长标题可以换行。
+
+![修正后名称输入框和恢复按钮的可见边框](../validation/images/kubai-title-row-light.png)
+
+专项测量输入框与按钮的可见边框：右侧间距至少为项目的 `spacingCompact`，上下边界误差不超过 0.5 个逻辑像素。浅色、深色、520 像素窄窗、1.5 倍字号、名称为空及恢复后的禁用状态均有回归断言。
+
 ## 验证范围
 
 - 25 个专项测试文件共 242 项通过（按文件去重），包含 C、E 两个卷之间真实搬运、取消及数据库提交失败回滚。

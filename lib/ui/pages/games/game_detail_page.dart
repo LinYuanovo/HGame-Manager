@@ -18,6 +18,7 @@ import 'package:file_picker/file_picker.dart';
 import '../../../core/models/models.dart';
 import '../../../core/models/rename_rule.dart';
 import '../../widgets/game_path_dialog.dart';
+import '../../widgets/game_title_editor.dart';
 import '../../widgets/draft_exit_guard.dart';
 import '../../../core/providers/providers.dart';
 import '../../../core/providers/scrape_review_provider.dart';
@@ -2444,36 +2445,50 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (_isEditing)
-                  TextField(
-                    key: const ValueKey('detail-title-field'),
-                    contextMenuBuilder: buildAppEditableTextContextMenu,
-                    controller: _titleController,
-                    enabled: !_isSavingTags,
-                    onChanged: (_) =>
-                        setState(() => _restoreScrapedTitle = false),
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontDetailTitle,
-                        fontWeight: AppTypography.bold,
-                        color: AppTheme.getDetailTextPrimary(context),
-                        height: AppTypography.compactHeight),
-                    decoration: InputDecoration(
-                      filled: true,
-                      fillColor: AppTheme.getSurfaceColor(context)
-                          .withValues(alpha: 0.5),
-                      border: OutlineInputBorder(
-                          borderRadius:
-                              BorderRadius.circular(GlassConstants.radiusSmall),
-                          borderSide: BorderSide.none),
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: GlassConstants.spacingMedium,
-                          vertical: GlassConstants.spacingCompact),
-                      hintText: '输入游戏标题',
+                  GameTitleEditor(
+                      restoreLabel: _restoreScrapedTitle
+                          ? '保存后使用抓取名称'
+                          : _currentGame.customTitle != null
+                              ? '恢复使用抓取名称'
+                              : null,
+                      onRestore:
+                          _isSavingTags || _currentGame.scrapedTitle == null
+                              ? null
+                              : () => setState(() {
+                                    _restoreScrapedTitle = true;
+                                    _titleController.text =
+                                        _currentGame.scrapedTitle!;
+                                  }),
                       errorText: _titleController.text.trim().isEmpty
                           ? '游戏名称不能为空'
                           : null,
-                    ),
-                    maxLines: null,
-                  )
+                      field: TextField(
+                        key: const ValueKey('detail-title-field'),
+                        contextMenuBuilder: buildAppEditableTextContextMenu,
+                        controller: _titleController,
+                        enabled: !_isSavingTags,
+                        onChanged: (_) =>
+                            setState(() => _restoreScrapedTitle = false),
+                        style: TextStyle(
+                            fontSize: GlassConstants.fontDetailTitle,
+                            fontWeight: AppTypography.bold,
+                            color: AppTheme.getDetailTextPrimary(context),
+                            height: AppTypography.compactHeight),
+                        decoration: InputDecoration(
+                          filled: true,
+                          fillColor: AppTheme.getSurfaceColor(context)
+                              .withValues(alpha: 0.5),
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(
+                                  GlassConstants.radiusSmall),
+                              borderSide: BorderSide.none),
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: GlassConstants.spacingMedium,
+                              vertical: GlassConstants.spacingCompact),
+                          hintText: '输入游戏标题',
+                        ),
+                        maxLines: null,
+                      ))
                 else
                   SelectableText(
                     _displayGame.title ?? '未命名游戏',
@@ -4462,21 +4477,6 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
   Widget _buildNameOptions() {
     final changed = _titleController.text.trim() != (_currentGame.title ?? '');
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      if (_currentGame.customTitle != null || _restoreScrapedTitle)
-        Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton(
-              style: AppButtonStyles.compact,
-              onPressed: _isSavingTags || _currentGame.scrapedTitle == null
-                  ? null
-                  : () {
-                      setState(() {
-                        _restoreScrapedTitle = true;
-                        _titleController.text = _currentGame.scrapedTitle!;
-                      });
-                    },
-              child: Text(_restoreScrapedTitle ? '保存后使用抓取名称' : '恢复使用抓取名称'),
-            )),
       if (changed) ...[
         CheckboxListTile(
           key: const ValueKey('sync-game-folder-name'),

@@ -20,6 +20,7 @@ import 'package:hgame_manager/core/utils/game_data_paths.dart';
 import 'package:hgame_manager/scraper/parse_utils.dart';
 import 'package:hgame_manager/ui/pages/games/game_detail_page.dart';
 import 'package:hgame_manager/ui/widgets/game_list_widget.dart';
+import 'package:hgame_manager/ui/widgets/game_title_editor.dart';
 import 'package:hgame_manager/ui/pages/scraper/scrape_review_dialog.dart';
 import 'package:hgame_manager/ui/pages/settings/settings_page.dart';
 import 'package:hgame_manager/ui/theme/app_theme.dart';
@@ -73,13 +74,21 @@ void main() {
       });
       final captureKey = GlobalKey();
       const evidence = String.fromEnvironment('NAMING_UI_EVIDENCE');
-      Future<void> capture(String label) async {
+      Future<void> capture(String label, {Finder? region}) async {
         if (evidence.isEmpty) return;
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
         final boundary = captureKey.currentContext!.findRenderObject()
             as RenderRepaintBoundary;
-        final image = await boundary.toImage();
+        final area =
+            region == null ? null : tester.renderObject<RenderBox>(region);
+        final image = area == null
+            ? await boundary.toImage()
+            : await (boundary.debugLayer! as OffsetLayer).toImage(
+                (area.localToGlobal(Offset.zero, ancestor: boundary) &
+                        area.size)
+                    .inflate(GlassConstants.spacingSmall)
+                    .intersect(Offset.zero & boundary.size));
         try {
           final data = await image.toByteData(format: ui.ImageByteFormat.png);
           await File(path.join(
@@ -95,6 +104,22 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
         }
         expect(condition(), isTrue);
+      }
+
+      Finder expectTitleActionOnRight(Finder field,
+          {String label = '恢复使用抓取名称'}) {
+        final action = find.ancestor(
+            of: find.text(label), matching: find.bySubtype<OutlinedButton>());
+        final input = InputDecorator.containerOf(tester.element(
+            find.descendant(of: field, matching: find.byType(EditableText))))!;
+        final inputRect = input.localToGlobal(Offset.zero) & input.size;
+        final buttonRect = tester.getRect(
+            find.descendant(of: action, matching: find.byType(Material)).first);
+        expect(buttonRect.left - inputRect.right,
+            greaterThanOrEqualTo(GlassConstants.spacingCompact));
+        expect(buttonRect.top, closeTo(inputRect.top, 0.5));
+        expect(buttonRect.bottom, closeTo(inputRect.bottom, 0.5));
+        return action;
       }
 
       var automaticFinished = false;
@@ -186,12 +211,19 @@ void main() {
                                 ])))))));
         await tester.tap(find.text('打开确认'));
         await tester.pumpAndSettle();
-        await tester.enterText(
-            find.byKey(const ValueKey('review-game-title')), '自定义游戏名');
+        await capture('review-default');
+        final reviewTitle = find.byKey(const ValueKey('review-game-title'));
+        expect(
+            tester
+                .widget<OutlinedButton>(expectTitleActionOnRight(reviewTitle))
+                .onPressed,
+            isNull);
+        await capture('review-title-row', region: find.byType(GameTitleEditor));
+        await tester.enterText(reviewTitle, '自定义游戏名');
         await tester.pumpAndSettle();
         expect(
             tester
-                .widget<TextButton>(find.widgetWithText(TextButton, '恢复使用抓取名称'))
+                .widget<OutlinedButton>(expectTitleActionOnRight(reviewTitle))
                 .onPressed,
             isNotNull);
         await capture('review');
@@ -223,8 +255,19 @@ void main() {
         await tester.pumpAndSettle();
         final titleField = find.byWidgetPredicate((widget) =>
             widget is TextField && widget.decoration?.hintText == '输入游戏标题');
+        await tester.enterText(titleField, '第一行\n第二行');
+        await tester.pumpAndSettle();
+        await tester.tap(expectTitleActionOnRight(titleField));
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(titleField).controller!.text,
+            item.game.scrapedTitle);
+        expectTitleActionOnRight(titleField, label: '保存后使用抓取名称');
+        await tester.tap(titleField);
+        await tester.pumpAndSettle();
         await tester.enterText(titleField, '库内自定名');
         await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(titleField).controller!.text, '库内自定名');
+        expectTitleActionOnRight(titleField);
         final sync = find.byKey(const ValueKey('sync-game-folder-name'));
         expect(tester.widget<CheckboxListTile>(sync).value, isTrue);
         await capture('rename');

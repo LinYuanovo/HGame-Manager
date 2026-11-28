@@ -111,7 +111,7 @@ void main() {
       final titleInput = tester
           .widget<TextField>(find.byKey(const ValueKey('review-game-title')));
       expect(titleInput.style!.fontSize, GlassConstants.fontControl);
-      expect(titleInput.decoration!.helperStyle!.fontSize,
+      expect(tester.widget<Text>(find.text('手动名称将在重刮和翻译时保留')).style!.fontSize,
           GlassConstants.fontBody);
       expect(find.byTooltip('下一项'), findsNothing);
       await tester.tap(find.text('稍后继续'));
@@ -121,7 +121,7 @@ void main() {
     });
 
     testWidgets('${dark ? '深色' : '浅色'}批量候选名称分别保留，空名称阻止保存且可恢复', (tester) async {
-      await tester.binding.setSurfaceSize(const Size(1000, 1000));
+      await tester.binding.setSurfaceSize(Size(dark ? 520 : 1000, 1000));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final items = [
         for (var i = 0; i < 2; i++)
@@ -132,6 +132,10 @@ void main() {
       var libraryRefreshes = 0;
       await tester.pumpWidget(MaterialApp(
           theme: dark ? AppTheme.darkTheme() : AppTheme.lightTheme(),
+          builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(dark ? 1.5 : 1)),
+              child: child!),
           home: Scaffold(
               body: ScrapeReviewDialog(
                   items: items,
@@ -142,6 +146,26 @@ void main() {
                       tagRepository: TagRepository())))));
       await tester.pumpAndSettle();
       final field = find.byKey(const ValueKey('review-game-title'));
+      final restore = find.ancestor(
+          of: find.text('恢复使用抓取名称'),
+          matching: find.bySubtype<ButtonStyleButton>());
+      void expectTitleRow(String hint) {
+        final input = InputDecorator.containerOf(tester.element(
+            find.descendant(of: field, matching: find.byType(EditableText))))!;
+        final fieldRect = input.localToGlobal(Offset.zero) & input.size;
+        final buttonRect = tester.getRect(find
+            .descendant(of: restore, matching: find.byType(Material))
+            .first);
+        expect(buttonRect.left - fieldRect.right,
+            greaterThanOrEqualTo(GlassConstants.spacingCompact));
+        expect(buttonRect.top, closeTo(fieldRect.top, 0.5));
+        expect(buttonRect.bottom, closeTo(fieldRect.bottom, 0.5));
+        expect(tester.getTopLeft(find.text(hint)).dy,
+            greaterThanOrEqualTo(fieldRect.bottom));
+      }
+
+      expectTitleRow('可修改为自己的名称');
+      expect(tester.widget<ButtonStyleButton>(restore).onPressed, isNull);
       await tester.enterText(field, '手动一');
       await tester.tap(find.byTooltip('下一项'));
       await tester.pumpAndSettle();
@@ -149,14 +173,18 @@ void main() {
       await tester.tap(find.byTooltip('上一项'));
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(field).controller!.text, '手动一');
+      expectTitleRow('手动名称将在重刮和翻译时保留');
       await tester.enterText(field, '  ');
       await tester.pumpAndSettle();
       expect(find.text('游戏名称不能为空'), findsOneWidget);
+      expectTitleRow('游戏名称不能为空');
       expect(items.first.canKeep, isFalse);
       await tester.tap(find.text('恢复使用抓取名称'));
       await tester.pumpAndSettle();
       expect(items.first.customTitle, isNull);
       expect(items.first.canKeep, isTrue);
+      expect(tester.widget<TextField>(field).controller!.text, '候选0');
+      expectTitleRow('可修改为自己的名称');
       expect(items.last.customTitle, '手动二');
       expect(libraryRefreshes, 0);
       expect(tester.takeException(), isNull);
