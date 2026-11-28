@@ -34,6 +34,30 @@ void main() {
     }
   });
 
+  testWidgets('浅深色空状态标题和说明在页面底色上均达到 4.5:1', (tester) async {
+    for (final theme in [AppTheme.lightTheme(), AppTheme.darkTheme()]) {
+      await tester.pumpWidget(MaterialApp(
+          theme: theme,
+          home: const Scaffold(
+              body: EmptyStateWidget(
+                  icon: Icons.search_off,
+                  message: '无匹配',
+                  subMessage: '当前搜索'))));
+      await tester.pumpAndSettle();
+      final background = theme.scaffoldBackgroundColor;
+      for (final label in ['无匹配', '当前搜索']) {
+        final ink = tester.widget<Text>(find.text(label)).style!.color!;
+        final foreground = Color.alphaBlend(ink, background).computeLuminance();
+        final surface = background.computeLuminance();
+        final ratio = foreground > surface
+            ? (foreground + .05) / (surface + .05)
+            : (surface + .05) / (foreground + .05);
+        expect(ratio, greaterThanOrEqualTo(4.5),
+            reason: '$label：${theme.brightness}');
+      }
+    }
+  });
+
   test('语义实色按钮前景与背景对比度至少为 4.5', () {
     for (final color in [
       AppTheme.errorColor,

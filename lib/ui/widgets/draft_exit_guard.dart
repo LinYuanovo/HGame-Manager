@@ -12,6 +12,7 @@ class DraftExitGuard extends StatefulWidget {
   final bool Function()? onBackFirst;
   final Future<void> Function()? onDiscard;
   final Future<bool> Function()? onSave;
+  final VoidCallback? onClose;
   final Widget child;
 
   const DraftExitGuard({
@@ -22,6 +23,7 @@ class DraftExitGuard extends StatefulWidget {
     this.onBackFirst,
     this.onDiscard,
     this.onSave,
+    this.onClose,
     required this.child,
   });
 
@@ -188,7 +190,12 @@ class DraftExitGuardState extends State<DraftExitGuard> implements WindowDraft {
     if (await confirmDiscard() &&
         mounted &&
         ModalRoute.of(context)?.isCurrent == true) {
-      Navigator.of(context).pop();
+      final close = widget.onClose;
+      if (close != null) {
+        close();
+      } else {
+        Navigator.of(context).pop();
+      }
     }
   }
 

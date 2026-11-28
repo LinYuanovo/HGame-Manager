@@ -16,6 +16,13 @@ import '../utils/game_data_paths.dart';
 import '../utils/path_reference_rewriter.dart';
 import '../utils/game_path_utils.dart';
 
+class UnverifiedBackupException implements Exception {
+  const UnverifiedBackupException();
+
+  @override
+  String toString() => '无法确认通关备份归属，请先核对备份目录';
+}
+
 class GameAlreadyExistsException implements Exception {
   final String gamePath;
 
@@ -694,11 +701,11 @@ class GameRepository implements PlayTimeRepository {
             where: 'id = ?',
             whereArgs: [backupId]);
       }
-      if (owner.isCleared && owner.clearedBackupPath == oldPath) {
+      if (owner.isCleared) {
         final changed = await txn.update(
             'games', {'cleared_backup_path': newPath},
-            where: 'id = ? AND is_cleared = 1 AND cleared_backup_path = ?',
-            whereArgs: [owner.id, oldPath]);
+            where: 'id = ? AND is_cleared = 1 AND cleared_backup_path IS ?',
+            whereArgs: [owner.id, owner.clearedBackupPath]);
         if (changed != 1) throw StateError('关联备份已变化，请刷新后重试');
       }
       await beforeCommit();
@@ -827,12 +834,33 @@ class GameRepository implements PlayTimeRepository {
     if (hasUpdates) await batch.commit(noResult: true);
   }
 
-  Future<String?> findBackupPathForGame(Game game) async {
+  Future<String?> findBackupPathForGame(Game game,
+      {bool forMutation = false}) async {
     final storedPath = game.clearedBackupPath;
-    if (storedPath != null && storedPath.isNotEmpty) {
-      if (await Directory(storedPath).exists()) return storedPath;
+    final registered = storedPath != null &&
+        storedPath.isNotEmpty &&
+        await Directory(storedPath).exists();
+    final candidate =
+        registered ? storedPath : await _findBackupPath(game.path, game.title);
+    if (!forMutation || candidate == null) return candidate;
+    final id = game.id;
+    if (id != null &&
+        !await isClearedBackupPathOwnedByOtherGame(
+            gameId: id, backupPath: candidate)) {
+      if (registered) return candidate;
+      if ((storedPath == null || storedPath.isEmpty) &&
+          game.title?.isNotEmpty == true) {
+        final record = await getStoredGameByPath(candidate);
+        if (record == null || record.id == id) {
+          final metadata = await GameDataPaths.existingMetadataFile(candidate);
+          if (await metadata.exists()) {
+            final data = jsonDecode(await metadata.readAsString());
+            if (data is Map && data['title'] == game.title) return candidate;
+          }
+        }
+      }
     }
-    return _findBackupPath(game.path, game.title);
+    throw const UnverifiedBackupException();
   }
 
   Future<void> mergeDuplicateGamePath({

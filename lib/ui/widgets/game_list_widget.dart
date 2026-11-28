@@ -14,6 +14,7 @@ import '../../../core/services/app_logger.dart';
 import '../../../core/services/image_service.dart';
 import '../../../core/services/folder_rename_service.dart';
 import '../../../core/services/game_launch_service.dart';
+import '../../../core/services/game_move_service.dart';
 import '../../../core/services/folder_move_progress.dart';
 import '../../../core/services/game_batch_delete_service.dart';
 import '../theme/app_theme.dart';
@@ -26,6 +27,7 @@ import '../../../core/utils/cleared_game_path_utils.dart';
 import '../../../core/utils/game_data_paths.dart';
 import 'multi_select_controller.dart';
 import 'game_batch_delete_dialog.dart';
+import 'game_path_dialog.dart';
 import 'folder_move_progress_dialog.dart';
 import 'picture_motion.dart';
 import 'result_location.dart';
@@ -131,6 +133,15 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
 
   Future<bool> _isBackupOnly(Game game) async {
     if (!game.isCleared) return false;
+    if (game.clearedBackupPath != null &&
+        path.equals(game.clearedBackupPath!, game.path)) {
+      final stored = game.id == null
+          ? null
+          : await ref.read(gameRepositoryProvider).getStoredGamePath(game.id!);
+      return stored == null ||
+          path.equals(stored, game.path) ||
+          !await Directory(stored).exists();
+    }
 
     final configuredClearedPath =
         await AppSettings.getClearedPathForGame(game.path);
@@ -2169,15 +2180,15 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                     label: '仅备份',
                     icon: Icons.cloud_queue,
                     background: AppTheme.getOverlayColor(context),
-                    foreground: AppTheme.lightForegroundColor
-                        .withValues(alpha: GlassConstants.coverBadgeMutedOpacity),
+                    foreground: AppTheme.lightForegroundColor.withValues(
+                        alpha: GlassConstants.coverBadgeMutedOpacity),
                     weight: AppTypography.medium,
                   ),
                 badge(
                   label: '通关',
                   icon: Icons.emoji_events,
-                  background: AppTheme.getStarColor(context)
-                      .withValues(alpha: GlassConstants.coverBadgeAccentOpacity),
+                  background: AppTheme.getStarColor(context).withValues(
+                      alpha: GlassConstants.coverBadgeAccentOpacity),
                   foreground: AppTheme.lightForegroundColor,
                   weight: AppTypography.semibold,
                 ),
@@ -2459,6 +2470,17 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
 
     // 获取菜单配置
     final menuOrder = _getEnabledMenuOrder();
+    final storedPath = !isMultiSelect &&
+            game.id != null &&
+            menuOrder.contains('move_folder')
+        ? game.isCleared
+            ? await ref.read(gameRepositoryProvider).getStoredGamePath(game.id!)
+            : game.path
+        : null;
+    final relocate = storedPath != null &&
+        (!await Directory(storedPath).exists() ||
+            await GameMoveService.isStoredBackupPath(game, storedPath));
+    if (!context.mounted) return;
 
     // 定义所有可能的菜单项
     final allItems = <String, PopupMenuItem<String>>{};
@@ -2483,16 +2505,17 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
             leading: Icon(Icons.folder_open, size: GlassConstants.iconAction),
             title: const Text('打开文件夹')));
 
-    if (!isMultiSelect) {
+    if (storedPath != null) {
       allItems['move_folder'] = PopupMenuItem(
           value: 'move_folder',
           child: ListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.drive_file_move,
+              leading: Icon(
+                  relocate ? Icons.folder_open_outlined : Icons.drive_file_move,
                   size: GlassConstants.iconAction,
                   color: AppTheme.getPrimaryColor(context)),
-              title: const Text('移动文件夹')));
+              title: Text(relocate ? '重新定位' : '移动文件夹')));
     }
 
     if (widget.contextMenuMode == ContextMenuMode.played &&
@@ -2662,7 +2685,12 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           }
           break;
         case 'move_folder':
-          await _moveGameFolder(game);
+          if (storedPath == null) break;
+          if (relocate) {
+            await _relocateGame(game, storedPath);
+          } else {
+            await _moveGameFolder(game, storedPath);
+          }
           break;
         case 'favorite':
           final newFav = !game.isFavorite;
@@ -3066,8 +3094,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
         try {
           await lockHandle.close();
         } catch (cleanupError) {
-          AppLogger.instance.warning(
-              'GameList', '通关操作锁释放失败：${lockFile.path}，$cleanupError');
+          AppLogger.instance
+              .warning('GameList', '通关操作锁释放失败：${lockFile.path}，$cleanupError');
         }
       }
 
@@ -3077,11 +3105,11 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
       _refreshPlayed();
       _refreshFavorites();
 
-      final warnings = [moveResult.warning, metadataWarning].whereType<String>();
+      final warnings =
+          [moveResult.warning, metadataWarning].whereType<String>();
       AppTheme.showGlassToast(
         context,
-        message:
-            warnings.isEmpty ? '已标记"$gameName"为已通关' : warnings.join('\n'),
+        message: warnings.isEmpty ? '已标记"$gameName"为已通关' : warnings.join('\n'),
         iconColor:
             warnings.isEmpty ? AppTheme.successColor : AppTheme.warningColor,
       );
@@ -3107,7 +3135,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     }
     final parent = path.dirname(absolute);
     if (parent == absolute) return absolute;
-    return path.join(await _resolveClearedPath(parent), path.basename(absolute));
+    return path.join(
+        await _resolveClearedPath(parent), path.basename(absolute));
   }
 
   Future<void> _validateClearedMovePaths(
@@ -3187,14 +3216,34 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     }
   }
 
-  Future<void> _moveGameFolder(Game game) async {
+  Future<void> _relocateGame(Game game, String storedPath) async {
+    final destination = await showGamePathDialog(context,
+        currentPath: storedPath, relocate: true);
+    if (destination == null || !mounted) return;
+    try {
+      await ref.read(gameMoveServiceProvider).relocateGame(
+          gameId: game.id!, oldPath: storedPath, newPath: destination);
+      if (!mounted) return;
+      _refreshAllProviders();
+      AppTheme.showGlassToast(context, message: '游戏文件夹已重新关联');
+    } catch (error) {
+      if (mounted) {
+        AppTheme.showGlassToast(context,
+            message: '重新定位失败：$error',
+            iconColor: AppTheme.errorColor,
+            maxLines: null);
+      }
+    }
+  }
+
+  Future<void> _moveGameFolder(Game game, String storedPath) async {
     final targetDir = await FilePicker.getDirectoryPath(
       dialogTitle: '选择移动目标文件夹',
-      initialDirectory: path.dirname(game.path),
+      initialDirectory: path.dirname(storedPath),
     );
     if (targetDir == null || !mounted) return;
 
-    final folderName = path.basename(game.path);
+    final folderName = path.basename(storedPath);
     final newPath = path.join(targetDir, folderName);
 
     final confirmed = await showGlassDialog<bool>(
@@ -3209,7 +3258,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
             children: [
               Text('确认移动文件夹', style: AppTypography.dialogTitle(context)),
               const SizedBox(height: GlassConstants.spacingMedium),
-              Text('原路径: ${game.path}',
+              Text('原路径: $storedPath',
                   style: TextStyle(
                       color: AppTheme.getTextSecondary(context),
                       fontSize: GlassConstants.fontBody)),
@@ -3251,7 +3300,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
         task: (onProgress, shouldCancel) =>
             moveService.moveGameFolderCrossDrive(
           gameId: game.id!,
-          oldPath: game.path,
+          oldPath: storedPath,
           newPath: newPath,
           onProgress: onProgress,
           shouldCancel: shouldCancel,
@@ -3376,7 +3425,27 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     if (confirm != true) return;
 
     try {
+      final storedPath = await repo.getStoredGamePath(game.id!);
+      final stored = storedPath == null
+          ? null
+          : await repo.getStoredGameByPath(storedPath);
+      if (stored == null ||
+          stored.id != game.id ||
+          !stored.isCleared ||
+          (!path.equals(stored.path, game.path) &&
+              await Directory(stored.path).exists())) {
+        throw StateError('通关记录已变化，请刷新后重试');
+      }
+      final linkedBackupPath = isBackupOnly || (isMoved && !cannotMove)
+          ? await repo.findBackupPathForGame(stored, forMutation: true)
+          : null;
       if (isBackupOnly) {
+        final backupDir = Directory(game.path);
+        if (await backupDir.exists() &&
+            (linkedBackupPath == null ||
+                !path.equals(backupDir.path, linkedBackupPath))) {
+          throw const UnverifiedBackupException();
+        }
         final imageService = ImageService();
         final storageDir = await imageService.getImageStorageDir();
         for (final image in game.images) {
@@ -3385,7 +3454,6 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           }
         }
 
-        final backupDir = Directory(game.path);
         if (await backupDir.exists()) {
           await backupDir.delete(recursive: true);
         }
@@ -3413,8 +3481,6 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
         }
         return;
       }
-
-      final linkedBackupPath = await repo.findBackupPathForGame(game);
 
       final targetDir = Directory(targetPath);
       if (!await targetDir.exists()) {

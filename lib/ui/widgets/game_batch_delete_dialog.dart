@@ -136,6 +136,9 @@ String _resultDescription(GameDeleteResult result, bool folders) {
   if (result.failedStage == GameDeleteStage.targetChanged) {
     return '记录路径已变化，未删除任何目录或记录；请重新定位后再操作。';
   }
+  if (result.failedStage == GameDeleteStage.unverifiedBackup) {
+    return '未删除目录或记录：无法确认通关备份归属，请先核对备份目录。';
+  }
   if (result.failedStage == GameDeleteStage.missingFolder) {
     return '未找到可删除的目录，记录已保留。请重新定位，或单独选择删除记录。';
   }

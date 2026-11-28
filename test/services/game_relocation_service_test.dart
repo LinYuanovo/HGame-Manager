@@ -177,6 +177,33 @@ void main() {
     expect(jsonDecode(await metadata.readAsString())['title'], '已保存的标题');
   });
 
+  for (final registered in [true, false]) {
+    test('记录路径已指向备份时，重新定位只关联本体并保留原备份（已登记：$registered）', () async {
+      final cleared = path.join(temporary.path, 'archive');
+      await configurePaths(cleared: {temporary.path: cleared});
+      final backup = path.join(cleared, 'Backup', 'snapshot');
+      await Directory(backup).create(recursive: true);
+      final marker =
+          await File(path.join(backup, 'original.txt')).writeAsString('备份');
+      final restored =
+          await Directory(path.join(temporary.path, 'restored')).create();
+      final gameId = await repository.insertGame(Game(
+          path: backup,
+          isCleared: true,
+          clearedBackupPath: registered ? backup : null,
+          rating: 4.5));
+      await service.relocateGame(
+          gameId: gameId, oldPath: backup, newPath: restored.path);
+      final game = (await repository.getGameById(gameId))!;
+      expect(game.path, restored.path);
+      expect(game.clearedBackupPath, backup);
+      expect(game.isCleared, isTrue);
+      expect(game.rating, 4.5);
+      expect(await marker.readAsString(), '备份');
+      expect(await restored.list().toList(), isEmpty);
+    });
+  }
+
   test('旧记录也拒绝通关目录配置对应的 Backup 根及其子目录', () async {
     final clearedRoot = path.join(temporary.path, 'cleared-root');
     await configurePaths(

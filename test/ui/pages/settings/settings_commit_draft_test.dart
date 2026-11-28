@@ -194,6 +194,29 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('保存并关闭期间再次编辑，不丢弃尚未提交的设置', (tester) async {
+    await pumpSettings(tester);
+    await scrape(tester);
+    final toggle = find.text('保存前核对刮削结果');
+    await tester.tap(toggle);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    settings.commit = Completer<void>();
+    await tester.tap(find.byKey(const ValueKey('draft-save')));
+    await tester.pumpAndSettle();
+    expect(settings.commitCalls, 1);
+    await tester.tap(toggle);
+    await tester.pump();
+    settings.commit!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsDialogContent), findsOneWidget);
+    expect(settings.getBool(AppSettings.scrapeReviewEnabledKey), isFalse);
+    await tester.tap(find.byKey(const ValueKey('settings-save')));
+    await tester.pumpAndSettle();
+    expect(settings.getBool(AppSettings.scrapeReviewEnabledKey), isTrue);
+    expect(find.byType(SettingsDialogContent), findsNothing);
+  });
+
   testWidgets('域名检测自动保存且迟到结果不覆盖手填，取消仅放弃手填', (tester) async {
     final domainService = await pumpSettings(tester);
     await scrape(tester);

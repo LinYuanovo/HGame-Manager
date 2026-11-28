@@ -42,10 +42,6 @@ class GameMoveService {
       throw FolderMoveException('源文件夹不存在: $oldPath');
     }
 
-    if (await newDir.exists()) {
-      throw FolderMoveException('目标文件夹已存在: $newPath');
-    }
-
     final occupied = await _gameRepository.getStoredGameByPath(newPath);
     if (occupied != null && occupied.id != gameId) {
       throw FolderMoveException('目标路径已被其他游戏占用: $newPath');
@@ -130,6 +126,13 @@ class GameMoveService {
     }
   }
 
+  static Future<bool> isStoredBackupPath(Game game, String storedPath) async =>
+      game.isCleared &&
+      ((game.clearedBackupPath != null &&
+              GamePathUtils.comparisonKey(storedPath) ==
+                  GamePathUtils.comparisonKey(game.clearedBackupPath!)) ||
+          await AppSettings.isConfiguredClearedBackupPath(storedPath));
+
   /// 关联已在外部改名或移动的目录，沿用原记录及路径引用更新事务。
   Future<void> relocateGame({
     required int gameId,
@@ -161,24 +164,33 @@ class GameMoveService {
     if (occupied != null && occupied.id != gameId) {
       throw const FolderMoveException('所选目录已属于其他游戏，请核对游戏记录');
     }
+    final fromBackup = await isStoredBackupPath(game, oldPath);
     await _updateGameRecords(
         gameId: gameId,
         oldPath: oldPath,
         newPath: newPath,
+        isCleared: fromBackup ? true : null,
+        clearedBackupPath:
+            fromBackup ? game.clearedBackupPath ?? oldPath : null,
         preserveNaming: true);
   }
 
   Future<void> renameRelatedBackup(
       Game owner, String oldPath, String newPath) async {
     final backup = await _gameRepository.getStoredGameByPath(oldPath);
-    await _transfer.moveDirectory(
-        source: Directory(oldPath),
-        target: Directory(newPath),
-        commit: () => _applyGameRecords(
-            gameId: backup?.id,
-            oldPath: oldPath,
-            newPath: newPath,
-            backupOwner: owner));
+    Future<void> commit() => _applyGameRecords(
+        gameId: backup?.id,
+        oldPath: oldPath,
+        newPath: newPath,
+        backupOwner: owner);
+    if (oldPath == newPath) {
+      await commit();
+    } else {
+      await _transfer.moveDirectory(
+          source: Directory(oldPath),
+          target: Directory(newPath),
+          commit: commit);
+    }
   }
 
   Future<void> _applyGameRecords({

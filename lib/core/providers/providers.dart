@@ -539,6 +539,12 @@ Future<Game?> _resolveDbGameForDirectory({
     }
   }
 
+  final customTitle = exact?.customTitle;
+  if (customTitle != null) {
+    candidates.removeWhere((candidate) =>
+        candidate.game.customTitle != null &&
+        candidate.game.customTitle != customTitle);
+  }
   if (candidates.isEmpty) return null;
   final selected = _selectLinkedGameCandidate(candidates, exact);
   final best = selected.game;

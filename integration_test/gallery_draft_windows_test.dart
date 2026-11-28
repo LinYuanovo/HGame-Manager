@@ -86,7 +86,8 @@ const _png = <int>[
 ];
 
 Future<void> _showGallery(
-    WidgetTester tester, GameRepository? repository, Game game) async {
+    WidgetTester tester, GameRepository? repository, Game game,
+    {ValueChanged<bool?>? onClose}) async {
   await tester.pumpWidget(ProviderScope(
     overrides: [
       if (repository != null)
@@ -97,9 +98,12 @@ Future<void> _showGallery(
         body: Builder(
           builder: (context) => Center(
             child: ElevatedButton(
-              onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (_) => ImageManagerDialog(game: game)),
+              onPressed: () async {
+                final saved = await showDialog<bool>(
+                    context: context,
+                    builder: (_) => ImageManagerDialog(game: game));
+                onClose?.call(saved);
+              },
               child: const Text('打开图库'),
             ),
           ),
@@ -398,7 +402,7 @@ void main() {
     expect(_galleryDraftDirectories(), draftsBefore);
   });
 
-  testWidgets('真实 SQLite 保存保留封面身份与 metadata', (tester) async {
+  testWidgets('图库保存并关闭向详情返回成功，保留封面身份与 metadata', (tester) async {
     final temp = await Directory.systemTemp.createTemp('gallery-db-test-');
     final gameDir = await Directory(path.join(temp.path, 'game')).create();
     final original = File(path.join(temp.path, 'original.png'));
@@ -416,7 +420,8 @@ void main() {
         id, [GameImage(gameId: id, imagePath: original.path)],
         coverIndex: 0);
     final game = (await repository.getGameById(id))!;
-    await _showGallery(tester, repository, game);
+    final closed = Completer<bool?>();
+    await _showGallery(tester, repository, game, onClose: closed.complete);
     addTearDown(() async {
       await database.close();
       await temp.delete(recursive: true);
@@ -427,10 +432,15 @@ void main() {
     FilePickerPlatform.instance = _ImagePicker(source.path);
     addTearDown(() => FilePickerPlatform.instance = previousPicker);
     await tester.tap(find.text('本地图片'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.text('保存'));
+    await _waitFor(
+        tester,
+        find.byWidgetPredicate((widget) =>
+            widget is DraggableImageGrid && widget.images.length == 2));
+    await tester.tap(find.text('取消'));
+    await _waitFor(tester, find.byKey(const ValueKey('draft-save')));
+    await tester.tap(find.byKey(const ValueKey('draft-save')));
     await _waitFor(tester, find.byType(ImageManagerDialog), present: false);
+    expect(await closed.future, isTrue);
     final saved = (await repository.getGameById(id))!;
     expect(saved.images.length, 2);
     expect(saved.images.first.imagePath, original.path);

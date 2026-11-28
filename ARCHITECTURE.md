@@ -350,7 +350,7 @@ enum NavRoute {
 - 批量写入数据库
 - 支持取消扫描
 - 增量扫描（跳过未修改游戏）
-- 普通游戏路径失效时保留原记录并提示重新定位；扫描恢复手动名称及自动名称，游戏库刷新扫描元数据，刮削中心另行扫描来源链接
+- 扫描写库时在事务内比对快照与当前路径所属的记录 ID，跳过已经移动或被占用的路径。普通游戏路径失效时保留原记录并提示重新定位；通关本体缺失时按登记路径维护元数据快照，展示用备份不回写为本体。游戏库刷新扫描元数据，刮削中心另行扫描来源链接。
 
 ### AppDataMigrationService / GameDataMigrationService
 - 前者在启动时查找旧安装数据，保留迁移备份；无权限的候选目录会跳过，迁移检查异常记录日志后继续启动
@@ -380,7 +380,7 @@ enum NavRoute {
 
 ### FolderRenameService / ClearedMetadataBackupService
 - 前者按可配置规则组合游戏 ID、厂商、系列、标题和版本，过滤非法目录名，并调用共享搬运服务
-- 后者保存通关游戏元数据，支持本体删除后的记录保留。详情页保存标题后，`FolderRenameService.syncRelatedBackupName` 单独同步关联备份；`GameMoveService` 在搬运提交阶段一起更新备份记录（如有）、本体的备份引用及元数据，写库失败时回滚该次备份搬运。
+- 后者保存通关游戏元数据，支持本体删除后的记录保留。`GameRepository.findBackupPathForGame` 的读路径允许旧备份近似匹配；修改路径要求备份有明确登记，或旧备份元数据标题精确匹配且没有其他记录占用。详情页保存标题后，`FolderRenameService.syncRelatedBackupName` 单独同步关联备份；即使文件夹名未变，也更新其名称元数据。`GameMoveService` 在事务内更新备份记录（如有）、本体的备份引用及元数据，写库失败时回滚该次备份搬运。
 
 ### Fan2dService
 - 2DFan 论坛存档搜索和下载

@@ -26,6 +26,9 @@ class ImageManagerDialog extends ConsumerStatefulWidget {
 class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
   late List<GameImage> _images;
   late int _coverIndex;
+  List<GameImage>? _savedImages;
+  int? _savedCoverIndex;
+  List<GameImage> get _baselineImages => _savedImages ?? widget.game.images;
   final ImageService _imageService = ImageService();
   bool _isLoading = false;
   bool _isCommitting = false;
@@ -53,13 +56,13 @@ class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
   }
 
   bool get _isDirty {
-    if (_images.length != widget.game.images.length) return true;
+    if (_images.length != _baselineImages.length) return true;
     for (var index = 0; index < _images.length; index++) {
-      if (_images[index].imagePath != widget.game.images[index].imagePath) {
+      if (_images[index].imagePath != _baselineImages[index].imagePath) {
         return true;
       }
     }
-    return _coverIndex != widget.game.coverIndex;
+    return _coverIndex != (_savedCoverIndex ?? widget.game.coverIndex);
   }
 
   Future<void> _discardDraft() async {
@@ -236,12 +239,12 @@ class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
       final published = draft == null
           ? _images.map((image) => image.imagePath).toList()
           : await draft.publish(_images);
+      final images = [
+        for (var index = 0; index < published.length; index++)
+          GameImage(
+              gameId: gameId, imagePath: published[index], sortOrder: index)
+      ];
       try {
-        final images = [
-          for (var index = 0; index < published.length; index++)
-            GameImage(
-                gameId: gameId, imagePath: published[index], sortOrder: index)
-        ];
         await repo.setGameImages(gameId, images, coverIndex: _coverIndex);
       } catch (_) {
         try {
@@ -251,7 +254,7 @@ class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
       }
       draft?.commitPublication();
       var cleanupIncomplete = false;
-      final removedManagedImages = widget.game.images.where((image) =>
+      final removedManagedImages = _baselineImages.where((image) =>
           !_images.any((retained) => retained.imagePath == image.imagePath) &&
           GameDataPaths.isManagedImagePath(widget.game.path, image.imagePath));
       if (removedManagedImages.isNotEmpty) {
@@ -291,6 +294,10 @@ class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
         cleanupIncomplete = true;
       }
       _draft = null;
+      _creatingDraft = null;
+      _savedImages = images;
+      _savedCoverIndex = _coverIndex;
+      _images = List.of(images);
 
       // 刷新数据
       if (!mounted) return true;
@@ -335,6 +342,8 @@ class _ImageManagerDialogState extends ConsumerState<ImageManagerDialog> {
             ? null
             : () async => await _saveChanges(popOnSuccess: false),
         onDiscard: _isCommitting ? null : _discardDraft,
+        onClose: () =>
+            Navigator.pop(context, _savedImages == null ? null : true),
         child: Dialog(
           backgroundColor: Colors.transparent,
           shape: RoundedRectangleBorder(

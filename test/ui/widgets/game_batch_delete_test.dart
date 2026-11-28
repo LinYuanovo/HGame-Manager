@@ -92,7 +92,9 @@ class _DeleteRepository extends Fake implements GameRepository {
   }
 
   @override
-  Future<String?> findBackupPathForGame(Game game) async => backupPath;
+  Future<String?> findBackupPathForGame(Game game,
+          {bool forMutation = false}) async =>
+      backupPath;
 }
 
 Game _game(int id, String title) =>

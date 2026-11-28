@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,6 +19,7 @@ import 'package:hgame_manager/core/utils/app_settings.dart';
 import 'package:hgame_manager/core/utils/game_data_paths.dart';
 import 'package:hgame_manager/scraper/parse_utils.dart';
 import 'package:hgame_manager/ui/pages/games/game_detail_page.dart';
+import 'package:hgame_manager/ui/widgets/game_list_widget.dart';
 import 'package:hgame_manager/ui/pages/scraper/scrape_review_dialog.dart';
 import 'package:hgame_manager/ui/pages/settings/settings_page.dart';
 import 'package:hgame_manager/ui/theme/app_theme.dart';
@@ -29,7 +31,8 @@ import 'package:window_manager/window_manager.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   for (final dark in [false, true]) {
-    testWidgets('${dark ? '深色放大文字' : '浅色'}命名、确认设置和目录重新定位完整流程', (tester) async {
+    testWidgets('${dark ? '深色放大文字' : '浅色'}命名、确认设置和列表右键重新定位完整流程',
+        (tester) async {
       final temporary =
           await Directory.systemTemp.createTemp('hgm_naming_native_');
       AppPaths.overrideRootDirForTesting(path.join(temporary.path, 'app-data'));
@@ -140,6 +143,20 @@ void main() {
                                       child: const Text('打开详情')),
                                   TextButton(
                                       onPressed: () async {
+                                        final game =
+                                            (await repository.getGameById(id))!;
+                                        if (!context.mounted) return;
+                                        await Navigator.of(context).push<void>(
+                                            MaterialPageRoute(
+                                                builder: (_) => Scaffold(
+                                                    body: GameListWidget(
+                                                        games: [game],
+                                                        showSearchBar: false,
+                                                        routeIndex: 1))));
+                                      },
+                                      child: const Text('打开游戏列表')),
+                                  TextButton(
+                                      onPressed: () async {
                                         final required = ref
                                             .read(scrapeReviewEnabledProvider);
                                         final game =
@@ -222,8 +239,34 @@ void main() {
         expect(saved.isFavorite, isTrue);
         expect(saved.playDuration, 120);
 
+        final detailContext = tester.element(find.byType(GameDetailDialog));
+        Navigator.of(detailContext).pop();
+        await tester.pumpAndSettle();
         final external = path.join(path.dirname(saved.path), '外部改名');
         await Directory(saved.path).rename(external);
+        await tester.tap(find.text('打开详情'));
+        await waitFor(
+            () => find.byType(GameDetailDialog).evaluate().isNotEmpty);
+        await tester.pumpAndSettle();
+        expect(find.text('路径失效，请从游戏列表右键重新定位'), findsOneWidget);
+        expect(find.widgetWithText(TextButton, '重新定位'), findsNothing);
+        expect(
+            tester
+                .widget<TextButton>(find.widgetWithText(TextButton, '移动文件夹'))
+                .onPressed,
+            isNull);
+        final missingDetailContext =
+            tester.element(find.byType(GameDetailDialog));
+        Navigator.of(missingDetailContext).pop();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('打开游戏列表'));
+        await tester.pumpAndSettle();
+        final listRow = find.descendant(
+            of: find.byType(GameListWidget), matching: find.text('库内自定名'));
+        await tester.tap(listRow,
+            buttons: kSecondaryMouseButton, kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+        expect(find.text('重新定位'), findsOneWidget);
         await tester.tap(find.text('重新定位'));
         await tester.pumpAndSettle();
         await tester.enterText(
@@ -238,9 +281,7 @@ void main() {
         expect(saved.path, external);
         expect(saved.gameLauncher, path.join(external, 'game.exe'));
         await tester.pumpAndSettle();
-        // 从详情页返回主界面后验证关闭开关的真实保存分支。
-        final detailContext = tester.element(find.byType(GameDetailDialog));
-        Navigator.of(detailContext).pop();
+        Navigator.of(tester.element(find.byType(GameListWidget))).pop();
         await tester.pumpAndSettle();
         await tester.tap(find.text('自动刮削'));
         await waitFor(() => automaticFinished);

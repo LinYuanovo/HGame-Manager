@@ -42,6 +42,7 @@ import '../../../core/services/vikacg_service.dart';
 import '../../../core/services/folder_rename_service.dart';
 import '../../../core/services/guide_window_service.dart';
 import '../../../core/services/game_launch_service.dart';
+import '../../../core/services/game_move_service.dart';
 import '../../../core/services/play_time_tracker.dart';
 import '../../../core/utils/backup_image_reference_resolver.dart';
 import '../../../core/utils/game_data_paths.dart';
@@ -110,6 +111,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
   bool _syncRenameFolder = true;
   bool _restoreScrapedTitle = false;
   bool _gameDirectoryExists = false;
+  bool _recordIsBackup = false;
   String? _missingOriginalPath;
   String get _recordPath => _missingOriginalPath ?? _currentGame.path;
   late Future<List<RenameRule>> _renameRules;
@@ -472,6 +474,8 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         ? await _repo!.getStoredGamePath(game.id!) ?? game.path
         : game.path;
     final directoryExists = await Directory(storedPath).exists();
+    final recordIsBackup = directoryExists &&
+        await GameMoveService.isStoredBackupPath(game, storedPath);
     final sourceUrlFile = await GameDataPaths.existingSourceUrlFile(game.path);
     final exists = await sourceUrlFile.exists();
     if (mounted && game.path == _currentGame.path) {
@@ -479,7 +483,8 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         _isLocal = !exists;
         _missingOriginalPath =
             !path.equals(storedPath, game.path) ? storedPath : null;
-        _gameDirectoryExists = directoryExists;
+        _recordIsBackup = recordIsBackup;
+        _gameDirectoryExists = directoryExists && !recordIsBackup;
       });
     }
   }
@@ -1328,7 +1333,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       builder: (context) => ImageManagerDialog(game: _currentGame),
     );
 
-    if (result == true) {
+    if (result == true && mounted) {
       final repo = ref.read(gameRepositoryProvider);
       final freshGame = await repo.getGameById(_currentGame.id!);
       if (freshGame != null && mounted) {
@@ -1513,7 +1518,10 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               value: _recordPath,
               isPath: true),
           if (!_gameDirectoryExists)
-            Text('路径失效，请重新定位游戏文件夹',
+            Text(
+                _recordIsBackup
+                    ? '仅有通关备份，请从游戏列表右键重新定位游戏本体'
+                    : '路径失效，请从游戏列表右键重新定位',
                 style: const TextStyle(
                     color: AppTheme.warningColor,
                     fontSize: GlassConstants.fontSmall)),
@@ -1524,18 +1532,10 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                         _currentGame.id == null ||
                         !_gameDirectoryExists
                     ? null
-                    : () => _changeGamePath(relocate: false),
+                    : _moveGameFolder,
                 icon: const Icon(Icons.drive_file_move_outlined,
                     size: GlassConstants.iconAction),
                 label: const Text('移动文件夹')),
-            TextButton.icon(
-                onPressed:
-                    _isSavingTags || _isRescraping || _currentGame.id == null
-                        ? null
-                        : () => _changeGamePath(relocate: true),
-                icon: const Icon(Icons.folder_open_outlined,
-                    size: GlassConstants.iconAction),
-                label: const Text('重新定位')),
           ]),
           if (_isEditing) ...[
             const SizedBox(height: GlassConstants.spacingInline),
@@ -4489,7 +4489,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               : (value) => setState(() => _syncRenameFolder = value ?? false),
           title: Text('同步重命名文件夹', style: AppTypography.control(context)),
           subtitle: Text(
-              _gameDirectoryExists ? '按现有命名规则生成文件夹名称' : '路径失效，重新定位后可同步改名',
+              _gameDirectoryExists ? '按现有命名规则生成文件夹名称' : '路径失效，可从游戏列表右键重新定位',
               style: AppTypography.supporting(context)),
         ),
         if (_syncRenameFolder && _gameDirectoryExists)
@@ -4521,30 +4521,24 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     ]);
   }
 
-  Future<void> _changeGamePath({required bool relocate}) async {
+  Future<void> _moveGameFolder() async {
     if (_isSavingTags || _isRescraping || _currentGame.id == null) return;
     final oldPath = _recordPath;
     final destination = await showGamePathDialog(context,
-        currentPath: oldPath, relocate: relocate);
+        currentPath: oldPath, relocate: false);
     if (destination == null || !mounted) return;
     setState(() => _isSavingTags = true);
     try {
       final service = ref.read(gameMoveServiceProvider);
-      if (relocate) {
-        await service.relocateGame(
-            gameId: _currentGame.id!, oldPath: oldPath, newPath: destination);
-      } else {
-        await runFolderMoveWithProgress(
-            context: context,
-            title: '移动游戏文件夹',
-            task: (onProgress, shouldCancel) =>
-                service.moveGameFolderCrossDrive(
-                    gameId: _currentGame.id!,
-                    oldPath: oldPath,
-                    newPath: destination,
-                    onProgress: onProgress,
-                    shouldCancel: shouldCancel));
-      }
+      await runFolderMoveWithProgress(
+          context: context,
+          title: '移动游戏文件夹',
+          task: (onProgress, shouldCancel) => service.moveGameFolderCrossDrive(
+              gameId: _currentGame.id!,
+              oldPath: oldPath,
+              newPath: destination,
+              onProgress: onProgress,
+              shouldCancel: shouldCancel));
       if (!mounted) return;
       final refreshed =
           await ref.read(gameRepositoryProvider).getGameById(_currentGame.id!);
@@ -4571,13 +4565,11 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       await _checkIsLocal();
       await _loadMetadataHtml();
       await _preloadMediaFiles();
-      if (mounted)
-        AppTheme.showGlassToast(context,
-            message: relocate ? '游戏文件夹已重新关联' : '游戏文件夹已移动');
+      if (mounted) AppTheme.showGlassToast(context, message: '游戏文件夹已移动');
     } catch (error) {
       if (mounted)
         AppTheme.showGlassToast(context,
-            message: '${relocate ? '重新定位' : '移动'}失败：$error',
+            message: '移动失败：$error',
             iconColor: AppTheme.errorColor,
             maxLines: null);
     } finally {

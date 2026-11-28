@@ -2510,14 +2510,12 @@ class EmptyStateWidget extends StatelessWidget {
             AppEntrance(
                 child: Icon(icon,
                     size: GlassConstants.iconEmptyState,
-                    color: AppTheme.getTextSecondary(context)
-                        .withValues(alpha: 0.4))),
+                    color: AppTheme.getTextSecondary(context))),
             const SizedBox(height: GlassConstants.spacingMedium),
             Text(
               message,
               style: TextStyle(
-                color:
-                    AppTheme.getTextSecondary(context).withValues(alpha: 0.6),
+                color: AppTheme.getTextPrimary(context),
                 fontSize: GlassConstants.fontTitle,
                 fontWeight: AppTypography.medium,
               ),
@@ -2530,8 +2528,7 @@ class EmptyStateWidget extends StatelessWidget {
                 overflow:
                     subMessageMaxLines == null ? null : TextOverflow.ellipsis,
                 style: TextStyle(
-                  color:
-                      AppTheme.getTextSecondary(context).withValues(alpha: 0.4),
+                  color: AppTheme.getTextPrimary(context),
                   fontSize: GlassConstants.fontBody,
                 ),
               ),

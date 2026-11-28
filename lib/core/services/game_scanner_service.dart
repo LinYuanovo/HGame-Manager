@@ -496,9 +496,8 @@ class GameScannerService {
       final gamesToWrite = parsedGames.where((data) {
         final key = _normalizedPathKey(data.folderPath);
         final existing = existingGameMap[key];
-        if (!seenPaths.add(key) ||
-            (existing == null && currentPaths.containsKey(key))) {
-          _log.info('Scan', '路径已入库，跳过写入: ${data.folderPath}');
+        if (!seenPaths.add(key) || currentPaths[key] != existing?.id) {
+          _log.info('Scan', '路径记录已变化，跳过旧扫描结果: ${data.folderPath}');
           return false;
         }
         return true;
@@ -671,31 +670,17 @@ class GameScannerService {
       try {
         final storedPath = game.id == null
             ? game.path
-            : await _gameRepository.getStoredGamePath(game.id!) ?? game.path;
-        final storedGame =
-            storedPath == game.path ? game : game.copyWith(path: storedPath);
+            : await _gameRepository.getStoredGamePath(game.id!);
+        if (storedPath == null) continue;
         final dir = Directory(storedPath);
         if (game.isCleared) {
           if (!await dir.exists() && game.id != null) {
-            await _clearedMetadataBackupService.refresh(storedGame);
-            final backupPath =
-                await _gameRepository.findBackupPathForGame(storedGame);
-            if (backupPath != null) {
-              await _gameRepository.updateGamePath(game.id!, backupPath);
-              await _gameRepository.updateClearedStatus(
-                game.id!,
-                true,
-                clearedBackupPath: backupPath,
-              );
-            }
-            final refreshed = await _gameRepository.getGameById(game.id!);
-            if (refreshed != null) {
-              await _clearedMetadataBackupService.refresh(refreshed);
-            }
-            if (kDebugMode) {
-              debugPrint(backupPath == null
-                  ? '[Scan] Kept cleared metadata for missing folder: $storedPath'
-                  : '[Scan] Switched cleared game to Backup: $backupPath');
+            final storedGame =
+                await _gameRepository.getStoredGameByPath(storedPath);
+            if (storedGame != null &&
+                storedGame.id == game.id &&
+                storedGame.isCleared) {
+              await _clearedMetadataBackupService.refresh(storedGame);
             }
           }
           continue;

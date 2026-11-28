@@ -12,6 +12,7 @@ enum GameDeleteStage {
   targetChanged,
   missingFolder,
   nestedBackup,
+  unverifiedBackup,
   folder,
   record,
   blacklist
@@ -158,19 +159,20 @@ class GameBatchDeleteService {
 
     String? backupPath;
     try {
+      final candidate =
+          await repository.findBackupPathForGame(current, forMutation: true);
+      if (candidate != null && path.windows.isWithin(target.path, candidate)) {
+        return GameDeleteResult(
+            game: current, failedStage: GameDeleteStage.nestedBackup);
+      }
       await preserveClearedImages(current);
       final refreshed = await _matchingRecord(target);
       if (refreshed == null) return _targetChanged(target);
       current = refreshed;
       await metadataBackups.refresh(current);
-      final candidate = await repository.findBackupPathForGame(current);
       if (candidate != null &&
           !_samePath(candidate, target.path) &&
           await Directory(candidate).exists()) {
-        if (path.windows.isWithin(target.path, candidate)) {
-          return GameDeleteResult(
-              game: current, failedStage: GameDeleteStage.nestedBackup);
-        }
         backupPath = candidate;
       }
       final beforeDelete = await _matchingRecord(target);
@@ -187,6 +189,11 @@ class GameBatchDeleteService {
       } on FileSystemException catch (error) {
         return _partialFolderFailure(current, error, backupPath);
       }
+    } on UnverifiedBackupException catch (error) {
+      return GameDeleteResult(
+          game: target,
+          failedStage: GameDeleteStage.unverifiedBackup,
+          error: error);
     } catch (error) {
       return GameDeleteResult(
           game: target,

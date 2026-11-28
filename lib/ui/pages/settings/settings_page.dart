@@ -452,7 +452,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       isDirty: () => _isDraftDirty,
       isBusy: () =>
           _isSavingSettings || _isImportingBackup || _isScanningLibrary,
-      onSave: _saveSettings,
+      onSave: () async => await _saveSettings() && mounted && !_isDraftDirty,
       child: SizedBox(
         width: dialogWidth,
         height: dialogHeight,
@@ -3592,7 +3592,9 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       ref.invalidate(detailFontSizeProvider);
       ref.invalidate(pageSizeProvider);
       try {
-        await HtmlScraper.reloadCustomDomains();
+        if (changes.keys.any((key) => key.startsWith('domain_'))) {
+          await HtmlScraper.reloadCustomDomains();
+        }
       } catch (error, stackTrace) {
         AppLogger.instance
             .error('SettingsUI', '设置已保存，刷新域名配置失败', error, stackTrace);
