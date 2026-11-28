@@ -50,7 +50,6 @@ import '../../../core/utils/game_data_paths.dart';
 import '../../../core/utils/media_reference_parser.dart';
 import '../../widgets/image_manager_dialog.dart';
 import '../../widgets/picture_motion.dart';
-import '../../widgets/rating_input.dart';
 import '../../widgets/review_preview_button.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/tag_input_dialog.dart';
