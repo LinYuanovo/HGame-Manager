@@ -138,6 +138,7 @@ class _SidebarManagerDialogState extends State<SidebarManagerDialog> {
 
   Widget _buildList() {
     return ReorderableListView.builder(
+      buildDefaultDragHandles: false,
       padding: const EdgeInsets.symmetric(
           horizontal: GlassConstants.spacingLarge,
           vertical: GlassConstants.spacingSmall),

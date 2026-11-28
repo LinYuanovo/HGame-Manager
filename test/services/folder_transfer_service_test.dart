@@ -356,5 +356,56 @@ void main() {
       expect(await target.exists(), isFalse);
       await _expectSampleSourceIntact(source);
     });
+
+    test('跨卷复制提交失败且目标副本被占用，原文件留在源目录', () async {
+      final source = await _createSampleSource(tempDir);
+      final target = Directory(path.join(tempDir.path, 'held_copy'));
+      final previousDirectory = Directory.current;
+      try {
+        await expectLater(
+            FolderTransferService(forceCopy: true).moveDirectory(
+              source: source,
+              target: target,
+              commit: () async {
+                Directory.current = target;
+                throw StateError('数据库未提交');
+              },
+            ),
+            throwsA(isA<FolderMoveException>()
+                .having((error) => error.filesMoved, '源目录是否已搬走', isFalse)
+                .having((error) => error.cleanupWarning, '原文件位置',
+                    contains(source.path))
+                .having((error) => error.cleanupWarning, '残留位置',
+                    contains(target.path))));
+      } finally {
+        Directory.current = previousDirectory;
+      }
+      expect(await target.exists(), isTrue);
+      await _expectSampleSourceIntact(source);
+    }, skip: !Platform.isWindows);
+
+    test('同卷改名后原位置被占用，报告仍有原文件的目标路径', () async {
+      final source = await _createSampleSource(tempDir);
+      final target = Directory(path.join(tempDir.path, 'renamed'));
+      final occupyingFile = File(path.join(source.path, 'other.txt'));
+      await expectLater(
+          FolderTransferService().moveDirectory(
+            source: source,
+            target: target,
+            commit: () async {
+              await source.create();
+              await occupyingFile.writeAsString('其他文件');
+              throw StateError('数据库未提交');
+            },
+          ),
+          throwsA(isA<FolderMoveException>()
+              .having((error) => error.filesMoved, '源目录是否已搬走', isTrue)
+              .having((error) => error.recoveryDirectoryPath, '快捷入口打开原文件所在目录',
+                  target.absolute.path)
+              .having((error) => error.cleanupWarning, '原文件位置',
+                  contains(target.path))));
+      expect(await occupyingFile.readAsString(), '其他文件');
+      await _expectSampleSourceIntact(target);
+    });
   });
 }

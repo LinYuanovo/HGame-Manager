@@ -235,7 +235,7 @@ class _GamesPageState extends ConsumerState<GamesPage>
             ),
             loading: () => const GameListSkeleton(),
             error: (error, _) => AppLoadError(
-                message: '加载失败：$error',
+                message: '游戏库加载失败，请重试。',
                 onRetry: () => ref.invalidate(allGamesProvider)),
           ),
         ),
@@ -308,7 +308,7 @@ class _CloudImportDialog extends ConsumerStatefulWidget {
 class _CloudImportDialogState extends ConsumerState<_CloudImportDialog> {
   ImportSource _source = ImportSource.dlsite;
   DlsiteService get _dlsiteService => ref.read(dlsiteServiceProvider);
-  final _steamService = SteamService();
+  SteamService get _steamService => ref.read(steamServiceProvider);
   final _idController = TextEditingController();
   final _queryFocus = FocusNode();
   String? _folderPath;

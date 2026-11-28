@@ -323,8 +323,8 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
     VoidCallback onSkipped,
   ) async {
     final repo = container.read(gameRepositoryProvider);
-    final dlsiteService = DlsiteService();
-    final steamService = SteamService();
+    final dlsiteService = container.read(dlsiteServiceProvider);
+    final steamService = container.read(steamServiceProvider);
 
     while (queue.isNotEmpty) {
       final item = queue.removeAt(0);
@@ -1025,9 +1025,12 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
   @override
   Widget build(BuildContext context) {
     final savedReviews = _reviewItems.where((item) => item.applied).length;
+    final saveFailures =
+        _reviewItems.where((item) => item.applyError != null).length;
     final pendingReviews = _reviewItems
         .where((item) =>
             item.candidate != null &&
+            item.applyError == null &&
             !item.applied &&
             item.decision != ScrapeReviewDecision.discard)
         .length;
@@ -1314,7 +1317,7 @@ class _BatchImportDialogState extends ConsumerState<BatchImportDialog> {
                             child: Text(
                               _reviewItems.isEmpty
                                   ? '导入完成: 成功 $_successCount 个，跳过 $_skippedCount 个，失败 $_failCount 个'
-                                  : '本地导入 $_successCount 个，跳过 $_skippedCount 个，刮削已保存 $savedReviews 个，待确认 $pendingReviews 个，抓取失败 $_failCount 个',
+                                  : '本地导入 $_successCount 个，跳过 $_skippedCount 个，刮削已保存 $savedReviews 个，待确认 $pendingReviews 个，失败 $_failCount 个${saveFailures > 0 ? '（其中保存失败 $saveFailures 个）' : ''}',
                               style: TextStyle(
                                 fontSize: GlassConstants.fontControl,
                                 fontWeight: AppTypography.medium,

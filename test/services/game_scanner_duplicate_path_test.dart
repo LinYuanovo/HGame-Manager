@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hgame_manager/core/database/database_helper.dart';
 import 'package:hgame_manager/core/models/models.dart';
 import 'package:hgame_manager/core/repositories/game_repository.dart';
+import 'package:hgame_manager/core/services/cleared_metadata_backup_service.dart';
 import 'package:hgame_manager/core/services/game_scanner_service.dart';
 import 'package:hgame_manager/core/utils/app_settings.dart';
 import 'package:hgame_manager/core/utils/game_data_paths.dart';
@@ -104,6 +105,30 @@ void main() {
     expect(result['path'], renamed);
     expect(result['custom_title'], '已改名');
     expect(result['id'], id);
+  });
+
+  test('本体缺失但独立备份可读时，刷新游戏库不会把备份登记成本体', () async {
+    final library =
+        await Directory(path.join(temporary.path, 'library')).create();
+    final oldPath = path.join(library.path, 'missing');
+    final backup = await createGame('archive');
+    final id = await repo.insertGame(Game(
+        path: oldPath,
+        title: '原名称',
+        isCleared: true,
+        clearedBackupPath: backup,
+        rating: 4.5));
+    final snapshots = ClearedMetadataBackupService(
+        backupDirectory: path.join(temporary.path, 'snapshots'));
+    await GameScannerService(
+            gameRepository: repo, clearedMetadataBackupService: snapshots)
+        .scanGameLibrary(library.path);
+    final stored = (await repo.getStoredGameByPath(oldPath))!;
+    expect(stored.id, id);
+    expect(stored.clearedBackupPath, backup);
+    expect(stored.rating, 4.5);
+    final snapshot = (await snapshots.find(stored))!;
+    expect(jsonDecode(await snapshot.readAsString())['game']['path'], oldPath);
   });
 
   test('扫描快照之后已有目录入库，写库时跳过且继续保存其他新游戏', () async {

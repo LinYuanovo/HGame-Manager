@@ -6,6 +6,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgame_manager/core/services/app_update_service.dart';
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as path;
 
 class _FakeHttpClient extends http.BaseClient {
   final int statusCode;
@@ -198,6 +199,210 @@ void main() {
       }
     });
   });
+
+  group('downloadAndInstall handoff', () {
+    late Directory temp;
+
+    setUp(() async {
+      temp = await Directory.systemTemp.createTemp('app_update_service_');
+      AppUpdateService.startInstallForTesting = null;
+    });
+
+    tearDown(() async {
+      AppUpdateService.startInstallForTesting = null;
+      await temp.delete(recursive: true);
+    });
+
+    test('waits for async onVerified before handing off installation',
+        () async {
+      if (!Platform.isWindows) return;
+
+      final zip = _buildZip({
+        'release/hgame_manager.exe': 'new-executable',
+        'release/data.txt': 'complete payload',
+      });
+      final client = _RangeZipClient(zip);
+      final completeProgress = <AppUpdateDownloadProgress>[];
+      final callbackEntered = Completer<void>();
+      final releaseVerification = Completer<void>();
+      final events = <String>[];
+      var installCount = 0;
+      AppUpdateService.startInstallForTesting = (_, __) async {
+        events.add('install');
+        installCount++;
+      };
+
+      final task = AppUpdateService(
+        httpClient: client,
+        cacheRoot: Directory(path.join(temp.path, 'cache')),
+      ).downloadAndInstall(
+        version: '9.9.9',
+        executablePath: path.join(temp.path, 'current', 'hgame_manager.exe'),
+        onProgress: (progress) {
+          if (progress.fraction == 1) completeProgress.add(progress);
+        },
+        onVerifying: () => events.add('verifying'),
+        onVerified: () async {
+          events.add('verified');
+          callbackEntered.complete();
+          await releaseVerification.future;
+        },
+      );
+
+      await callbackEntered.future.timeout(const Duration(seconds: 5));
+      expect(completeProgress, isNotEmpty);
+      expect(installCount, 0);
+      final extractedRoot = Directory(
+        path.join(temp.path, 'cache', 'v9.9.9', 'extracted', 'release'),
+      );
+      expect(
+        await File(path.join(extractedRoot.path, 'hgame_manager.exe'))
+            .readAsString(),
+        'new-executable',
+      );
+      expect(
+        await File(path.join(extractedRoot.path, 'data.txt')).readAsString(),
+        'complete payload',
+      );
+      final scriptDir = path.join(temp.path, 'cache', 'v9.9.9');
+      final powershellScript = await File(
+        path.join(scriptDir, 'update.ps1'),
+      ).readAsString();
+      final fallbackScript = await File(
+        path.join(scriptDir, 'update_fallback.cmd'),
+      ).readAsString();
+      final bootstrapScript = await File(
+        path.join(scriptDir, 'update_bootstrap.cmd'),
+      ).readAsString();
+      expect(powershellScript, contains(r'$old.WaitForExit()'));
+      expect(powershellScript, contains(r'$oldPath -ine $ExecutablePath'));
+      expect(powershellScript, isNot(contains('CloseMainWindow')));
+      expect(powershellScript, isNot(contains('Stop-Process')));
+      expect(powershellScript, isNot(contains('WaitForExit(10000)')));
+      expect(fallbackScript, contains(':wait_for_process'));
+      expect(fallbackScript, contains('goto wait_for_process'));
+      expect(fallbackScript, isNot(contains('WAIT_COUNT')));
+      expect(fallbackScript, isNot(contains('taskkill')));
+      expect(bootstrapScript, contains('update.ps1'));
+      expect(bootstrapScript, isNot(contains('installer.lock')));
+      releaseVerification.complete();
+      await task;
+      expect(events, ['verifying', 'verified', 'install']);
+      expect(installCount, 1);
+    });
+
+    test('does not hand off an invalid package after reaching 100 percent',
+        () async {
+      if (!Platform.isWindows) return;
+
+      final client = _RangeZipClient(List<int>.filled(257, 0x5A));
+      var reached100 = false;
+      var verifyingCount = 0;
+      var verifiedCount = 0;
+      var installCount = 0;
+      AppUpdateService.startInstallForTesting = (_, __) async {
+        installCount++;
+      };
+
+      await expectLater(
+        AppUpdateService(
+          httpClient: client,
+          cacheRoot: Directory(path.join(temp.path, 'cache')),
+        ).downloadAndInstall(
+          version: '9.9.10',
+          executablePath: path.join(temp.path, 'current', 'hgame_manager.exe'),
+          onProgress: (progress) {
+            if (progress.fraction == 1) reached100 = true;
+          },
+          onVerifying: () {
+            verifyingCount++;
+          },
+          onVerified: () async {
+            verifiedCount++;
+          },
+        ),
+        throwsA(isA<AppUpdateIntegrityException>()),
+      );
+
+      expect(reached100, isTrue);
+      expect(verifyingCount, 2);
+      expect(verifiedCount, 0);
+      expect(installCount, 0);
+    });
+
+    test('rechecks a marked but corrupted cache before handoff', () async {
+      if (!Platform.isWindows) return;
+
+      final cacheDir = Directory(path.join(temp.path, 'cache', 'v9.9.11'));
+      await cacheDir.create(recursive: true);
+      await File(path.join(cacheDir.path, 'update.zip')).writeAsBytes(
+        List<int>.filled(257, 0x5A),
+      );
+      await File(path.join(cacheDir.path, '.extracted_ok')).create();
+
+      var installCount = 0;
+      AppUpdateService.startInstallForTesting = (_, __) async {
+        installCount++;
+      };
+
+      await expectLater(
+        AppUpdateService(
+          httpClient: _RangeZipClient(List<int>.filled(257, 0x5A)),
+          cacheRoot: Directory(path.join(temp.path, 'cache')),
+        ).downloadAndInstall(
+          version: '9.9.11',
+          executablePath: path.join(temp.path, 'current', 'hgame_manager.exe'),
+        ),
+        throwsA(isA<AppUpdateIntegrityException>()),
+      );
+
+      expect(installCount, 0);
+      expect(
+        await File(path.join(cacheDir.path, '.extracted_ok')).exists(),
+        isFalse,
+      );
+    });
+  });
+}
+
+class _RangeZipClient extends http.BaseClient {
+  final List<int> bytes;
+
+  _RangeZipClient(this.bytes);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final range = request.headers['range'];
+    if (range == null) {
+      return http.StreamedResponse(
+        Stream<List<int>>.value(bytes),
+        200,
+        headers: {'content-length': '${bytes.length}'},
+      );
+    }
+    final match = RegExp(r'bytes=(\d+)-(\d*)').firstMatch(range);
+    if (match == null) {
+      return http.StreamedResponse(Stream<List<int>>.empty(), 416);
+    }
+    final start = int.parse(match.group(1)!);
+    final requestedEnd = match.group(2);
+    final end = requestedEnd == null || requestedEnd.isEmpty
+        ? bytes.length - 1
+        : int.parse(requestedEnd);
+    if (start >= bytes.length || end < start) {
+      return http.StreamedResponse(Stream<List<int>>.empty(), 416);
+    }
+    final boundedEnd = end.clamp(start, bytes.length - 1).toInt();
+    final payload = bytes.sublist(start, boundedEnd + 1);
+    return http.StreamedResponse(
+      Stream<List<int>>.value(payload),
+      206,
+      headers: {
+        'content-length': '${payload.length}',
+        'content-range': 'bytes $start-$boundedEnd/${bytes.length}',
+      },
+    );
+  }
 }
 
 List<int> _buildZip(Map<String, Object> files) {

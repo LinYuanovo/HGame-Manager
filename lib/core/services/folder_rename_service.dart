@@ -9,7 +9,6 @@ import '../utils/app_settings.dart';
 import 'dlsite_service.dart';
 import 'game_move_service.dart';
 import 'folder_transfer_service.dart';
-import '../utils/game_data_paths.dart';
 import '../utils/game_path_utils.dart';
 
 class FolderRenameService {
@@ -161,7 +160,8 @@ class FolderRenameService {
   /// 本体名称保存后同步已关联的独立备份，避免将本体记录改指向备份目录。
   Future<void> syncRelatedBackupName(Game previous, Game updated) async {
     if (previous.title == updated.title) return;
-    final oldPath = await _gameRepository.findBackupPathForGame(previous);
+    final oldPath = await _gameRepository.findBackupPathForGame(previous,
+        forMutation: true);
     if (oldPath == null ||
         GamePathUtils.comparisonKey(oldPath) ==
             GamePathUtils.comparisonKey(previous.path) ||
@@ -171,14 +171,6 @@ class FolderRenameService {
     if (name == null) return;
     validateFolderName(name);
     final newPath = path.join(path.dirname(oldPath), name);
-    final oldMetadata = await GameDataPaths.existingMetadataFile(oldPath);
-    // 查找备份也用于只读封面兜底；修改目录时要求明确引用或标题精确匹配。
-    if (previous.clearedBackupPath != oldPath) {
-      if (!await oldMetadata.exists()) return;
-      final data =
-          jsonDecode(await oldMetadata.readAsString()) as Map<String, dynamic>;
-      if (data['title'] != previous.title) return;
-    }
     await GameMoveService(gameRepository: _gameRepository)
         .renameRelatedBackup(updated, oldPath, newPath);
   }
@@ -239,7 +231,9 @@ class FolderRenameService {
       if (oldPath == newPath) continue;
       if (await Directory(newPath).exists() &&
           !await FolderTransferService.isCaseOnlyRename(
-              Directory(oldPath), Directory(newPath))) continue;
+              Directory(oldPath), Directory(newPath))) {
+        continue;
+      }
 
       count++;
     }

@@ -9,7 +9,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:archive/archive.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:url_launcher/url_launcher.dart';
-import 'package:window_manager/window_manager.dart';
 import '../../../core/database/database_helper.dart';
 import '../../../core/services/app_update_service.dart';
 import '../../../core/services/app_logger.dart';
@@ -44,8 +43,9 @@ import '../../widgets/cloudflare_browser_dialog.dart';
 import '../../widgets/app_update_dialog.dart';
 import '../../widgets/app_dropdown.dart';
 import '../../widgets/app_control_row.dart';
+import '../../widgets/draft_exit_guard.dart';
+import '../../widgets/app_form_checkbox.dart';
 import 'metadata_translation_settings.dart';
-import 'settings_switch_tile.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/selection_surface.dart';
 import '../../../core/providers/scrape_review_provider.dart';
@@ -105,6 +105,9 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   bool _isImportingBackup = false;
   bool _backupImages = false;
   List<WebDavFile>? _backupFiles;
+  String? _backupListIdentity;
+  String? _backupListError;
+  int _backupListRevision = 0;
   List<Map<String, String>> _xpathConfigs = [];
   bool _noImageMode = false;
   bool _scrapeReviewEnabled = true;
@@ -113,6 +116,15 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   int _selectedSidebarIndex = 0;
   String? _markedItem;
   int _markRevision = 0;
+  final _exitGuardKey = GlobalKey<DraftExitGuardState>();
+  final _translationBaseUrlFocus = FocusNode();
+  final _translationModelFocus = FocusNode();
+  Map<String, dynamic> _savedDraft = {};
+  String? _translationBaseUrlError;
+  String? _translationModelError;
+  bool _isSavingSettings = false;
+  bool _isScanningLibrary = false;
+  String? _saveError;
   void _markItem(String item) {
     if (mounted)
       setState(() {
@@ -124,7 +136,6 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   List<ChangelogEntry> _changelogEntries = [];
   bool _isChangelogExpanded = false;
   bool _isCheckingAppUpdate = false;
-  bool _isInstallingAppUpdate = false;
   bool _guideHotkeysEnabled = true;
   bool _autoUpdateEnabled = false;
   AppUpdateFrequency _autoUpdateFrequency = AppUpdateFrequency.startup;
@@ -140,6 +151,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   static const List<_SidebarCategory> _categories = [
     _SidebarCategory(
       label: '通用',
+      saveHint: '外观和日常偏好立即生效。目录需保存，扫描前也会保存设置；字体选择需保存并重启。',
       icon: Icons.tune,
       items: [
         '外观设置',
@@ -157,6 +169,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     ),
     _SidebarCategory(
       label: '管理',
+      saveHint: '封面比例立即生效，其余规则在各自的管理窗口中设置。',
       icon: Icons.admin_panel_settings_outlined,
       items: [
         '黑名单管理',
@@ -170,21 +183,25 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     ),
     _SidebarCategory(
       label: '刮削',
+      saveHint: '确认方式、翻译、手填域名和 Cookie 需保存。自动检测的域名和自定义解析器单独保存。',
       icon: Icons.description_outlined,
       items: ['刮削后确认结果', '元信息自动翻译', '论坛自定义域名', 'Cookie设置', '自定义解析器'],
     ),
     _SidebarCategory(
       label: '网络',
+      saveHint: '测试连接使用当前输入；点击「保存」才会更改应用的代理设置。',
       icon: Icons.language,
       items: ['网络代理设置'],
     ),
     _SidebarCategory(
       label: '备份',
+      saveHint: '包含图片的选项立即生效。云端操作使用当前输入的账号，点击「保存」后下次才能沿用。',
       icon: Icons.backup_outlined,
       items: ['本地备份', 'WebDav云备份'],
     ),
     _SidebarCategory(
       label: '关于',
+      saveHint: '自动检查更新的开关和频率立即生效。手动检查与导出诊断包可直接执行。',
       icon: Icons.info_outline,
       items: ['关于', '诊断日志', '自动更新', '更新日志'],
     ),
@@ -200,7 +217,42 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         .indexWhere((section) => section.items.contains(_markedItem));
     if (targetSection >= 0) _selectedSidebarIndex = targetSection;
     _loadSettings();
+    _savedDraft = _currentDraft();
     _loadChangelog();
+  }
+
+  Map<String, dynamic> _currentDraft() => {
+        MetadataTranslationConfig.settingsKey:
+            jsonEncode(_translationConfig.toMap()),
+        'library_path': jsonEncode(_libraryPaths),
+        'sorted_paths': jsonEncode(_sortedPaths),
+        'cleared_paths': jsonEncode(_clearedPaths),
+        'proxy_mode': _proxyMode,
+        'proxy_url': _proxyUrlController.text.trim(),
+        'proxy_test_url': _proxyTestUrlController.text.trim(),
+        'cookie_acgying': _cookieAcgyingController.text.trim(),
+        'cookie_feixue': _cookieFeixueController.text.trim(),
+        'cookie_vikacg': _cookieVikacgController.text.trim(),
+        'cookie_pilipili': _cookiePilipiliController.text.trim(),
+        'cookie_2dfan': _cookie2dfanController.text.trim(),
+        'cookie_dlsite': _cookieDlsiteController.text.trim(),
+        'domain_acgying': _domainAcgyingController.text.trim(),
+        'domain_feixue': _domainFeixueController.text.trim(),
+        'domain_vikacg': _domainVikacgController.text.trim(),
+        'domain_2dfan': _domain2dfanController.text.trim(),
+        'webdav_url': _webdavUrlController.text.trim(),
+        'webdav_username': _webdavUsernameController.text.trim(),
+        'webdav_password': _webdavPasswordController.text,
+        'font_family': _selectedFont,
+        'font_size': _fontSize,
+        'detail_font_size': _detailFontSize,
+        AppSettings.scrapeReviewEnabledKey: _scrapeReviewEnabled,
+      };
+
+  bool get _isDraftDirty {
+    final current = _currentDraft();
+    return current.entries
+        .any((entry) => _savedDraft[entry.key] != entry.value);
   }
 
   Future<void> _loadChangelog() async {
@@ -299,6 +351,21 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         TextEditingController(text: prefs.getString('webdav_username') ?? '');
     _webdavPasswordController =
         TextEditingController(text: prefs.getString('webdav_password') ?? '');
+    var listenedIdentity =
+        '${_webdavUrlController.text.trim()}\n${_webdavUsernameController.text.trim()}\n${_webdavPasswordController.text}';
+    void invalidatePendingBackupList() {
+      final identity =
+          '${_webdavUrlController.text.trim()}\n${_webdavUsernameController.text.trim()}\n${_webdavPasswordController.text}';
+      if (identity == listenedIdentity) return;
+      listenedIdentity = identity;
+      if (!_isLoadingBackups) return;
+      _backupListRevision++;
+      setState(() => _isLoadingBackups = false);
+    }
+
+    _webdavUrlController.addListener(invalidatePendingBackupList);
+    _webdavUsernameController.addListener(invalidatePendingBackupList);
+    _webdavPasswordController.addListener(invalidatePendingBackupList);
     _proxyMode = proxyMode;
     _selectedFont = font;
     _fontSize = fontSize;
@@ -368,6 +435,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     _webdavUrlController.dispose();
     _webdavUsernameController.dispose();
     _webdavPasswordController.dispose();
+    _translationBaseUrlFocus.dispose();
+    _translationModelFocus.dispose();
     super.dispose();
   }
 
@@ -377,24 +446,32 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     final dialogWidth = screenSize.width * 0.6;
     final dialogHeight = screenSize.height * 0.8;
 
-    return SizedBox(
-      width: dialogWidth,
-      height: dialogHeight,
-      child: Column(
-        children: [
-          _buildHeader(),
-          Expanded(
-            child: Row(
-              children: [
-                _buildSidebar(),
-                Expanded(
-                    child: SizedBox.expand(
-                        child: AppContentSwitcher(child: _buildContent()))),
-              ],
+    return DraftExitGuard(
+      key: _exitGuardKey,
+      subject: '设置',
+      isDirty: () => _isDraftDirty,
+      isBusy: () =>
+          _isSavingSettings || _isImportingBackup || _isScanningLibrary,
+      onSave: () async => await _saveSettings() && mounted && !_isDraftDirty,
+      child: SizedBox(
+        width: dialogWidth,
+        height: dialogHeight,
+        child: Column(
+          children: [
+            _buildHeader(),
+            Expanded(
+              child: Row(
+                children: [
+                  _buildSidebar(),
+                  Expanded(
+                      child: SizedBox.expand(
+                          child: AppContentSwitcher(child: _buildContent()))),
+                ],
+              ),
             ),
-          ),
-          _buildFooter(),
-        ],
+            _buildFooter(),
+          ],
+        ),
       ),
     );
   }
@@ -517,7 +594,10 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
 
   Widget _buildContent() {
     final cat = _categories[_selectedSidebarIndex];
-    final widgets = <Widget>[];
+    final widgets = <Widget>[
+      Text(cat.saveHint, style: AppTypography.supporting(context)),
+      const SizedBox(height: GlassConstants.spacingMedium),
+    ];
     for (final item in cat.items) {
       final section = _buildSectionForItem(item);
       widgets.add(item == _markedItem
@@ -578,9 +658,9 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
           title: '刮削后确认结果',
           icon: Icons.fact_check_outlined,
           children: [
-            SettingsSwitchTile(
+            AppFormCheckbox(
               key: const ValueKey('scrape-review-enabled'),
-              title: '保存前核对刮削结果',
+              label: '保存前核对刮削结果',
               description: '开启后可核对资料并修改游戏名称；关闭后自动保存成功结果。保存设置后对下一次刮削生效。',
               value: _scrapeReviewEnabled,
               onChanged: (value) =>
@@ -601,6 +681,14 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
           children: [
             MetadataTranslationSettings(
               config: _translationConfig,
+              baseUrlError: _translationBaseUrlError,
+              modelError: _translationModelError,
+              baseUrlFocusNode: _translationBaseUrlFocus,
+              modelFocusNode: _translationModelFocus,
+              onBaseUrlErrorCleared: () =>
+                  setState(() => _translationBaseUrlError = null),
+              onModelErrorCleared: () =>
+                  setState(() => _translationModelError = null),
               onChanged: (config) =>
                   setState(() => _translationConfig = config),
             ),
@@ -630,6 +718,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   Widget _buildFooter() {
+    final busy = _isSavingSettings || _isImportingBackup || _isScanningLibrary;
     return Container(
       padding: const EdgeInsets.symmetric(
           horizontal: GlassConstants.spacingComfortable,
@@ -643,19 +732,30 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
+          if (_saveError != null)
+            Expanded(
+                child: Semantics(
+                    liveRegion: true,
+                    child: Text(_saveError!,
+                        style: const TextStyle(color: AppTheme.errorColor)))),
           OutlinedButton(
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed:
+                busy ? null : () => _exitGuardKey.currentState?.requestClose(),
             style: AppButtonStyles.outline(
                 color: AppTheme.getTextSecondary(context)),
             child: const Text('取消'),
           ),
           const SizedBox(width: GlassConstants.spacingCompact),
           ElevatedButton(
-            onPressed: () async {
-              final saved = await _saveSettings();
-              if (saved && mounted) Navigator.of(context).pop();
-            },
-            child: const Text('保存'),
+            key: const ValueKey('settings-save'),
+            onPressed: busy
+                ? null
+                : () async {
+                    final saved = await _saveSettings();
+                    if (saved && mounted && !_isDraftDirty)
+                      Navigator.of(context).pop();
+                  },
+            child: Text(_isSavingSettings ? '保存中…' : '保存'),
           ),
         ],
       ),
@@ -999,7 +1099,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         SizedBox(
           width: double.infinity,
           child: ElevatedButton.icon(
-            onPressed: _scanNow,
+            onPressed:
+                _isScanningLibrary || _isSavingSettings ? null : _scanNow,
             icon: const Icon(Icons.refresh, size: GlassConstants.iconAction),
             label: const Text('扫描游戏库'),
             style: AppButtonStyles.solid(color: AppTheme.successColor),
@@ -1214,15 +1315,37 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '双击启动游戏',
       icon: Icons.touch_app_outlined,
       children: [
-        SettingsSwitchTile(
-          title: '双击游戏卡片直接启动游戏',
-          description: '开启后双击游戏列表中的游戏将直接启动',
-          value: ref.watch(doubleClickLaunchProvider),
-          onChanged: (value) async {
-            ref.read(doubleClickLaunchProvider.notifier).state = value;
-            final prefs = ref.read(sharedPreferencesProvider);
-            await prefs.setBool('double_click_launch', value);
-          },
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('双击游戏卡片直接启动游戏',
+                      style: TextStyle(
+                          fontSize: GlassConstants.fontBody,
+                          color: AppTheme.getTextPrimary(context))),
+                  const SizedBox(height: GlassConstants.spacingTiny),
+                  Text(
+                    '开启后双击游戏列表中的游戏将直接启动',
+                    style: TextStyle(
+                        fontSize: GlassConstants.fontCaption,
+                        color: AppTheme.getTextSecondary(context)
+                            .withValues(alpha: 0.6)),
+                  ),
+                ],
+              ),
+            ),
+            Switch(
+              value: ref.watch(doubleClickLaunchProvider),
+              onChanged: (value) async {
+                ref.read(doubleClickLaunchProvider.notifier).state = value;
+                final prefs = ref.read(sharedPreferencesProvider);
+                await prefs.setBool('double_click_launch', value);
+              },
+              activeColor: AppTheme.getPrimaryColor(context),
+            ),
+          ],
         ),
       ],
     );
@@ -1233,17 +1356,39 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '注册全局攻略浮窗快捷键',
       icon: Icons.keyboard_outlined,
       children: [
-        SettingsSwitchTile(
-          title: '全局启用攻略浮窗快捷键',
-          description:
-              '开启后，浮窗快捷键（默认 CTRL+1 开关、CTRL+2 置顶、CTRL+↑/↓ 滚动）在游戏或其他软件中同样生效；若与其他软件快捷键冲突可关闭。修改按键组合在 管理 → 攻略浮窗快捷键',
-          value: _guideHotkeysEnabled,
-          onChanged: (value) async {
-            setState(() => _guideHotkeysEnabled = value);
-            final prefs = ref.read(sharedPreferencesProvider);
-            await prefs.setBool(GuideWindowService.hotkeysEnabledKey, value);
-            await ref.read(guideWindowServiceProvider).registerHotkeys();
-          },
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('全局启用攻略浮窗快捷键',
+                      style: TextStyle(
+                          fontSize: GlassConstants.fontBody,
+                          color: AppTheme.getTextPrimary(context))),
+                  const SizedBox(height: GlassConstants.spacingTiny),
+                  Text(
+                    '开启后，浮窗快捷键（默认 CTRL+1 开关、CTRL+2 置顶、CTRL+↑/↓ 滚动）在游戏或其他软件中同样生效；若与其他软件快捷键冲突可关闭。修改按键组合在 管理 → 攻略浮窗快捷键',
+                    style: TextStyle(
+                        fontSize: GlassConstants.fontCaption,
+                        color: AppTheme.getTextSecondary(context)
+                            .withValues(alpha: 0.6)),
+                  ),
+                ],
+              ),
+            ),
+            Switch(
+              value: _guideHotkeysEnabled,
+              onChanged: (value) async {
+                setState(() => _guideHotkeysEnabled = value);
+                final prefs = ref.read(sharedPreferencesProvider);
+                await prefs.setBool(
+                    GuideWindowService.hotkeysEnabledKey, value);
+                await ref.read(guideWindowServiceProvider).registerHotkeys();
+              },
+              activeColor: AppTheme.getPrimaryColor(context),
+            ),
+          ],
         ),
       ],
     );
@@ -1254,35 +1399,59 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '已玩游戏保留库中',
       icon: Icons.library_books_outlined,
       children: [
-        SettingsSwitchTile(
-          title: '已玩游戏保留在游戏库中',
-          description: '开启后，玩过的游戏同时在"游戏"页面和"已玩"页面显示，并在游戏左上角标记"玩过"',
-          value: _keepPlayedInGames,
-          onChanged: (value) async {
-            setState(() => _keepPlayedInGames = value);
-            final prefs = ref.read(sharedPreferencesProvider);
-            await prefs.setBool(AppSettings.keepPlayedInGamesKey, value);
-            ref.invalidate(allGamesProvider);
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('已玩游戏保留在游戏库中',
+                      style: TextStyle(
+                          fontSize: GlassConstants.fontControl,
+                          fontWeight: AppTypography.medium,
+                          color: AppTheme.getTextPrimary(context))),
+                  const SizedBox(height: GlassConstants.spacingTiny),
+                  Text(
+                    '开启后，玩过的游戏同时在"游戏"页面和"已玩"页面显示，并在游戏左上角标记"玩过"',
+                    style: TextStyle(
+                        fontSize: GlassConstants.fontSmall,
+                        color: AppTheme.getTextSecondary(context)
+                            .withValues(alpha: 0.7)),
+                  ),
+                ],
+              ),
+            ),
+            Switch(
+              value: _keepPlayedInGames,
+              onChanged: (value) async {
+                setState(() => _keepPlayedInGames = value);
+                final prefs = ref.read(sharedPreferencesProvider);
+                await prefs.setBool(AppSettings.keepPlayedInGamesKey, value);
+                ref.invalidate(allGamesProvider);
 
-            // 如果关闭"已玩保留库中"，检查游戏页面的排序模式
-            if (!value) {
-              final gameSortMode = prefs.getString('game_list_sort_mode_games');
-              if (gameSortMode != null) {
-                final sortMode = SortMode.values.firstWhere(
-                  (m) => m.name == gameSortMode,
-                  orElse: () => SortMode.addedTimeDesc,
-                );
-                // 如果当前排序是游玩时间或游玩时长，重置为添加时间
-                if (sortMode == SortMode.lastPlayedTimeDesc ||
-                    sortMode == SortMode.lastPlayedTimeAsc ||
-                    sortMode == SortMode.playDurationDesc ||
-                    sortMode == SortMode.playDurationAsc) {
-                  await prefs.setString(
-                      'game_list_sort_mode_games', SortMode.addedTimeDesc.name);
+                // 如果关闭"已玩保留库中"，检查游戏页面的排序模式
+                if (!value) {
+                  final gameSortMode =
+                      prefs.getString('game_list_sort_mode_games');
+                  if (gameSortMode != null) {
+                    final sortMode = SortMode.values.firstWhere(
+                      (m) => m.name == gameSortMode,
+                      orElse: () => SortMode.addedTimeDesc,
+                    );
+                    // 如果当前排序是游玩时间或游玩时长，重置为添加时间
+                    if (sortMode == SortMode.lastPlayedTimeDesc ||
+                        sortMode == SortMode.lastPlayedTimeAsc ||
+                        sortMode == SortMode.playDurationDesc ||
+                        sortMode == SortMode.playDurationAsc) {
+                      await prefs.setString('game_list_sort_mode_games',
+                          SortMode.addedTimeDesc.name);
+                    }
+                  }
                 }
-              }
-            }
-          },
+              },
+              activeColor: AppTheme.getPrimaryColor(context),
+            ),
+          ],
         ),
       ],
     );
@@ -1293,15 +1462,38 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '收藏游戏优先排序',
       icon: Icons.favorite_border,
       children: [
-        SettingsSwitchTile(
-          title: '收藏游戏优先显示',
-          description: '开启后，收藏的游戏会优先排在列表顶部',
-          value: _favoriteFirst,
-          onChanged: (value) async {
-            setState(() => _favoriteFirst = value);
-            final prefs = ref.read(sharedPreferencesProvider);
-            await prefs.setBool(AppSettings.favoriteFirstKey, value);
-          },
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('收藏游戏优先显示',
+                      style: TextStyle(
+                          fontSize: GlassConstants.fontControl,
+                          fontWeight: AppTypography.medium,
+                          color: AppTheme.getTextPrimary(context))),
+                  const SizedBox(height: GlassConstants.spacingTiny),
+                  Text(
+                    '开启后，收藏的游戏会优先排在列表顶部',
+                    style: TextStyle(
+                        fontSize: GlassConstants.fontSmall,
+                        color: AppTheme.getTextSecondary(context)
+                            .withValues(alpha: 0.7)),
+                  ),
+                ],
+              ),
+            ),
+            Switch(
+              value: _favoriteFirst,
+              onChanged: (value) async {
+                setState(() => _favoriteFirst = value);
+                final prefs = ref.read(sharedPreferencesProvider);
+                await prefs.setBool(AppSettings.favoriteFirstKey, value);
+              },
+              activeColor: AppTheme.getPrimaryColor(context),
+            ),
+          ],
         ),
       ],
     );
@@ -1419,7 +1611,10 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
               child: GlassChip(
                   label: mode.value,
                   isSelected: _proxyMode == mode.key,
-                  onTap: () => setState(() => _proxyMode = mode.key))),
+                  onTap: () => setState(() {
+                        if (_proxyMode != mode.key) _proxyTestResult = null;
+                        _proxyMode = mode.key;
+                      }))),
       ],
     );
     final testControls = AppControlRow(
@@ -1428,6 +1623,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
             child: TextField(
           key: const ValueKey('proxy-test-address'),
           controller: _proxyTestUrlController,
+          onChanged: _clearProxyResult,
           textAlignVertical: TextAlignVertical.center,
           style: AppTypography.control(context),
           decoration:
@@ -1497,7 +1693,9 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                       fontSize: GlassConstants.fontBody)),
               const SizedBox(height: GlassConstants.spacingSmall),
               TextField(
+                key: const ValueKey('proxy-address'),
                 controller: _proxyUrlController,
+                onChanged: _clearProxyResult,
                 style: TextStyle(
                     color: AppTheme.getTextPrimary(context),
                     fontSize: GlassConstants.fontControl),
@@ -1637,12 +1835,16 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   Future<void> _detect2dfanDomain() async {
+    final input = _domain2dfanController.text;
     setState(() => _isDetecting2dfanDomain = true);
     try {
       final service = ref.read(fan2dServiceProvider);
       final domain = await service.detectAndSaveDomain();
       if (mounted) {
-        _domain2dfanController.text = domain;
+        _savedDraft['domain_2dfan'] = domain;
+        if (_domain2dfanController.text == input) {
+          _domain2dfanController.text = domain;
+        }
         AppTheme.showGlassToast(context,
             message: '检测成功: $domain',
             icon: Icons.check_circle,
@@ -2040,16 +2242,39 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '无图模式',
       icon: Icons.image_not_supported_outlined,
       children: [
-        SettingsSwitchTile(
-          title: '开启无图模式',
-          description: '开启后，游戏列表中的海报图片将不再显示，但详情页仍可正常查看图片',
-          value: _noImageMode,
-          onChanged: (value) async {
-            setState(() => _noImageMode = value);
-            final prefs = ref.read(sharedPreferencesProvider);
-            await prefs.setBool(AppSettings.noImageModeKey, value);
-            ref.read(noImageModeProvider.notifier).state = value;
-          },
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('开启无图模式',
+                      style: TextStyle(
+                          fontSize: GlassConstants.fontControl,
+                          fontWeight: AppTypography.medium,
+                          color: AppTheme.getTextPrimary(context))),
+                  const SizedBox(height: GlassConstants.spacingTiny),
+                  Text(
+                    '开启后，游戏列表中的海报图片将不再显示，但详情页仍可正常查看图片',
+                    style: TextStyle(
+                        fontSize: GlassConstants.fontSmall,
+                        color: AppTheme.getTextSecondary(context)
+                            .withValues(alpha: 0.7)),
+                  ),
+                ],
+              ),
+            ),
+            Switch(
+              value: _noImageMode,
+              onChanged: (value) async {
+                setState(() => _noImageMode = value);
+                final prefs = ref.read(sharedPreferencesProvider);
+                await prefs.setBool(AppSettings.noImageModeKey, value);
+                ref.read(noImageModeProvider.notifier).state = value;
+              },
+              activeColor: AppTheme.getPrimaryColor(context),
+            ),
+          ],
         ),
       ],
     );
@@ -2060,9 +2285,19 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '封面画质',
       icon: Icons.photo_size_select_large_outlined,
       children: [
-        SettingsSwitchTile(
-          title: '节省封面内存',
-          description: '默认关闭，使用原图清晰度。开启后降低列表和海报封面的分辨率，减少内存占用。切换立即生效，原图片文件保持不变。',
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text('节省封面内存',
+              style: TextStyle(
+                  fontSize: GlassConstants.fontControl,
+                  color: AppTheme.getTextPrimary(context))),
+          subtitle: Text(
+            '默认关闭，使用原图清晰度。开启后降低列表和海报封面的分辨率，减少内存占用。切换立即生效，原图片文件保持不变。',
+            style: TextStyle(
+                fontSize: GlassConstants.fontSmall,
+                color: AppTheme.getTextSecondary(context)),
+          ),
+          activeThumbColor: AppTheme.getPrimaryColor(context),
           value: ref.watch(coverMemorySavingProvider),
           onChanged: (value) async {
             final prefs = ref.read(sharedPreferencesProvider);
@@ -2080,9 +2315,19 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '减弱动效',
       icon: Icons.motion_photos_off_outlined,
       children: [
-        SettingsSwitchTile(
-          title: '减弱界面动效',
-          description: '关闭弹窗、页面和图片的过渡动画。',
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text('减弱界面动效',
+              style: TextStyle(
+                  fontSize: GlassConstants.fontControl,
+                  color: AppTheme.getTextPrimary(context))),
+          subtitle: Text(
+            '关闭弹窗、页面和图片的过渡动画。',
+            style: TextStyle(
+                fontSize: GlassConstants.fontSmall,
+                color: AppTheme.getTextSecondary(context)),
+          ),
+          activeThumbColor: AppTheme.getPrimaryColor(context),
           value: ref.watch(reduceMotionProvider),
           onChanged: (value) async {
             ref.read(reduceMotionProvider.notifier).state = value;
@@ -2856,15 +3101,33 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '自动更新',
       icon: Icons.update,
       children: [
-        SettingsSwitchTile(
-          title: '自动检查更新',
-          description: '启动软件时按设定频率检查新版本',
-          value: _autoUpdateEnabled,
-          onChanged: (value) async {
-            setState(() => _autoUpdateEnabled = value);
-            final prefs = ref.read(sharedPreferencesProvider);
-            await prefs.setBool(AppSettings.autoUpdateEnabledKey, value);
-          },
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '自动检查更新',
+                    style: labelStyle,
+                  ),
+                  const SizedBox(height: GlassConstants.spacingTiny),
+                  Text(
+                    '启动软件时按设定频率检查新版本',
+                    style: secondaryStyle,
+                  ),
+                ],
+              ),
+            ),
+            Switch(
+              value: _autoUpdateEnabled,
+              onChanged: (value) async {
+                setState(() => _autoUpdateEnabled = value);
+                final prefs = ref.read(sharedPreferencesProvider);
+                await prefs.setBool(AppSettings.autoUpdateEnabledKey, value);
+              },
+            ),
+          ],
         ),
         const SizedBox(height: GlassConstants.spacingMedium),
         Row(
@@ -2919,20 +3182,25 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
               style: secondaryStyle,
             ),
             const SizedBox(width: GlassConstants.spacingCompact),
-            OutlinedButton.icon(
-              onPressed: _isCheckingAppUpdate || _isInstallingAppUpdate
-                  ? null
-                  : _checkForAppUpdate,
-              icon: _isCheckingAppUpdate
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: AppProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.refresh, size: GlassConstants.iconSmall),
-              label: Text(
-                _isCheckingAppUpdate ? '正在检查' : '立即检查',
-                style: textTheme.labelLarge,
+            ValueListenableBuilder<AppUpdateTaskState?>(
+              valueListenable: appUpdateProgressController,
+              builder: (context, state, _) => OutlinedButton.icon(
+                onPressed: _isCheckingAppUpdate ||
+                        appUpdateProgressController.isRunning
+                    ? null
+                    : _checkForAppUpdate,
+                icon: _isCheckingAppUpdate
+                    ? const SizedBox.square(
+                        dimension: GlassConstants.iconSmall,
+                        child: AppProgressIndicator(
+                          strokeWidth: GlassConstants.spacingMicro,
+                        ),
+                      )
+                    : const Icon(Icons.refresh, size: GlassConstants.iconSmall),
+                label: Text(
+                  _isCheckingAppUpdate ? '正在检查' : '立即检查',
+                  style: textTheme.labelLarge,
+                ),
               ),
             ),
           ],
@@ -3028,6 +3296,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       switch (result.status) {
         case AppUpdateStatus.upToDate:
           await _saveSuccessfulUpdateCheck();
+          if (!mounted) return;
           AppTheme.showGlassToast(
             context,
             message: '当前已是最新版本',
@@ -3045,14 +3314,18 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
           }
         case AppUpdateStatus.updateAvailable:
           await _saveSuccessfulUpdateCheck();
+          if (!mounted) return;
           final latestEntry = result.latestEntry;
           if (latestEntry == null) return;
           final action = await showAppUpdatePrompt(context, result);
+          if (!mounted) return;
           switch (action) {
             case AppUpdatePromptAction.manualDownload:
               await openAppUpdateQuarkPan(context);
             case AppUpdatePromptAction.install:
-              await _installAppUpdate(latestEntry.version);
+              unawaited(
+                installAppUpdate(context, version: latestEntry.version),
+              );
             case AppUpdatePromptAction.later:
             case null:
               break;
@@ -3073,62 +3346,6 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     } finally {
       if (mounted) {
         setState(() => _isCheckingAppUpdate = false);
-      }
-    }
-  }
-
-  Future<void> _installAppUpdate(String version) async {
-    if (!mounted) return;
-    setState(() => _isInstallingAppUpdate = true);
-    final progressNotifier = ValueNotifier<AppUpdateDownloadProgress>(
-      const AppUpdateDownloadProgress(receivedBytes: 0),
-    );
-    var progressDialogOpen = true;
-    unawaited(
-      showAppUpdateDownloadProgress(
-        context,
-        version: version,
-        progressListenable: progressNotifier,
-      ).whenComplete(() => progressDialogOpen = false),
-    );
-    void closeProgressDialog() {
-      if (progressDialogOpen && context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-      }
-    }
-
-    try {
-      await AppUpdateService().downloadAndInstall(
-        version: version,
-        executablePath: Platform.resolvedExecutable,
-        onProgress: (progress) => progressNotifier.value = progress,
-      );
-      closeProgressDialog();
-      if (!mounted) return;
-      AppTheme.showGlassToast(
-        context,
-        message: '更新准备完成，软件即将重启',
-        icon: Icons.restart_alt,
-        iconColor: AppTheme.successColor,
-        duration: const Duration(seconds: 3),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      await windowManager.close();
-    } catch (e) {
-      closeProgressDialog();
-      if (!mounted) return;
-      final openPan = await showAppUpdateFallbackDialog(
-        context: context,
-        title: '自动升级失败',
-        message: '更新文件下载或替换失败，是否跳转到网盘手动升级？\n$e',
-      );
-      if (openPan == true) {
-        await openAppUpdateQuarkPan(context);
-      }
-    } finally {
-      progressNotifier.dispose();
-      if (mounted) {
-        setState(() => _isInstallingAppUpdate = false);
       }
     }
   }
@@ -3294,107 +3511,112 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     );
   }
 
+  void _clearProxyResult(String _) {
+    if (_proxyTestResult != null) setState(() => _proxyTestResult = null);
+  }
+
   Future<void> _testProxy() async {
-    final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.setString('proxy_mode', _proxyMode);
-    await prefs.setString('proxy_url', _proxyUrlController.text);
-
+    if (_isTestingProxy) return;
     final customUrl = _proxyTestUrlController.text.trim();
-    String testUrl;
-    String displayLabel;
-
-    if (customUrl.isNotEmpty) {
-      if (!customUrl.startsWith('http://') &&
-          !customUrl.startsWith('https://')) {
-        testUrl = 'https://$customUrl';
-      } else {
-        testUrl = customUrl;
-      }
-      displayLabel = testUrl;
-    } else {
-      testUrl = 'https://www.google.com/';
-      displayLabel = 'Google（www.google.com）';
-    }
+    final mode = _proxyMode;
+    final address = _proxyUrlController.text.trim();
+    final testUrl = customUrl.isEmpty
+        ? 'https://www.google.com/'
+        : customUrl.startsWith('http://') || customUrl.startsWith('https://')
+            ? customUrl
+            : 'https://$customUrl';
 
     setState(() {
       _isTestingProxy = true;
       _proxyTestResult = null;
     });
 
-    final ok = await testProxyConnection(testUrl);
-
-    if (mounted) {
-      setState(() {
-        _isTestingProxy = false;
-        _proxyTestResult = ok ? '连接成功 ($displayLabel)' : '连接失败，请检查代理设置';
-      });
+    try {
+      final ok = await testProxyConnection(testUrl,
+          proxyMode: mode, proxyUrl: address);
+      if (mounted &&
+          mode == _proxyMode &&
+          address == _proxyUrlController.text.trim() &&
+          customUrl == _proxyTestUrlController.text.trim()) {
+        setState(() => _proxyTestResult = ok ? '连接成功' : '连接失败，请检查代理设置');
+      }
+    } finally {
+      if (mounted) setState(() => _isTestingProxy = false);
     }
   }
 
   Future<bool> _saveSettings() async {
+    if (_isSavingSettings) return false;
+    setState(() => _saveError = null);
     if (_translationConfig.enabled && _translationConfig.provider == 'llm') {
-      try {
-        _translationConfig.completionsUri;
-      } on FormatException {
-        setState(() => _selectedSidebarIndex =
-            _categories.indexWhere((category) => category.label == '刮削'));
-        AppTheme.showGlassToast(context,
-            message: '请填写有效的 LLM 接口地址和模型名称',
-            icon: Icons.error_outline,
-            iconColor: AppTheme.errorColor);
+      final baseUrlError =
+          MetadataTranslationConfig.parseBaseUrl(_translationConfig.baseUrl) ==
+                  null
+              ? '请输入有效的接口地址'
+              : null;
+      final modelError =
+          _translationConfig.model.trim().isEmpty ? '请输入模型名称' : null;
+      setState(() {
+        _translationBaseUrlError = baseUrlError;
+        _translationModelError = modelError;
+      });
+      if (baseUrlError != null || modelError != null) {
+        setState(() {
+          _selectedSidebarIndex =
+              _categories.indexWhere((category) => category.label == '刮削');
+          _markedItem = '元信息自动翻译';
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          (_translationBaseUrlError != null
+                  ? _translationBaseUrlFocus
+                  : _translationModelFocus)
+              .requestFocus();
+        });
         return false;
       }
     }
+    setState(() => _isSavingSettings = true);
     final prefs = ref.read(sharedPreferencesProvider);
-
-    await prefs.setString(MetadataTranslationConfig.settingsKey,
-        jsonEncode(_translationConfig.toMap()));
-    await prefs.setString('library_path', jsonEncode(_libraryPaths));
-    await prefs.setString('sorted_paths', jsonEncode(_sortedPaths));
-    await prefs.setString('cleared_paths', jsonEncode(_clearedPaths));
-    await prefs.setString('proxy_mode', _proxyMode);
-    await prefs.setString('proxy_url', _proxyUrlController.text);
-    await prefs.setString(
-        'proxy_test_url', _proxyTestUrlController.text.trim());
-    await prefs.setString(
-        'cookie_acgying', _cookieAcgyingController.text.trim());
-    await prefs.setString('cookie_feixue', _cookieFeixueController.text.trim());
-    await prefs.setString('cookie_vikacg', _cookieVikacgController.text.trim());
-    await prefs.setString(
-        'cookie_pilipili', _cookiePilipiliController.text.trim());
-    await prefs.setString('cookie_2dfan', _cookie2dfanController.text.trim());
-    await prefs.setString('cookie_dlsite', _cookieDlsiteController.text.trim());
-    await prefs.setString(
-        'domain_acgying', _domainAcgyingController.text.trim());
-    await prefs.setString('domain_feixue', _domainFeixueController.text.trim());
-    await prefs.setString('domain_vikacg', _domainVikacgController.text.trim());
-    await prefs.setString('domain_2dfan', _domain2dfanController.text.trim());
-    await prefs.setString('webdav_url', _webdavUrlController.text.trim());
-    await prefs.setString(
-        'webdav_username', _webdavUsernameController.text.trim());
-    await prefs.setString('webdav_password', _webdavPasswordController.text);
-    await prefs.setString('font_family', _selectedFont);
-    await prefs.setDouble('font_size', _fontSize);
-    await prefs.setDouble('detail_font_size', _detailFontSize);
-    await prefs.setBool(AppSettings.noImageModeKey, _noImageMode);
-    await prefs.setBool(AppSettings.keepPlayedInGamesKey, _keepPlayedInGames);
-    await prefs.setBool(
-        AppSettings.scrapeReviewEnabledKey, _scrapeReviewEnabled);
-    await prefs.flush();
-    ref.invalidate(scrapeReviewEnabledProvider);
-
-    if (!mounted) return true;
-
-    ref.invalidate(fontSizeProvider);
-    ref.invalidate(detailFontSizeProvider);
-    ref.invalidate(pageSizeProvider);
-
-    await HtmlScraper.reloadCustomDomains();
-
-    if (mounted) {
-      AppTheme.showGlassToast(context, message: '设置已保存');
+    try {
+      final draft = _currentDraft();
+      final changes = {
+        for (final entry in draft.entries)
+          if (_savedDraft[entry.key] != entry.value) entry.key: entry.value,
+      };
+      await prefs.commitValues(changes);
+      if (!mounted) return true;
+      _savedDraft.addAll(changes);
+      ref.invalidate(scrapeReviewEnabledProvider);
+      ref.invalidate(fontSizeProvider);
+      ref.invalidate(detailFontSizeProvider);
+      ref.invalidate(pageSizeProvider);
+      try {
+        if (changes.keys.any((key) => key.startsWith('domain_'))) {
+          await HtmlScraper.reloadCustomDomains();
+        }
+      } catch (error, stackTrace) {
+        AppLogger.instance
+            .error('SettingsUI', '设置已保存，刷新域名配置失败', error, stackTrace);
+        if (mounted) {
+          AppTheme.showGlassToast(context,
+              message: '设置已保存；域名配置刷新失败，请重试。',
+              icon: Icons.warning_amber,
+              iconColor: AppTheme.warningColor);
+          return true;
+        }
+      }
+      if (mounted) AppTheme.showGlassToast(context, message: '设置已保存');
+      return true;
+    } catch (error, stackTrace) {
+      AppLogger.instance.error('SettingsUI', '保存设置失败', error, stackTrace);
+      if (mounted) {
+        setState(() => _saveError = '设置保存失败，请重试。');
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _isSavingSettings = false);
     }
-    return true;
   }
 
   void _showBlacklistDialog() {
@@ -3453,6 +3675,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   Future<void> _scanNow() async {
+    if (_isScanningLibrary || _isSavingSettings) return;
     if (_libraryPaths.isEmpty) {
       AppTheme.showGlassToast(context,
           message: '请先配置游戏库目录',
@@ -3461,8 +3684,9 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       return;
     }
 
-    if (!await _saveSettings()) return;
+    if (!await _saveSettings() || !mounted || _isDraftDirty) return;
 
+    setState(() => _isScanningLibrary = true);
     try {
       final scanner = ref.read(gameScannerServiceProvider);
       final ignoreFolders = _getIgnoreFolders('scan_ignore_folders');
@@ -3486,6 +3710,8 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
       }
+    } finally {
+      if (mounted) setState(() => _isScanningLibrary = false);
     }
   }
 
@@ -3504,16 +3730,28 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
       title: '备份图片',
       icon: Icons.image_outlined,
       children: [
-        SettingsSwitchTile(
-          title: '备份时包含游戏图片',
-          description: '本地和 WebDAV 备份包可能因此变大。云端仅上传新增或变化的图片。',
-          value: _backupImages,
-          onChanged: (value) async {
-            setState(() => _backupImages = value);
-            final prefs = ref.read(sharedPreferencesProvider);
-            await prefs.setBool(AppSettings.backupImagesKey, value);
-            await prefs.flush();
-          },
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '开启后会将游戏图片加入本地和 WebDAV 备份，可能导致备份包很大。云端仅上传新增或变化的图片。',
+                style: TextStyle(
+                  color: AppTheme.getTextSecondary(context),
+                  fontSize: GlassConstants.fontSmall,
+                ),
+              ),
+            ),
+            Switch(
+              value: _backupImages,
+              activeThumbColor: AppTheme.getPrimaryColor(context),
+              onChanged: (value) async {
+                setState(() => _backupImages = value);
+                final prefs = ref.read(sharedPreferencesProvider);
+                await prefs.setBool(AppSettings.backupImagesKey, value);
+                await prefs.flush();
+              },
+            ),
+          ],
         ),
       ],
     );
@@ -3561,6 +3799,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
           children: [
             Expanded(
               child: ElevatedButton.icon(
+                key: const ValueKey('webdav-list-backups'),
                 onPressed: _isLoadingBackups ? null : _showBackupList,
                 icon: _isLoadingBackups
                     ? const SizedBox(
@@ -3594,6 +3833,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         const SizedBox(height: GlassConstants.spacingMedium),
         _buildWebdavTextField(
           controller: _webdavUrlController,
+          fieldKey: 'url',
           label: '服务地址',
           hint: 'https://your-webdav-server.com/remote.php/dav/files/username/',
           icon: Icons.link,
@@ -3601,6 +3841,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
         const SizedBox(height: GlassConstants.spacingCompact),
         _buildWebdavTextField(
           controller: _webdavUsernameController,
+          fieldKey: 'username',
           label: '用户名',
           hint: 'WebDAV 账号',
           icon: Icons.person_outline,
@@ -3616,6 +3857,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     required String label,
     required String hint,
     required IconData icon,
+    String? fieldKey,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3626,6 +3868,7 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
                 fontSize: GlassConstants.fontBody)),
         const SizedBox(height: GlassConstants.spacingSmall),
         TextField(
+          key: fieldKey == null ? null : ValueKey('webdav-$fieldKey-input'),
           controller: controller,
           style: TextStyle(
               color: AppTheme.getTextPrimary(context),
@@ -3781,24 +4024,49 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   Future<void> _importLocalBackup() async {
-    final confirmed = await showAppDialog<bool>(
+    final confirmed = await showGlassDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppTheme.getSurfaceColor(context),
-        title: Text('确认导入备份',
-            style: TextStyle(color: AppTheme.getTextPrimary(context))),
-        content: Text('导入备份将替换当前数据库和设置。导入后需要重启应用才能生效。',
-            style: TextStyle(color: AppTheme.getTextSecondary(context))),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('取消')),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('确定导入',
-                style: TextStyle(color: AppTheme.warningColor)),
+      child: Builder(
+        builder: (ctx) => SizedBox(
+          width: LayoutConstants.compactFormDialogWidth,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(GlassConstants.spacingLarge),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('确认导入备份', style: AppTypography.dialogTitle(ctx)),
+                const SizedBox(height: GlassConstants.spacingMedium),
+                Text(
+                  '导入备份将替换当前数据库和设置。导入后需要重启应用才能生效。',
+                  style: TextStyle(
+                    fontSize: GlassConstants.fontControl,
+                    height: AppTypography.bodyHeight,
+                    color: AppTheme.getTextPrimary(ctx),
+                  ),
+                ),
+                const SizedBox(height: GlassConstants.spacingLarge),
+                OverflowBar(
+                  alignment: MainAxisAlignment.end,
+                  spacing: GlassConstants.spacingSmall,
+                  overflowSpacing: GlassConstants.spacingSmall,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(false),
+                      child: const Text('取消'),
+                    ),
+                    ElevatedButton(
+                      style:
+                          AppButtonStyles.solid(color: AppTheme.warningColor),
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                      child: const Text('确定导入'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
-        ],
+        ),
       ),
     );
 
@@ -3863,16 +4131,34 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     setState(() => _isLoadingBackups = true);
 
     final service = ref.read(webdavServiceProvider);
-    final files = await service.listBackups(
-      serverUrl: url,
-      username: username,
-      password: password,
-    );
-
-    if (mounted) {
+    final identity = '$url\n$username\n$password';
+    final revision = ++_backupListRevision;
+    bool isCurrent() =>
+        mounted &&
+        revision == _backupListRevision &&
+        identity ==
+            '${_webdavUrlController.text.trim()}\n${_webdavUsernameController.text.trim()}\n${_webdavPasswordController.text}';
+    try {
+      final files = await service.listBackups(
+        serverUrl: url,
+        username: username,
+        password: password,
+      );
+      if (!isCurrent()) return;
       setState(() {
         _isLoadingBackups = false;
         _backupFiles = files;
+        _backupListIdentity = identity;
+        _backupListError = null;
+      });
+      _showBackupDialog();
+    } catch (error) {
+      if (!isCurrent()) return;
+      setState(() {
+        _isLoadingBackups = false;
+        if (_backupListIdentity != identity) _backupFiles = null;
+        _backupListError =
+            error is WebDavListException ? error.message : '读取云端备份失败，请重试';
       });
       _showBackupDialog();
     }
@@ -3880,117 +4166,167 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
 
   void _showBackupDialog() {
     final files = _backupFiles ?? [];
+    final listError = _backupListError;
 
-    showAppDialog(
+    showGlassDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppTheme.getSurfaceColor(context),
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(GlassConstants.radiusLarge)),
-        title: Row(
-          children: [
-            Icon(Icons.cloud_queue,
-                color: AppTheme.getPrimaryColor(context),
-                size: GlassConstants.iconSection),
-            const SizedBox(width: GlassConstants.spacingSmall),
-            Text('云端备份列表',
-                style: TextStyle(
-                    color: AppTheme.getTextPrimary(context),
-                    fontSize: GlassConstants.fontSection)),
-            const Spacer(),
-            IconButton(
-              icon: const Icon(Icons.refresh, size: GlassConstants.iconControl),
-              color: AppTheme.getTextSecondary(context),
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                _showBackupList();
-              },
-              tooltip: '刷新',
-            ),
-            IconButton(
-              icon: const Icon(Icons.close, size: GlassConstants.iconControl),
-              color: AppTheme.getTextSecondary(context),
-              onPressed: () => Navigator.of(ctx).pop(),
-            ),
-          ],
-        ),
-        content: SizedBox(
-          width: 780,
-          child: files.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.symmetric(
-                      vertical: GlassConstants.spacingXLarge),
-                  child: Center(
-                    child: Text('暂无备份文件',
-                        style: TextStyle(
-                            color: AppTheme.getTextSecondary(context))),
-                  ),
-                )
-              : SingleChildScrollView(
-                  child: DataTable(
-                    columnSpacing: 16,
-                    headingTextStyle: TextStyle(
-                      color: AppTheme.getTextPrimary(context),
-                      fontWeight: AppTypography.semibold,
-                      fontSize: GlassConstants.fontBody,
+      child: Builder(
+        builder: (ctx) => Padding(
+          padding: const EdgeInsets.all(GlassConstants.spacingLarge),
+          child: SizedBox(
+            width: 780,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.cloud_queue,
+                        color: AppTheme.getPrimaryColor(ctx),
+                        size: GlassConstants.iconSection),
+                    const SizedBox(width: GlassConstants.spacingSmall),
+                    Text('云端备份列表', style: AppTypography.dialogTitle(ctx)),
+                    const Spacer(),
+                    IconButton(
+                      icon: const Icon(Icons.refresh,
+                          size: GlassConstants.iconControl),
+                      color: AppTheme.getTextSecondary(ctx),
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _showBackupList();
+                      },
+                      tooltip: '刷新',
                     ),
-                    dataTextStyle: TextStyle(
-                        color: AppTheme.getTextPrimary(context),
-                        fontSize: GlassConstants.fontBody),
-                    columns: const [
-                      DataColumn(label: Text('文件名')),
-                      DataColumn(label: Text('大小')),
-                      DataColumn(label: Text('备份日期')),
-                      DataColumn(label: Text('操作'), numeric: false),
-                    ],
-                    rows: files.where((f) => f.sizeBytes > 0).map((f) {
-                      return DataRow(cells: [
-                        DataCell(
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 280),
-                            child: Text(
-                              f.name,
-                              softWrap: true,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+                    IconButton(
+                      icon: const Icon(Icons.close,
+                          size: GlassConstants.iconControl),
+                      color: AppTheme.getTextSecondary(ctx),
+                      tooltip: '关闭',
+                      onPressed: () => Navigator.of(ctx).pop(),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: GlassConstants.spacingMedium),
+                if (listError != null && files.isEmpty)
+                  AppLoadError(
+                    message: listError,
+                    onRetry: () {
+                      Navigator.of(ctx).pop();
+                      _showBackupList();
+                    },
+                  )
+                else if (files.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                        vertical: GlassConstants.spacingXLarge),
+                    child: Center(
+                      child: Text('暂无备份文件',
+                          style:
+                              TextStyle(color: AppTheme.getTextSecondary(ctx))),
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (listError != null)
+                          Row(children: [
+                            Expanded(
+                                child: Text('$listError，以下为上次成功列表，请重试后再操作。',
+                                    key: const ValueKey('backup-list-stale'))),
+                            TextButton(
+                                onPressed: () {
+                                  Navigator.of(ctx).pop();
+                                  _showBackupList();
+                                },
+                                child: const Text('重试'))
+                          ]),
+                        Flexible(
+                          child: SingleChildScrollView(
+                            child: DataTable(
+                              columnSpacing: 16,
+                              headingTextStyle: TextStyle(
+                                color: AppTheme.getTextPrimary(ctx),
+                                fontWeight: AppTypography.semibold,
+                                fontSize: GlassConstants.fontBody,
+                              ),
+                              dataTextStyle: TextStyle(
+                                  color: AppTheme.getTextPrimary(ctx),
+                                  fontSize: GlassConstants.fontBody),
+                              columns: const [
+                                DataColumn(label: Text('文件名')),
+                                DataColumn(label: Text('大小')),
+                                DataColumn(label: Text('备份日期')),
+                                DataColumn(label: Text('操作'), numeric: false),
+                              ],
+                              rows:
+                                  files.where((f) => f.sizeBytes > 0).map((f) {
+                                return DataRow(cells: [
+                                  DataCell(
+                                    ConstrainedBox(
+                                      constraints:
+                                          const BoxConstraints(maxWidth: 280),
+                                      child: Text(
+                                        f.name,
+                                        softWrap: true,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ),
+                                  DataCell(Text(f.sizeFormatted)),
+                                  DataCell(Text(f.modifiedDate != null
+                                      ? '${f.modifiedDate!.year}-${f.modifiedDate!.month.toString().padLeft(2, '0')}-${f.modifiedDate!.day.toString().padLeft(2, '0')} ${f.modifiedDate!.hour.toString().padLeft(2, '0')}:${f.modifiedDate!.minute.toString().padLeft(2, '0')}'
+                                      : '-')),
+                                  DataCell(
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        AppMiniIconButton(
+                                          icon: Icons.download,
+                                          tooltip: '下载',
+                                          color: AppTheme.getPrimaryColor(ctx),
+                                          onTap: listError != null
+                                              ? null
+                                              : () =>
+                                                  _downloadBackupFile(f.name),
+                                        ),
+                                        const SizedBox(
+                                            width: GlassConstants.spacingTiny),
+                                        AppMiniIconButton(
+                                          icon: Icons.file_download_outlined,
+                                          tooltip: '导入',
+                                          color: AppTheme.successColor,
+                                          onTap: listError != null
+                                              ? null
+                                              : () => _importBackupFile(f.name),
+                                        ),
+                                        const SizedBox(
+                                            width: GlassConstants.spacingTiny),
+                                        AppMiniIconButton(
+                                          icon: Icons.delete_outline,
+                                          tooltip: '删除',
+                                          color: AppTheme.errorColor,
+                                          onTap: listError != null
+                                              ? null
+                                              : () => _deleteBackupWithConfirm(
+                                                  f.name),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ]);
+                              }).toList(),
                             ),
                           ),
                         ),
-                        DataCell(Text(f.sizeFormatted)),
-                        DataCell(Text(f.modifiedDate != null
-                            ? '${f.modifiedDate!.year}-${f.modifiedDate!.month.toString().padLeft(2, '0')}-${f.modifiedDate!.day.toString().padLeft(2, '0')} ${f.modifiedDate!.hour.toString().padLeft(2, '0')}:${f.modifiedDate!.minute.toString().padLeft(2, '0')}'
-                            : '-')),
-                        DataCell(
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              AppMiniIconButton(
-                                icon: Icons.download,
-                                tooltip: '下载',
-                                color: AppTheme.getPrimaryColor(context),
-                                onTap: () => _downloadBackupFile(f.name),
-                              ),
-                              const SizedBox(width: GlassConstants.spacingTiny),
-                              AppMiniIconButton(
-                                icon: Icons.file_download_outlined,
-                                tooltip: '导入',
-                                color: AppTheme.successColor,
-                                onTap: () => _importBackupFile(f.name),
-                              ),
-                              const SizedBox(width: GlassConstants.spacingTiny),
-                              AppMiniIconButton(
-                                icon: Icons.delete_outline,
-                                tooltip: '删除',
-                                color: AppTheme.errorColor,
-                                onTap: () => _deleteBackupWithConfirm(f.name),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ]);
-                    }).toList(),
+                      ],
+                    ),
                   ),
-                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -4126,27 +4462,49 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   Future<void> _importBackupFile(String fileName) async {
-    final confirmed = await showAppDialog<bool>(
+    final confirmed = await showGlassDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppTheme.getSurfaceColor(context),
-        title: Text('确认导入备份',
-            style: TextStyle(color: AppTheme.getTextPrimary(context))),
-        content: Text(
-          '导入备份将替换当前数据库和设置。导入后需要重启应用才能生效。\n\n确定要导入 "$fileName" 吗？',
-          style: TextStyle(color: AppTheme.getTextSecondary(context)),
+      child: Builder(
+        builder: (ctx) => SizedBox(
+          width: LayoutConstants.compactFormDialogWidth,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(GlassConstants.spacingLarge),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('确认导入备份', style: AppTypography.dialogTitle(ctx)),
+                const SizedBox(height: GlassConstants.spacingMedium),
+                Text(
+                  '导入备份将替换当前数据库和设置。导入后需要重启应用才能生效。\n\n确定要导入 "$fileName" 吗？',
+                  style: TextStyle(
+                    fontSize: GlassConstants.fontControl,
+                    height: AppTypography.bodyHeight,
+                    color: AppTheme.getTextPrimary(ctx),
+                  ),
+                ),
+                const SizedBox(height: GlassConstants.spacingLarge),
+                OverflowBar(
+                  alignment: MainAxisAlignment.end,
+                  spacing: GlassConstants.spacingSmall,
+                  overflowSpacing: GlassConstants.spacingSmall,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(false),
+                      child: const Text('取消'),
+                    ),
+                    ElevatedButton(
+                      style:
+                          AppButtonStyles.solid(color: AppTheme.warningColor),
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                      child: const Text('确定导入'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('确定导入',
-                style: TextStyle(color: AppTheme.warningColor)),
-          ),
-        ],
       ),
     );
 
@@ -4416,25 +4774,48 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
   }
 
   Future<void> _deleteBackupWithConfirm(String fileName) async {
-    final confirmed = await showAppDialog<bool>(
+    final confirmed = await showGlassDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppTheme.getSurfaceColor(context),
-        title: Text('确认删除',
-            style: TextStyle(color: AppTheme.getTextPrimary(context))),
-        content: Text('确定要删除云端备份 "$fileName" 吗？此操作不可撤销。',
-            style: TextStyle(color: AppTheme.getTextSecondary(context))),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
+      child: Builder(
+        builder: (ctx) => SizedBox(
+          width: LayoutConstants.compactFormDialogWidth,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(GlassConstants.spacingLarge),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('确认删除', style: AppTypography.dialogTitle(ctx)),
+                const SizedBox(height: GlassConstants.spacingMedium),
+                Text(
+                  '确定要删除云端备份 "$fileName" 吗？此操作不可撤销。',
+                  style: TextStyle(
+                    fontSize: GlassConstants.fontControl,
+                    height: AppTypography.bodyHeight,
+                    color: AppTheme.getTextPrimary(ctx),
+                  ),
+                ),
+                const SizedBox(height: GlassConstants.spacingLarge),
+                OverflowBar(
+                  alignment: MainAxisAlignment.end,
+                  spacing: GlassConstants.spacingSmall,
+                  overflowSpacing: GlassConstants.spacingSmall,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(false),
+                      child: const Text('取消'),
+                    ),
+                    ElevatedButton(
+                      style: AppButtonStyles.solid(color: AppTheme.errorColor),
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                      child: const Text('删除'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child:
-                const Text('删除', style: TextStyle(color: AppTheme.errorColor)),
-          ),
-        ],
+        ),
       ),
     );
 
@@ -4463,11 +4844,13 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
 
 class _SidebarCategory {
   final String label;
+  final String saveHint;
   final IconData icon;
   final List<String> items;
 
   const _SidebarCategory({
     required this.label,
+    required this.saveHint,
     required this.icon,
     required this.items,
   });

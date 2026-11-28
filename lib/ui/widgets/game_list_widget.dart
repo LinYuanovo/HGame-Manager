@@ -9,11 +9,14 @@ import 'package:file_picker/file_picker.dart';
 import '../../../core/models/models.dart';
 import '../../../core/models/context_menu_config.dart';
 import '../../../core/providers/providers.dart';
+import 'package:hgame_manager/core/repositories/game_repository.dart';
 import '../../../core/services/app_logger.dart';
 import '../../../core/services/image_service.dart';
 import '../../../core/services/folder_rename_service.dart';
 import '../../../core/services/game_launch_service.dart';
+import '../../../core/services/game_move_service.dart';
 import '../../../core/services/folder_move_progress.dart';
+import '../../../core/services/game_batch_delete_service.dart';
 import '../theme/app_theme.dart';
 import '../pages/games/game_detail_page.dart';
 import '../../../core/services/play_time_tracker.dart';
@@ -23,8 +26,9 @@ import '../../../core/utils/app_settings.dart';
 import '../../../core/utils/cleared_game_path_utils.dart';
 import '../../../core/utils/game_data_paths.dart';
 import 'multi_select_controller.dart';
-import 'folder_move_progress_dialog.dart';
+import 'game_batch_delete_dialog.dart';
 import 'game_path_dialog.dart';
+import 'folder_move_progress_dialog.dart';
 import 'picture_motion.dart';
 import 'result_location.dart';
 import 'rating_input.dart';
@@ -79,6 +83,7 @@ class GameListWidget extends ConsumerStatefulWidget {
 
 class _GameListWidgetState extends ConsumerState<GameListWidget> {
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
   final MultiSelectController<Game> _multiSelectController =
       MultiSelectController<Game>();
   ViewMode _viewMode = ViewMode.poster;
@@ -108,6 +113,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
   int _dataRevision = 0;
   int? _posterAnchorIndex;
   bool _detailOpen = false;
+  bool _deleteInProgress = false;
 
   int get _itemsPerPage {
     if (_viewMode == ViewMode.list) return _listItemsPerPage;
@@ -127,17 +133,29 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
 
   Future<bool> _isBackupOnly(Game game) async {
     if (!game.isCleared) return false;
+    if (game.clearedBackupPath != null &&
+        path.equals(game.clearedBackupPath!, game.path)) {
+      final stored = game.id == null
+          ? null
+          : await ref.read(gameRepositoryProvider).getStoredGamePath(game.id!);
+      return stored == null ||
+          path.equals(stored, game.path) ||
+          !await Directory(stored).exists();
+    }
 
-    if (!ClearedGamePathUtils.hasBackupSegment(game.path)) {
+    final configuredClearedPath =
+        await AppSettings.getClearedPathForGame(game.path);
+    final clearedPath = configuredClearedPath.isNotEmpty
+        ? configuredClearedPath
+        : _legacyClearedRoot(game.path);
+    if (!_isClearedBackupPath(game.path, clearedPath)) {
       return !await Directory(game.path).exists();
     }
 
     // game.path 可能已被切换成实际存在的 Backup 目录，需要检查同级的本体目录。
     final backupDir = Directory(game.path).parent;
     final clearedDir = backupDir.parent;
-    if (!await Directory(game.path).exists() ||
-        path.basename(backupDir.path).toLowerCase() != 'backup' ||
-        !await clearedDir.exists()) {
+    if (!await Directory(game.path).exists() || !await clearedDir.exists()) {
       return true;
     }
 
@@ -174,6 +192,11 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     if (!parent.endsWith('/')) parent = '$parent/';
     return child.startsWith(parent);
   }
+
+  bool _isClearedBackupPath(String gamePath, String clearedPath) =>
+      clearedPath.isNotEmpty &&
+      ClearedGamePathUtils.isSameOrChildPath(
+          gamePath, path.join(clearedPath, 'Backup'));
 
   String _legacyClearedRoot(String gamePath) {
     final normalized = gamePath.replaceAll('\\', '/');
@@ -352,6 +375,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     }
     _coverOrigins.cancelFlight(restore: false);
     _locationScroll.dispose();
+    _searchFocus.dispose();
     _searchController.dispose();
     _pageJumpController.dispose();
     _columnCountController.dispose();
@@ -548,6 +572,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           alignment: Alignment.centerRight,
                           children: [
                             GlassSearchBar(
+                              focusNode: _searchFocus,
                               controller: _searchController,
                               hintText: '搜索游戏（标题/路径/简介）...',
                               onChanged: (value) {
@@ -560,26 +585,29 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                             ),
                             if (_searchController.text.isNotEmpty)
                               GestureDetector(
-                                onTap: () {
-                                  _searchController.clear();
-                                  setState(() {});
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.all(
-                                      GlassConstants.spacingTiny),
-                                  margin: const EdgeInsets.only(
-                                      right: GlassConstants.spacingLoose),
-                                  decoration: BoxDecoration(
-                                    color: AppTheme.getTextSecondary(context)
-                                        .withValues(alpha: 0.2),
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Icon(
-                                    Icons.close,
-                                    size: GlassConstants.iconCompact,
-                                    color: AppTheme.getTextSecondary(context),
+                                key: const ValueKey('game-search-clear'),
+                                child: Tooltip(
+                                  message: '清除搜索',
+                                  child: Container(
+                                    padding: const EdgeInsets.all(
+                                        GlassConstants.spacingTiny),
+                                    margin: const EdgeInsets.only(
+                                        right: GlassConstants.spacingLoose),
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.getTextSecondary(context)
+                                          .withValues(alpha: 0.2),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Icon(
+                                      Icons.close,
+                                      size: GlassConstants.iconCompact,
+                                      color: AppTheme.getTextSecondary(context),
+                                    ),
                                   ),
                                 ),
+                                onTap: () {
+                                  _clearSearch();
+                                },
                               ),
                           ],
                         ),
@@ -1345,32 +1373,32 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
   }
 
   Widget _buildGameList(List<Game> displayedGames, int totalCount) {
+    if (totalCount == 0 && widget.games.isNotEmpty) {
+      return Semantics(
+        liveRegion: true,
+        label: '没有找到匹配的游戏，可清除搜索后查看全部',
+        child: EmptyStateWidget(
+          icon: Icons.search_off_outlined,
+          message: '没有找到匹配的游戏',
+          subMessage: '当前搜索：${_searchController.text.trim()}',
+          subMessageMaxLines: 2,
+          action: TextButton.icon(
+            onPressed: _clearSearch,
+            icon: const Icon(Icons.clear),
+            label: const Text('清除搜索'),
+          ),
+        ),
+      );
+    }
     if (totalCount == 0) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.videogame_asset_off_outlined,
-                size: GlassConstants.iconEmptyState,
-                color:
-                    AppTheme.getTextSecondary(context).withValues(alpha: 0.3)),
-            const SizedBox(height: GlassConstants.spacingMedium),
-            Text('暂无游戏',
-                style: TextStyle(
-                    color: AppTheme.getTextSecondary(context)
-                        .withValues(alpha: 0.6),
-                    fontSize: GlassConstants.fontTitle)),
-            const SizedBox(height: GlassConstants.spacingSmall),
-            Text('请先在设置中配置并扫描游戏库',
-                style: TextStyle(
-                    color: AppTheme.getTextSecondary(context)
-                        .withValues(alpha: 0.4),
-                    fontSize: GlassConstants.fontBody)),
-            TextButton(
-                onPressed: () =>
-                    showSettingsDialog(context, ref, targetItem: '游戏库设置'),
-                child: const Text('打开游戏库设置')),
-          ],
+      return EmptyStateWidget(
+        icon: Icons.videogame_asset_off_outlined,
+        message: '暂无游戏',
+        subMessage: '请先在设置中配置并扫描游戏库',
+        action: TextButton(
+          onPressed: () =>
+              showSettingsDialog(context, ref, targetItem: '游戏库设置'),
+          child: const Text('打开游戏库设置'),
         ),
       );
     }
@@ -1389,6 +1417,12 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
             : _buildPosterView(displayedGames),
       ),
     );
+  }
+
+  void _clearSearch() {
+    _searchController.clear();
+    setState(() {});
+    _searchFocus.requestFocus();
   }
 
   void _locateGame(int id) {
@@ -1568,7 +1602,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
               final isShiftPressed = HardwareKeyboard.instance.isShiftPressed;
               if (isShiftPressed) {
                 setState(() => _multiSelectController.selectRange(
-                    game, _sortGames(widget.games)));
+                    game, _getFilteredAndSortedGames()));
               } else {
                 setState(() => _multiSelectController.toggleSelection(game));
               }
@@ -1597,72 +1631,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                             fit: BoxFit.cover,
                             borderRadius: BorderRadius.circular(
                                 GlassConstants.radiusSmall)),
-                        if (isBackupOnly)
-                          Positioned(
-                            top: 4,
-                            left: 4,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: GlassConstants.spacingTight,
-                                  vertical: GlassConstants.spacingMicro),
-                              decoration: BoxDecoration(
-                                color: AppTheme.getOverlayColor(context),
-                                borderRadius: BorderRadius.circular(
-                                    GlassConstants.radiusCompact),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.cloud_queue,
-                                    size: GlassConstants.iconSmall,
-                                    color: AppTheme.lightForegroundColor
-                                        .withValues(alpha: 0.7),
-                                  ),
-                                  SizedBox(width: GlassConstants.spacingMicro),
-                                  Text(
-                                    '仅备份',
-                                    style: TextStyle(
-                                      fontSize: GlassConstants.fontControl,
-                                      color: AppTheme.lightForegroundColor
-                                          .withValues(alpha: 0.7),
-                                      fontWeight: AppTypography.medium,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
                         if (game.isCleared)
-                          Positioned(
-                            top: 4,
-                            left: isBackupOnly ? 70 : 4,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: GlassConstants.spacingTight,
-                                  vertical: GlassConstants.spacingMicro),
-                              decoration: BoxDecoration(
-                                color: AppTheme.getStarColor(context)
-                                    .withValues(alpha: 0.9),
-                                borderRadius: BorderRadius.circular(
-                                    GlassConstants.radiusCompact),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: const [
-                                  Icon(Icons.emoji_events,
-                                      size: GlassConstants.iconSmall,
-                                      color: AppTheme.lightForegroundColor),
-                                  SizedBox(width: GlassConstants.spacingMicro),
-                                  Text('通关',
-                                      style: TextStyle(
-                                          fontSize: GlassConstants.fontControl,
-                                          color: AppTheme.lightForegroundColor,
-                                          fontWeight: AppTypography.semibold)),
-                                ],
-                              ),
-                            ),
-                          )
+                          _buildClearedBadges(isBackupOnly, poster: false)
                         else if (game.isPlayed &&
                             !isBackupOnly &&
                             widget.contextMenuMode == ContextMenuMode.games)
@@ -1717,7 +1687,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis),
                       if (game.pathMissing)
-                        const Text('路径失效',
+                        const Text('路径失效 · 打开详情重新定位',
                             style: TextStyle(
                                 color: AppTheme.warningColor,
                                 fontSize: GlassConstants.fontSmall)),
@@ -1893,7 +1863,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
               final isShiftPressed = HardwareKeyboard.instance.isShiftPressed;
               if (isShiftPressed) {
                 setState(() => _multiSelectController.selectRange(
-                    game, _sortGames(widget.games)));
+                    game, _getFilteredAndSortedGames()));
               } else {
                 setState(() => _multiSelectController.toggleSelection(game));
               }
@@ -1916,79 +1886,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           borderRadius: BorderRadius.vertical(
                               top:
                                   Radius.circular(GlassConstants.radiusLarge))),
-                      if (isBackupOnly)
-                        Positioned(
-                          top: 8,
-                          left: 8,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: GlassConstants.spacingSmall,
-                                vertical: GlassConstants.spacingTiny),
-                            decoration: BoxDecoration(
-                              color: AppTheme.getOverlayColor(context),
-                              borderRadius: BorderRadius.circular(
-                                  GlassConstants.radiusSmall),
-                              border: Border.all(
-                                color: AppTheme.getBorderLightColor(context)
-                                    .withValues(alpha: 0.2),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.cloud_queue,
-                                  size: GlassConstants.iconSmall,
-                                  color: AppTheme.lightForegroundColor
-                                      .withValues(alpha: 0.7),
-                                ),
-                                SizedBox(width: GlassConstants.spacingTiny),
-                                Text(
-                                  '仅备份',
-                                  style: TextStyle(
-                                    fontSize: GlassConstants.fontControl,
-                                    color: AppTheme.lightForegroundColor
-                                        .withValues(alpha: 0.7),
-                                    fontWeight: AppTypography.medium,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
                       if (game.isCleared)
-                        Positioned(
-                          top: 8,
-                          left: isBackupOnly ? 110 : 8,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: GlassConstants.spacingSmall,
-                                vertical: GlassConstants.spacingTiny),
-                            decoration: BoxDecoration(
-                              color: AppTheme.getStarColor(context)
-                                  .withValues(alpha: 0.9),
-                              borderRadius: BorderRadius.circular(
-                                  GlassConstants.radiusSmall),
-                              border: Border.all(
-                                  color: AppTheme.getBorderLightColor(context)
-                                      .withValues(alpha: 0.2)),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: const [
-                                Icon(Icons.emoji_events,
-                                    size: GlassConstants.iconSmall,
-                                    color: AppTheme.lightForegroundColor),
-                                SizedBox(width: GlassConstants.spacingTiny),
-                                Text('通关',
-                                    style: TextStyle(
-                                        fontSize: GlassConstants.fontControl,
-                                        color: AppTheme.lightForegroundColor,
-                                        fontWeight: AppTypography.semibold)),
-                              ],
-                            ),
-                          ),
-                        )
+                        _buildClearedBadges(isBackupOnly, poster: true)
                       else if (game.isPlayed &&
                           !isBackupOnly &&
                           widget.contextMenuMode == ContextMenuMode.games)
@@ -2030,8 +1929,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           ),
                         ),
                       Positioned(
-                        top: 8,
-                        right: 8,
+                        top: GlassConstants.spacingSmall,
+                        right: GlassConstants.spacingSmall,
                         child: GestureDetector(
                           onTap: () => _toggleGameFavorite(game),
                           child: Container(
@@ -2042,6 +1941,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                                   .withValues(alpha: 0.7),
                               shape: BoxShape.circle,
                               border: Border.all(
+                                width: GlassConstants.spacingHairline,
                                 color: AppTheme.getBorderLightColor(context)
                                     .withValues(alpha: 0.15),
                               ),
@@ -2118,7 +2018,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           color: AppTheme.getCardTitleColor(context)),
                     ),
                     if (game.pathMissing)
-                      const Text('路径失效',
+                      const Text('路径失效 · 可重新定位',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -2199,6 +2099,104 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
               size: (width ?? 70) * 0.5,
               color:
                   AppTheme.getTextSecondary(context).withValues(alpha: 0.25))),
+    );
+  }
+
+  Widget _buildClearedBadges(bool isBackupOnly, {required bool poster}) {
+    final inset =
+        poster ? GlassConstants.spacingSmall : GlassConstants.spacingTiny;
+    final iconGap =
+        poster ? GlassConstants.spacingTiny : GlassConstants.spacingMicro;
+    final horizontalPadding =
+        poster ? GlassConstants.spacingSmall : GlassConstants.spacingTight;
+    final radius =
+        poster ? GlassConstants.radiusSmall : GlassConstants.radiusCompact;
+    const favoriteDiameter = GlassConstants.iconControl +
+        2 * (GlassConstants.spacingTight + GlassConstants.spacingHairline);
+    final posterBorder = poster
+        ? Border.all(
+            color: AppTheme.getBorderLightColor(context)
+                .withValues(alpha: GlassConstants.coverBadgeBorderOpacity))
+        : null;
+
+    Widget badge({
+      required String label,
+      required IconData icon,
+      required Color background,
+      required Color foreground,
+      required FontWeight weight,
+    }) {
+      return FittedBox(
+        alignment: Alignment.topLeft,
+        fit: BoxFit.scaleDown,
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: horizontalPadding,
+            vertical: iconGap,
+          ),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(radius),
+            border: posterBorder,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: GlassConstants.iconSmall, color: foreground),
+              SizedBox(width: iconGap),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: GlassConstants.fontControl,
+                  color: foreground,
+                  fontWeight: weight,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Positioned(
+      top: inset,
+      left: inset,
+      right: poster
+          ? inset + favoriteDiameter + GlassConstants.spacingTiny
+          : inset,
+      bottom: inset,
+      child: LayoutBuilder(builder: (context, constraints) {
+        return FittedBox(
+          alignment: Alignment.topLeft,
+          fit: BoxFit.scaleDown,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: constraints.maxWidth),
+            child: Wrap(
+              spacing: GlassConstants.spacingTiny,
+              runSpacing: GlassConstants.spacingTiny,
+              children: [
+                if (isBackupOnly)
+                  badge(
+                    label: '仅备份',
+                    icon: Icons.cloud_queue,
+                    background: AppTheme.getOverlayColor(context),
+                    foreground: AppTheme.lightForegroundColor.withValues(
+                        alpha: GlassConstants.coverBadgeMutedOpacity),
+                    weight: AppTypography.medium,
+                  ),
+                badge(
+                  label: '通关',
+                  icon: Icons.emoji_events,
+                  background: AppTheme.getStarColor(context).withValues(
+                      alpha: GlassConstants.coverBadgeAccentOpacity),
+                  foreground: AppTheme.lightForegroundColor,
+                  weight: AppTypography.semibold,
+                ),
+              ],
+            ),
+          ),
+        );
+      }),
     );
   }
 
@@ -2467,18 +2465,22 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
 
   void _showContextMenu(BuildContext context, Offset position, Game game,
       {VoidCallback? onEdit}) async {
-    final isBackupOnly = await _isBackupOnly(game);
-    if (!context.mounted) return;
-    final storedPath = game.isCleared && game.id != null
-        ? await ref.read(gameRepositoryProvider).getStoredGamePath(game.id!) ??
-            game.path
-        : game.path;
-    final relocate = !await Directory(storedPath).exists();
     if (!context.mounted) return;
     final isMultiSelect = _multiSelectController.isMultiSelectMode;
 
     // 获取菜单配置
     final menuOrder = _getEnabledMenuOrder();
+    final storedPath = !isMultiSelect &&
+            game.id != null &&
+            menuOrder.contains('move_folder')
+        ? game.isCleared
+            ? await ref.read(gameRepositoryProvider).getStoredGamePath(game.id!)
+            : game.path
+        : null;
+    final relocate = storedPath != null &&
+        (!await Directory(storedPath).exists() ||
+            await GameMoveService.isStoredBackupPath(game, storedPath));
+    if (!context.mounted) return;
 
     // 定义所有可能的菜单项
     final allItems = <String, PopupMenuItem<String>>{};
@@ -2503,7 +2505,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
             leading: Icon(Icons.folder_open, size: GlassConstants.iconAction),
             title: const Text('打开文件夹')));
 
-    if (!isMultiSelect) {
+    if (storedPath != null) {
       allItems['move_folder'] = PopupMenuItem(
           value: 'move_folder',
           child: ListTile(
@@ -2683,6 +2685,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           }
           break;
         case 'move_folder':
+          if (storedPath == null) break;
           if (relocate) {
             await _relocateGame(game, storedPath);
           } else {
@@ -2744,151 +2747,82 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           }
           break;
         case 'blacklist':
-          final confirm = await showGlassDialog<bool>(
-            context: context,
-            child: SizedBox(
-              width: GlassConstants.dialogWidth,
-              child: Padding(
-                padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('删除记录', style: AppTypography.dialogTitle(context)),
-                    const SizedBox(height: GlassConstants.spacingCompact),
-                    Text(
-                        targets.length > 1
-                            ? '确定要删除选中的 ${targets.length} 个游戏的记录吗？\n路径将加入黑名单，后续扫描不再入库。\n不会删除实际文件。'
-                            : '确定要删除"${game.title}"的记录吗？\n路径将加入黑名单，后续扫描不再入库。\n不会删除实际文件。',
-                        style: TextStyle(
-                            color: AppTheme.getTextSecondary(context))),
-                    const SizedBox(height: GlassConstants.spacingComfortable),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        TextButton(
-                            onPressed: () => Navigator.pop(context, false),
-                            child: const Text('取消')),
-                        const SizedBox(width: GlassConstants.spacingSmall),
-                        ElevatedButton(
-                          onPressed: () => Navigator.pop(context, true),
-                          style: AppButtonStyles.solid(
-                              color: AppTheme.warningOrange),
-                          child: const Text('确认'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-          if (confirm == true) {
-            for (final g in targets) {
-              _addToBlacklist(g.path);
-              if (g.id != null) {
-                await repo.deleteGame(g.id!);
-              }
-            }
-            _multiSelectController.exitMultiSelectMode();
-            _refreshAllProviders();
-          }
+          await _deleteGames(targets, folders: false);
           break;
         case 'delete_folder':
-          final deleteDescription = targets.length > 1
-              ? '确定要删除选中的 ${targets.length} 个游戏的本地文件夹吗？\n此操作不可恢复！'
-              : isBackupOnly
-                  ? '确定要删除"${game.title}"的通关备份文件夹吗？\n此操作不可恢复！\n\n删除后仍保留游戏记录、评论、评分和标签。'
-                  : '确定要删除"${game.title}"的本地文件夹吗？\n此操作不可恢复！\n\n${game.path}';
-          final confirm = await showGlassDialog<bool>(
-            context: context,
-            child: SizedBox(
-              width: GlassConstants.dialogWidth,
-              child: Padding(
-                padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('删除本地文件夹', style: AppTypography.dialogTitle(context)),
-                    const SizedBox(height: GlassConstants.spacingCompact),
-                    Text(deleteDescription,
-                        style: TextStyle(
-                            color: AppTheme.getTextSecondary(context))),
-                    const SizedBox(height: GlassConstants.spacingComfortable),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        TextButton(
-                            onPressed: () => Navigator.pop(context, false),
-                            child: const Text('取消')),
-                        const SizedBox(width: GlassConstants.spacingSmall),
-                        ElevatedButton(
-                          onPressed: () => Navigator.pop(context, true),
-                          style:
-                              AppButtonStyles.solid(color: AppTheme.errorColor),
-                          child: const Text('删除文件夹'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-          if (confirm == true) {
-            int successCount = 0;
-            for (final g in targets) {
-              try {
-                if (g.id == null) continue;
-                if (g.isCleared) {
-                  var current = await repo.getGameById(g.id!) ?? g;
-                  await _preserveClearedImages(current);
-                  current = await repo.getGameById(g.id!) ?? current;
-                  final metadataBackupService =
-                      ref.read(clearedMetadataBackupServiceProvider);
-                  await metadataBackupService.refresh(current);
-                  final backupPath = await repo.findBackupPathForGame(current);
-                  final dir = Directory(current.path);
-                  if (await dir.exists()) {
-                    await dir.delete(recursive: true);
-                  }
-                  if (backupPath != null &&
-                      backupPath.replaceAll('\\', '/').toLowerCase() !=
-                          current.path.replaceAll('\\', '/').toLowerCase()) {
-                    await repo.updateGamePath(g.id!, backupPath);
-                  }
-                  await repo.updateClearedStatus(
-                    g.id!,
-                    true,
-                    clearedBackupPath: backupPath,
-                  );
-                  final refreshed = await repo.getGameById(g.id!);
-                  if (refreshed != null) {
-                    await metadataBackupService.refresh(refreshed);
-                  }
-                } else {
-                  final dir = Directory(g.path);
-                  if (await dir.exists()) {
-                    await dir.delete(recursive: true);
-                  }
-                  await repo.deleteGame(g.id!);
-                }
-                successCount++;
-              } catch (e) {
-                // continue with other games
-              }
-            }
-            _multiSelectController.exitMultiSelectMode();
-            _refreshAllProviders();
-            if (mounted) {
-              AppTheme.showGlassToast(context,
-                  message: '已删除 $successCount 个文件夹');
-            }
-          }
+          await _deleteGames(targets, folders: true);
           break;
       }
     });
+  }
+
+  Future<void> _deleteGames(List<Game> targets, {required bool folders}) async {
+    if (_deleteInProgress) return;
+    _deleteInProgress = true;
+    late final List<GameDeleteResult> results;
+    try {
+      final repository = ref.read(gameRepositoryProvider);
+      final metadataBackups = ref.read(clearedMetadataBackupServiceProvider);
+      final preferences = ref.read(sharedPreferencesProvider);
+      final snapshot = List<Game>.unmodifiable(targets);
+      final visibleIds = _getFilteredAndSortedGames()
+          .map((game) => game.id ?? game.path)
+          .toSet();
+      final hiddenCount = snapshot
+          .where((game) => !visibleIds.contains(game.id ?? game.path))
+          .length;
+      final confirmed = await showGameDeleteConfirmation(context,
+          targets: snapshot, hiddenCount: hiddenCount, folders: folders);
+      if (!confirmed || !mounted) return;
+      final service = GameBatchDeleteService(
+          repository: repository,
+          metadataBackups: metadataBackups,
+          addToBlacklist: (gamePath) => _addToBlacklist(gamePath, preferences));
+      results = folders
+          ? await service.deleteFolders(snapshot,
+              preserveClearedImages: (game) =>
+                  _preserveClearedImages(game, repository))
+          : await service.deleteRecords(snapshot);
+      if (!mounted) return;
+      final completedIds = results
+          .where((result) => result.succeeded)
+          .map((result) => result.game.id)
+          .whereType<int>()
+          .toSet();
+      setState(() {
+        _multiSelectController.deselectWhere(
+            (game) => game.id != null && completedIds.contains(game.id));
+        _rowErrors.removeWhere((id, _) => completedIds.contains(id));
+        for (final result in results) {
+          final id = result.game.id;
+          if (id == null || result.succeeded) continue;
+          if (result.failedStage == GameDeleteStage.missingFolder ||
+              result.failedStage == GameDeleteStage.nestedBackup) {
+            _rowErrors[id] = result.failedStage == GameDeleteStage.missingFolder
+                ? '目录不可用，记录已保留，请重新定位'
+                : '备份位于待删目录内，请先将备份移出';
+            continue;
+          }
+          _rowErrors[id] = result.needsRecovery
+              ? '目录已删除但记录未完整更新，请手工恢复，不要重试删除'
+              : result.folderMayBePartiallyDeleted
+                  ? '目录可能仅部分清理，请人工核对'
+                  : result.recordMayBeDeleted
+                      ? '记录删除状态不明，请核对数据库'
+                      : result.recordDeleted
+                          ? '记录已删除但黑名单未写入，请复核设置'
+                          : result.failedStage == GameDeleteStage.targetChanged
+                              ? '记录已变化，未执行删除，请重新定位'
+                              : '删除未完成，请复核结果后重试';
+        }
+      });
+      _refreshAllProviders();
+    } finally {
+      _deleteInProgress = false;
+    }
+    if (mounted) {
+      await showGameDeleteResults(context, results: results, folders: folders);
+    }
   }
 
   void _showReviewDialog(Game game) {
@@ -2948,7 +2882,6 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     final actionDescription = clearedPath.isEmpty
         ? '不会移动游戏，仅保存通关状态和元数据备份。'
         : '游戏将移动到：\n$clearedPath\n并自动创建备份。';
-    // 确认对话框
     final confirm = await showGlassDialog<bool>(
       context: context,
       child: SizedBox(
@@ -2985,25 +2918,26 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
       ),
     );
 
-    if (confirm != true) return;
+    if (confirm != true || !mounted) return;
 
     try {
       final repo = ref.read(gameRepositoryProvider);
-      var gameId = game.id;
-      if (gameId == null) {
-        gameId = await repo.insertGame(game.copyWith(isCleared: true));
-      }
+      final metadataBackupService =
+          ref.read(clearedMetadataBackupServiceProvider);
 
       if (clearedPath.isEmpty) {
-        await repo.updateClearedStatus(gameId, true);
+        final gameId = game.id ??
+            await repo.insertGame(
+                game.copyWith(isCleared: false, clearedBackupPath: null));
         await _preserveClearedImages(
-            game.copyWith(id: gameId, isCleared: true));
+            game.copyWith(id: gameId, isCleared: true), repo);
         final refreshed = await repo.getGameById(gameId);
-        if (refreshed != null) {
-          await ref
-              .read(clearedMetadataBackupServiceProvider)
-              .refresh(refreshed);
+        if (refreshed == null) {
+          throw StateError('游戏记录已变化，请刷新后重试');
         }
+        await metadataBackupService.refresh(
+            refreshed.copyWith(isCleared: true, clearedBackupPath: null));
+        await repo.updateClearedStatus(gameId, true);
         _refreshAllProviders();
         if (mounted) {
           AppTheme.showGlassToast(context,
@@ -3014,122 +2948,171 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
 
       final gameDir = Directory(game.path);
       if (!await gameDir.exists()) {
-        if (mounted) {
-          AppTheme.showGlassToast(context,
-              message: '游戏目录不存在',
-              icon: Icons.error_outline,
-              iconColor: AppTheme.errorColor);
-        }
-        return;
+        throw const FolderMoveException('游戏目录不存在');
       }
-
-      // 创建通关目录
+      final folderName = path.basename(game.path);
+      final newPath = path.join(clearedPath, folderName);
       final clearedDir = Directory(clearedPath);
-      if (!await clearedDir.exists()) {
-        await clearedDir.create(recursive: true);
-      }
-
-      // 创建Backup目录
-      final backupDir =
-          Directory('$clearedPath${Platform.pathSeparator}Backup');
-      if (!await backupDir.exists()) {
-        await backupDir.create(recursive: true);
-      }
-
-      // 创建游戏备份目录（使用 buildBackupFolderName 生成文件夹名）
+      final backupDir = Directory(path.join(clearedPath, 'Backup'));
       final backupFolderName =
           await FolderRenameService.buildBackupFolderName(game);
-      final gameTitle =
-          backupFolderName ?? game.title ?? path.basename(game.path);
-      final sanitizedTitle = gameTitle.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
-      final backupGameDir = Directory(
-          '${backupDir.path}${Platform.pathSeparator}$sanitizedTitle');
-      if (!await backupGameDir.exists()) {
-        await backupGameDir.create(recursive: true);
+      final sanitizedTitle = (backupFolderName ?? game.title ?? folderName)
+          .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_')
+          .replaceFirst(RegExp(r'[. ]+$'), '');
+      FolderRenameService.validateFolderName(sanitizedTitle);
+      final backupGamePath = path.join(backupDir.path, sanitizedTitle);
+      await _validateClearedMovePaths(gameDir, newPath, backupDir);
+
+      await clearedDir.create(recursive: true);
+      final lockFile = File(path.join(clearedDir.path, '.hgm-cleared.lock'));
+      final lockHandle = await lockFile.open(mode: FileMode.append);
+      try {
+        await lockHandle.lock(FileLock.exclusive);
+      } catch (error) {
+        await lockHandle.close();
+        if (error is FileSystemException) {
+          throw const FolderMoveException('该通关目录正在处理其他操作，请稍后重试');
+        }
+        rethrow;
       }
 
-      await GameDataPaths.ensureDataDir(backupGameDir.path);
+      Directory? uncommittedBackup;
+      late final FolderMoveResult moveResult;
+      String? metadataWarning;
+      try {
+        if (!await gameDir.exists()) {
+          throw const FolderMoveException('游戏目录不存在');
+        }
+        await _validateClearedMovePaths(gameDir, newPath, backupDir);
+        if (await _clearedPathExists(newPath)) {
+          throw FolderMoveException('目标目录已存在: $folderName，请先处理冲突');
+        }
+        final occupied = await repo.getStoredGameByPath(newPath);
+        if (occupied != null && occupied.id != game.id) {
+          throw const FolderMoveException('目标路径已被其他游戏占用，请先处理冲突');
+        }
+        final existingId = game.id;
+        if (existingId != null &&
+            await repo.isClearedBackupPathOwnedByOtherGame(
+              gameId: existingId,
+              backupPath: backupGamePath,
+            )) {
+          throw const FolderMoveException('通关备份目录已关联其他游戏，请调整命名规则后重试');
+        }
+        if (await _clearedPathExists(backupGamePath)) {
+          throw const FolderMoveException('通关备份目录已存在，请检查后重试');
+        }
+        final gameId = existingId ??
+            await repo.insertGame(
+                game.copyWith(isCleared: false, clearedBackupPath: null));
+        if (existingId == null &&
+            await repo.isClearedBackupPathOwnedByOtherGame(
+              gameId: gameId,
+              backupPath: backupGamePath,
+            )) {
+          throw const FolderMoveException('通关备份目录已关联其他游戏，请调整命名规则后重试');
+        }
 
-      // 复制metadata.json到备份
-      final metadataFile = await GameDataPaths.existingMetadataFile(game.path);
-      if (await metadataFile.exists()) {
-        await metadataFile
-            .copy(GameDataPaths.metadataFile(backupGameDir.path).path);
-      }
+        await backupDir.create(recursive: true);
+        final staging = await backupDir.createTemp('.hgm-cleared-');
+        uncommittedBackup = staging;
+        await GameDataPaths.ensureDataDir(staging.path);
 
-      // 复制source_url.txt到备份
-      final sourceUrlFile =
-          await GameDataPaths.existingSourceUrlFile(game.path);
-      if (await sourceUrlFile.exists()) {
-        await sourceUrlFile
-            .copy(GameDataPaths.sourceUrlFile(backupGameDir.path).path);
-      }
+        final metadataFile =
+            await GameDataPaths.existingMetadataFile(game.path);
+        if (await metadataFile.exists()) {
+          await metadataFile
+              .copy(GameDataPaths.metadataFile(staging.path).path);
+        }
 
-      // 复制images目录到备份
-      final imagesDir = await GameDataPaths.existingImagesDir(game.path);
-      final backupImagesDir =
-          await GameDataPaths.ensureImagesDir(backupGameDir.path);
+        final sourceUrlFile =
+            await GameDataPaths.existingSourceUrlFile(game.path);
+        if (await sourceUrlFile.exists()) {
+          await sourceUrlFile
+              .copy(GameDataPaths.sourceUrlFile(staging.path).path);
+        }
 
-      // 复制游戏目录下的images文件夹
-      if (await imagesDir.exists()) {
-        await _copyDirectoryContents(imagesDir, backupImagesDir);
-      }
+        final imagesDir = await GameDataPaths.existingImagesDir(game.path);
+        final backupImagesDir =
+            await GameDataPaths.ensureImagesDir(staging.path);
+        if (await imagesDir.exists()) {
+          await _copyDirectoryContents(imagesDir, backupImagesDir);
+        }
 
-      // 复制game_images目录中用户手动添加的图片
-      final gameImages = await repo.getGameImages(gameId);
-      final imageService = ImageService();
-      final storageDir = await imageService.getImageStorageDir();
-      for (final img in gameImages) {
-        if (img.imagePath.startsWith(storageDir)) {
-          final file = File(img.imagePath);
-          if (await file.exists()) {
-            final fileName = path.basename(img.imagePath);
-            final destPath =
-                '${backupImagesDir.path}${Platform.pathSeparator}$fileName';
-            if (!await File(destPath).exists()) {
-              await file.copy(destPath);
-            }
+        final gameImages = await repo.getGameImages(gameId);
+        final imageService = ImageService();
+        final storageDir = await imageService.getImageStorageDir();
+        for (final image in gameImages) {
+          if (!image.imagePath.startsWith(storageDir)) continue;
+          final file = File(image.imagePath);
+          if (!await file.exists()) continue;
+          final destPath =
+              path.join(backupImagesDir.path, path.basename(image.imagePath));
+          if (!await File(destPath).exists()) await file.copy(destPath);
+        }
+
+        if (await _clearedPathExists(backupGamePath)) {
+          throw const FolderMoveException('通关备份目录已存在，请检查后重试');
+        }
+        uncommittedBackup = await staging.rename(backupGamePath);
+        if (!mounted) return;
+        moveResult =
+            await ref.read(gameMoveServiceProvider).moveGameFolderCrossDrive(
+                  gameId: gameId,
+                  oldPath: game.path,
+                  newPath: newPath,
+                  isCleared: true,
+                  clearedBackupPath: backupGamePath,
+                );
+        uncommittedBackup = null;
+        try {
+          final refreshed = await repo.getGameById(gameId);
+          if (refreshed == null) {
+            throw StateError('游戏记录已变化，请刷新后重试');
+          }
+          await metadataBackupService.refresh(refreshed);
+        } catch (error, stackTrace) {
+          AppLogger.instance
+              .error('GameList', '通关元数据备份更新失败', error, stackTrace);
+          metadataWarning = '已标记"$gameName"为已通关，但全局元数据备份更新失败';
+        }
+      } catch (error) {
+        if (error is FolderMoveException && error.filesMoved) {
+          uncommittedBackup = null;
+        }
+        rethrow;
+      } finally {
+        final cleanupBackup = uncommittedBackup;
+        if (cleanupBackup != null) {
+          try {
+            await cleanupBackup.delete(recursive: true);
+          } catch (cleanupError) {
+            AppLogger.instance.warning(
+                'GameList', '通关备份清理失败：${cleanupBackup.path}，$cleanupError');
           }
         }
-      }
-
-      // 移动游戏目录到Cleared
-      final newPath =
-          '${clearedDir.path}${Platform.pathSeparator}${path.basename(game.path)}';
-      final newDir = Directory(newPath);
-      if (await newDir.exists()) {
-        if (mounted) {
-          AppTheme.showGlassToast(context,
-              message: '目标目录已存在: ${path.basename(game.path)}，请先处理冲突',
-              icon: Icons.error_outline,
-              iconColor: AppTheme.errorColor);
+        try {
+          await lockHandle.close();
+        } catch (cleanupError) {
+          AppLogger.instance
+              .warning('GameList', '通关操作锁释放失败：${lockFile.path}，$cleanupError');
         }
-        return;
       }
 
-      await ref.read(gameMoveServiceProvider).moveGameFolderCrossDrive(
-            gameId: gameId,
-            oldPath: game.path,
-            newPath: newPath,
-          );
-      await repo.updateClearedStatus(
-        gameId,
-        true,
-        clearedBackupPath: backupGameDir.path,
-      );
-      final refreshed = await repo.getGameById(gameId);
-      if (refreshed != null) {
-        await ref.read(clearedMetadataBackupServiceProvider).refresh(refreshed);
-      }
-
+      if (!mounted) return;
       _refreshGames();
       _refreshCleared();
       _refreshPlayed();
       _refreshFavorites();
 
-      if (mounted) {
-        AppTheme.showGlassToast(context, message: '已标记"$gameName"为已通关');
-      }
+      final warnings =
+          [moveResult.warning, metadataWarning].whereType<String>();
+      AppTheme.showGlassToast(
+        context,
+        message: warnings.isEmpty ? '已标记"$gameName"为已通关' : warnings.join('\n'),
+        iconColor:
+            warnings.isEmpty ? AppTheme.successColor : AppTheme.warningColor,
+      );
     } catch (e, stackTrace) {
       AppLogger.instance.error('GameList', '操作失败', e, stackTrace);
       if (mounted) {
@@ -3141,9 +3124,48 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     }
   }
 
-  Future<void> _preserveClearedImages(Game game) async {
+  Future<bool> _clearedPathExists(String value) async =>
+      await FileSystemEntity.type(value, followLinks: false) !=
+      FileSystemEntityType.notFound;
+
+  Future<String> _resolveClearedPath(String value) async {
+    final absolute = path.normalize(path.absolute(value));
+    if (await _clearedPathExists(absolute)) {
+      return Directory(absolute).resolveSymbolicLinks();
+    }
+    final parent = path.dirname(absolute);
+    if (parent == absolute) return absolute;
+    return path.join(
+        await _resolveClearedPath(parent), path.basename(absolute));
+  }
+
+  Future<void> _validateClearedMovePaths(
+      Directory source, String target, Directory backup) async {
+    bool contains(String child, String parent) =>
+        ClearedGamePathUtils.isSameOrChildPath(child, parent);
+
+    final sourcePath = await source.resolveSymbolicLinks();
+    final targetPath = await _resolveClearedPath(target);
+    final backupPath = await _resolveClearedPath(backup.path);
+    final targetName =
+        path.basename(target).replaceFirst(RegExp(r'[. ]+$'), '').toLowerCase();
+    if (targetName == 'backup' ||
+        contains(targetPath, backupPath) ||
+        contains(backupPath, targetPath)) {
+      throw const FolderMoveException('游戏目标目录不能与通关备份目录重叠');
+    }
+    if (contains(targetPath, sourcePath) ||
+        contains(sourcePath, targetPath) ||
+        contains(backupPath, sourcePath) ||
+        contains(sourcePath, backupPath)) {
+      throw const FolderMoveException('游戏源目录不能与通关目标或备份目录重叠');
+    }
+  }
+
+  Future<void> _preserveClearedImages(
+      Game game, GameRepository repository) async {
     if (game.id == null) return;
-    final repo = ref.read(gameRepositoryProvider);
+    final repo = repository;
     final images = await repo.getGameImages(game.id!);
     if (images.isEmpty) return;
 
@@ -3195,8 +3217,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
   }
 
   Future<void> _relocateGame(Game game, String storedPath) async {
-    final destination =
-        await showRelocateGameDialog(context, currentPath: storedPath);
+    final destination = await showGamePathDialog(context,
+        currentPath: storedPath, relocate: true);
     if (destination == null || !mounted) return;
     try {
       await ref.read(gameMoveServiceProvider).relocateGame(
@@ -3205,11 +3227,12 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
       _refreshAllProviders();
       AppTheme.showGlassToast(context, message: '游戏文件夹已重新关联');
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         AppTheme.showGlassToast(context,
             message: '重新定位失败：$error',
             iconColor: AppTheme.errorColor,
             maxLines: null);
+      }
     }
   }
 
@@ -3318,7 +3341,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     final isMoved = gameDirExists &&
         clearedPath.isNotEmpty &&
         _isPathInside(game.path, clearedPath) &&
-        !ClearedGamePathUtils.hasBackupSegment(game.path);
+        !_isClearedBackupPath(game.path, clearedPath);
 
     var sortedPath = '';
     var targetCategory = 'Unclassified';
@@ -3402,7 +3425,27 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     if (confirm != true) return;
 
     try {
+      final storedPath = await repo.getStoredGamePath(game.id!);
+      final stored = storedPath == null
+          ? null
+          : await repo.getStoredGameByPath(storedPath);
+      if (stored == null ||
+          stored.id != game.id ||
+          !stored.isCleared ||
+          (!path.equals(stored.path, game.path) &&
+              await Directory(stored.path).exists())) {
+        throw StateError('通关记录已变化，请刷新后重试');
+      }
+      final linkedBackupPath = isBackupOnly || (isMoved && !cannotMove)
+          ? await repo.findBackupPathForGame(stored, forMutation: true)
+          : null;
       if (isBackupOnly) {
+        final backupDir = Directory(game.path);
+        if (await backupDir.exists() &&
+            (linkedBackupPath == null ||
+                !path.equals(backupDir.path, linkedBackupPath))) {
+          throw const UnverifiedBackupException();
+        }
         final imageService = ImageService();
         final storageDir = await imageService.getImageStorageDir();
         for (final image in game.images) {
@@ -3411,7 +3454,6 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           }
         }
 
-        final backupDir = Directory(game.path);
         if (await backupDir.exists()) {
           await backupDir.delete(recursive: true);
         }
@@ -3439,8 +3481,6 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
         }
         return;
       }
-
-      final linkedBackupPath = await repo.findBackupPathForGame(game);
 
       final targetDir = Directory(targetPath);
       if (!await targetDir.exists()) {
@@ -3574,15 +3614,16 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
     }
   }
 
-  void _addToBlacklist(String gamePath) {
-    final prefs = ref.read(sharedPreferencesProvider);
+  Future<bool> _addToBlacklist(String gamePath, AppSettings preferences) {
+    final prefs = preferences;
     final existing = prefs.getString('game_blacklist') ?? '';
     final paths =
         existing.split('\n').where((s) => s.trim().isNotEmpty).toList();
     if (!paths.contains(gamePath)) {
       paths.add(gamePath);
-      prefs.setString('game_blacklist', paths.join('\n'));
+      return prefs.setString('game_blacklist', paths.join('\n'));
     }
+    return Future.value(true);
   }
 
   void _onSelectionChanged() {
@@ -3593,11 +3634,6 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
 
   Future<void> _scanSavePathForGame(Game game) async {
     try {
-      // 跳过"仅备份"游戏
-      if (ClearedGamePathUtils.hasBackupSegment(game.path)) {
-        return;
-      }
-
       final repo = ref.read(gameRepositoryProvider);
       final saveService = ref.read(savePathServiceProvider);
 
@@ -3607,9 +3643,17 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           freshGame.savePath!.isNotEmpty) {
         return;
       }
+      if (freshGame?.isCleared == true) {
+        final configuredClearedPath =
+            await AppSettings.getClearedPathForGame(freshGame!.path);
+        final clearedPath = configuredClearedPath.isNotEmpty
+            ? configuredClearedPath
+            : _legacyClearedRoot(freshGame.path);
+        if (_isClearedBackupPath(freshGame.path, clearedPath)) return;
+      }
 
-      final savePath =
-          await saveService.scanWithConfidence(game.path, game.title);
+      final savePath = await saveService.scanWithConfidence(
+          freshGame?.path ?? game.path, freshGame?.title ?? game.title);
       if (savePath != null) {
         await repo.updateSavePath(game.id!, savePath);
         if (mounted) {

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'app_logger.dart';
 
 import 'package:archive/archive.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as path;
 
@@ -96,8 +97,17 @@ class PendingAppUpdate {
 
 class AppUpdateService {
   final http.Client? _httpClient;
+  final Directory? _cacheRoot;
 
-  AppUpdateService({http.Client? httpClient}) : _httpClient = httpClient;
+  @visibleForTesting
+  static Future<void> Function(String command, List<String> arguments)?
+      startInstallForTesting;
+
+  AppUpdateService({
+    http.Client? httpClient,
+    @visibleForTesting Directory? cacheRoot,
+  })  : _httpClient = httpClient,
+        _cacheRoot = cacheRoot;
 
   Future<AppUpdateCheckResult> checkForUpdate({
     required String currentVersion,
@@ -195,6 +205,8 @@ class AppUpdateService {
     required String version,
     required String executablePath,
     void Function(AppUpdateDownloadProgress progress)? onProgress,
+    VoidCallback? onVerifying,
+    Future<void> Function()? onVerified,
   }) async {
     if (!Platform.isWindows) {
       throw UnsupportedError('应用更新仅支持 Windows');
@@ -204,13 +216,13 @@ class AppUpdateService {
         _httpClient ?? await createProxyClientFromPrefs(domain: 'github.com');
     try {
       final cacheDir = await _prepareCacheDir(version);
-      var sourceDir = await _findReusableSource(cacheDir, executablePath);
-      sourceDir ??= await _downloadAndExtractWithRetry(
+      final sourceDir = await _downloadAndExtractWithRetry(
         client: client,
         version: version,
         cacheDir: cacheDir,
         executablePath: executablePath,
         onProgress: onProgress,
+        onVerifying: onVerifying,
       );
 
       await _writeInstallerScripts(
@@ -218,16 +230,25 @@ class AppUpdateService {
         sourceDir: sourceDir,
         executablePath: executablePath,
       );
+      await onVerified?.call();
       final cmdPath = path.join(
         Platform.environment['WINDIR'] ?? r'C:\Windows',
         'System32',
         'cmd.exe',
       );
-      await Process.start(
-        cmdPath,
-        ['/d', '/c', path.join(cacheDir.path, 'update_bootstrap.cmd')],
-        mode: ProcessStartMode.detached,
-      );
+      final startInstall = startInstallForTesting;
+      if (startInstall != null) {
+        await startInstall(
+          cmdPath,
+          ['/d', '/c', path.join(cacheDir.path, 'update_bootstrap.cmd')],
+        );
+      } else {
+        await Process.start(
+          cmdPath,
+          ['/d', '/c', path.join(cacheDir.path, 'update_bootstrap.cmd')],
+          mode: ProcessStartMode.detached,
+        );
+      }
     } finally {
       if (_httpClient == null) {
         client.close();
@@ -312,31 +333,14 @@ class AppUpdateService {
     } catch (_) {}
   }
 
-  static Future<Directory> _prepareCacheDir(String version) async {
+  Future<Directory> _prepareCacheDir(String version) async {
+    final rootPath = _cacheRoot?.path ??
+        path.join(Directory.systemTemp.path, 'hgame_update');
     final dir = Directory(
-      path.join(Directory.systemTemp.path, 'hgame_update', 'v$version'),
+      path.join(rootPath, 'v$version'),
     );
     await dir.create(recursive: true);
     return dir;
-  }
-
-  /// 缓存命中条件：.extracted_ok 标记存在且解压目录中能找到目标 exe。
-  static Future<Directory?> _findReusableSource(
-    Directory cacheDir,
-    String executablePath,
-  ) async {
-    final marker = File(path.join(cacheDir.path, '.extracted_ok'));
-    if (!await marker.exists()) return null;
-    try {
-      final root = await _findReleaseRoot(
-        Directory(path.join(cacheDir.path, 'extracted')),
-      );
-      final executable = File(
-        path.join(root.path, path.basename(executablePath)),
-      );
-      if (await executable.exists()) return root;
-    } catch (_) {}
-    return null;
   }
 
   /// 下载并解压，完整性失败（大小不符/解压失败/CRC 不匹配）时
@@ -347,7 +351,14 @@ class AppUpdateService {
     required Directory cacheDir,
     required String executablePath,
     void Function(AppUpdateDownloadProgress progress)? onProgress,
+    VoidCallback? onVerifying,
   }) async {
+    final zipFile = File(path.join(cacheDir.path, 'update.zip'));
+    final marker = File(path.join(cacheDir.path, '.extracted_ok'));
+    final hasMarker = await marker.exists();
+    final reuseZip = hasMarker && await zipFile.exists();
+    if (hasMarker) await marker.delete();
+
     Object? lastError;
     for (var attempt = 0; attempt < 2; attempt++) {
       if (attempt > 0) {
@@ -357,12 +368,10 @@ class AppUpdateService {
         await cacheDir.create(recursive: true);
       }
       try {
-        await _downloadZip(
-          client,
-          version,
-          File(path.join(cacheDir.path, 'update.zip')),
-          onProgress,
-        );
+        if (attempt > 0 || !reuseZip) {
+          await _downloadZip(client, version, zipFile, onProgress);
+        }
+        onVerifying?.call();
         final extractedDir = Directory(path.join(cacheDir.path, 'extracted'));
         if (await extractedDir.exists()) {
           await extractedDir.delete(recursive: true);
@@ -373,7 +382,7 @@ class AppUpdateService {
           extractedDir,
           executablePath,
         );
-        await File(path.join(cacheDir.path, '.extracted_ok')).create();
+        await marker.create();
         return sourceDir;
       } on AppUpdateIntegrityException catch (e) {
         lastError = e;
@@ -707,19 +716,8 @@ try {
     if ($oldPath -and ($oldPath -ine $ExecutablePath)) {
       Write-Log "PID $ProcessId path mismatch: $oldPath, treated as exited"
     } else {
-      Write-Log "Found old process PID=$ProcessId Name=$($old.ProcessName)"
-      try { $old.CloseMainWindow() | Out-Null } catch {}
-      if (-not $old.WaitForExit(10000)) {
-        Write-Log "Graceful close timed out, killing PID=$ProcessId"
-        Stop-Process -Id $ProcessId -Force -ErrorAction Stop
-      }
-      $deadline = (Get-Date).AddSeconds(60)
-      while (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) {
-        if ((Get-Date) -gt $deadline) {
-          throw "PID $ProcessId still alive after kill"
-        }
-        Start-Sleep -Milliseconds 500
-      }
+      Write-Log "Waiting for old process PID=$ProcessId Name=$($old.ProcessName) to exit"
+      $old.WaitForExit()
       Write-Log 'Old process exited'
     }
   } else {
@@ -776,12 +774,9 @@ set "TEMP_DIR=__TEMP_DIR__"
 set "LOG_FILE=%TEMP_DIR%\update.log"
 set "RESULT_FILE=%TEMP_DIR%\install.result"
 call :log Updater started (CMD fallback)
-set /a WAIT_COUNT=0
 :wait_for_process
 tasklist /FI "PID eq %PROCESS_ID%" /FO CSV /NH 2>nul | find "%PROCESS_ID%" >nul
 if errorlevel 1 goto process_exited
-set /a WAIT_COUNT+=1
-if %WAIT_COUNT% GEQ 120 goto wait_timeout
 timeout /t 1 /nobreak >nul
 goto wait_for_process
 :process_exited
@@ -794,10 +789,6 @@ echo success> "%RESULT_FILE%"
 start "" /D "%TARGET_DIR%" "%EXECUTABLE_PATH%"
 call :log New process started
 exit /b 0
-:wait_timeout
-call :log Waiting for old process timed out
-echo failed: waiting for old process timed out> "%RESULT_FILE%"
-exit /b 1
 :copy_failed
 call :log File copy failed
 echo failed: file copy failed> "%RESULT_FILE%"
@@ -830,11 +821,16 @@ set "LOG_FILE=%TEMP_DIR%\update.log"
 where powershell >nul 2>&1
 if errorlevel 1 goto cmd_fallback
 powershell -NoProfile -ExecutionPolicy Bypass -File "%TEMP_DIR%\update.ps1"
-if not errorlevel 1 exit /b 0
+if errorlevel 1 goto powershell_fallback
+set "RESULT=0"
+goto finished
+:powershell_fallback
 >> "%LOG_FILE%" echo [%date% %time%] PowerShell updater failed, falling back to CMD
 :cmd_fallback
 call "%TEMP_DIR%\update_fallback.cmd"
-exit /b %errorlevel%
+set "RESULT=%errorlevel%"
+:finished
+exit /b %RESULT%
 ''';
     return script
         .trim()

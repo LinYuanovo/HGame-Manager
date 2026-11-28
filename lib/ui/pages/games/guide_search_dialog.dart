@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../../../core/models/models.dart';
 import '../../../core/providers/providers.dart';
+import '../../../core/services/app_logger.dart';
 import '../../../core/services/pilipili_service.dart';
 import '../../../core/services/fan2d_service.dart';
 import '../../../core/utils/game_data_paths.dart';
@@ -33,9 +34,12 @@ class _GuideSearchDialogState extends ConsumerState<GuideSearchDialog> {
   bool _isLoadingContent = false;
   Object? _activeResult;
   int _contentGeneration = 0;
+  int _searchGeneration = 0;
   List<dynamic> _results = [];
-
-  bool get _isBusy => _isSearching || _isLoadingContent;
+  bool _hasSearched = false;
+  String? _searchError;
+  String _submittedKeyword = '';
+  GuideSource _submittedSource = GuideSource.pilipili;
 
   @override
   void initState() {
@@ -50,39 +54,57 @@ class _GuideSearchDialogState extends ConsumerState<GuideSearchDialog> {
   }
 
   Future<void> _search() async {
-    if (_isBusy) return;
+    if (_isLoadingContent) return;
     final keyword = _searchController.text.trim();
     if (keyword.isEmpty) return;
+    if (_isSearching &&
+        keyword == _submittedKeyword &&
+        _selectedSource == _submittedSource) {
+      return;
+    }
+    await _searchSubmitted(keyword, _selectedSource);
+  }
+
+  Future<void> _retrySearch() async {
+    if (_isLoadingContent || _searchError == null || _isSearching) return;
+    await _searchSubmitted(_submittedKeyword, _submittedSource);
+  }
+
+  Future<void> _searchSubmitted(String keyword, GuideSource source) async {
+    final generation = ++_searchGeneration;
     setState(() {
       _isSearching = true;
+      _hasSearched = true;
+      _searchError = null;
+      _submittedKeyword = keyword;
+      _submittedSource = source;
       _results = [];
     });
     try {
-      if (_selectedSource == GuideSource.pilipili) {
-        final service = PilipiliService();
+      if (source == GuideSource.pilipili) {
+        final service = ref.read(pilipiliServiceProvider);
         final results = await service.searchArticles(keyword);
-        if (mounted)
-          setState(() {
-            _results = results;
-            _isSearching = false;
-          });
+        if (mounted && generation == _searchGeneration) {
+          _isSearching = false;
+          setState(() => _results = results);
+        }
       } else {
         final service = ref.read(fan2dServiceProvider);
         final results = await service.searchGuides(keyword);
-        if (mounted)
-          setState(() {
-            _results = results;
-            _isSearching = false;
-          });
+        if (mounted && generation == _searchGeneration) {
+          _isSearching = false;
+          setState(() => _results = results);
+        }
       }
-    } catch (e) {
-      final errorMsg = e.toString().replaceFirst('Exception: ', '');
-      if (mounted) {
+    } catch (error) {
+      AppLogger.instance.warning(
+          'GuideSearch', '攻略搜索失败（来源：${source.name}，类型：${error.runtimeType}）');
+      if (mounted && generation == _searchGeneration) {
+        setState(() => _searchError = '搜索失败，请检查网络或稍后重试。');
+      }
+    } finally {
+      if (mounted && generation == _searchGeneration) {
         setState(() => _isSearching = false);
-        AppTheme.showGlassToast(context,
-            message: errorMsg,
-            icon: Icons.error_outline,
-            iconColor: AppTheme.errorColor);
       }
     }
   }
@@ -460,7 +482,7 @@ class _GuideSearchDialogState extends ConsumerState<GuideSearchDialog> {
                 child: Text('2DFan'),
               ),
             ],
-            onChanged: _isBusy
+            onChanged: _isLoadingContent
                 ? null
                 : (v) =>
                     setState(() => _selectedSource = v ?? GuideSource.pilipili),
@@ -470,7 +492,7 @@ class _GuideSearchDialogState extends ConsumerState<GuideSearchDialog> {
             child: SizedBox(
               height: AppControlMetrics.height(context),
               child: TextField(
-                readOnly: _isBusy,
+                readOnly: _isLoadingContent,
                 controller: _searchController,
                 textAlignVertical: TextAlignVertical.center,
                 style: TextStyle(
@@ -511,7 +533,7 @@ class _GuideSearchDialogState extends ConsumerState<GuideSearchDialog> {
           SizedBox(
             height: AppControlMetrics.height(context),
             child: ElevatedButton.icon(
-              onPressed: _isBusy ? null : _search,
+              onPressed: _isLoadingContent ? null : _search,
               icon: _isSearching
                   ? const SizedBox(
                       width: GlassConstants.iconAction,
@@ -528,10 +550,31 @@ class _GuideSearchDialogState extends ConsumerState<GuideSearchDialog> {
 
   Widget _buildResults() {
     if (_isSearching) return const AppSkeleton(label: '正在搜索攻略');
-    if (_results.isEmpty)
-      return Center(
-          child: Text('无搜索结果',
-              style: TextStyle(color: AppTheme.getTextSecondary(context))));
+    if (_results.isEmpty) {
+      final state = Semantics(
+        liveRegion: true,
+        child: EmptyStateWidget(
+          icon: _searchError != null
+              ? Icons.error_outline
+              : _hasSearched
+                  ? Icons.search_off
+                  : Icons.manage_search,
+          message: _searchError ?? (_hasSearched ? '无搜索结果' : '输入关键词并选择来源后搜索'),
+          subMessage: _hasSearched
+              ? '已提交：$_submittedKeyword · '
+                  '${_submittedSource == GuideSource.pilipili ? 'pilipili' : '2DFan'}'
+              : '编辑输入不会自动提交',
+          action: _searchError != null
+              ? OutlinedButton.icon(
+                  onPressed: _isLoadingContent ? null : _retrySearch,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('重试'),
+                )
+              : null,
+        ),
+      );
+      return state;
+    }
     return ListView.builder(
       padding: const EdgeInsets.symmetric(
           horizontal: GlassConstants.spacingLarge,

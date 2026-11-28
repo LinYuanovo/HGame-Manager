@@ -134,17 +134,13 @@ class Game {
     );
   }
 
-  Map<String, String?> get namingFields => {
-        'title': title,
-        'custom_title': customTitle,
-        'scraped_title': scrapedTitle,
-      };
-
   Map<String, dynamic> toMap() {
     return {
       if (id != null) 'id': id,
       'path': path,
-      ...namingFields,
+      'title': title,
+      'custom_title': customTitle,
+      'scraped_title': scrapedTitle,
       'version': version,
       'intro': intro,
       'features': features,

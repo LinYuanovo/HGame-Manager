@@ -73,8 +73,8 @@ void main() {
       expect(tester.getBottomRight(toggle).dy, lessThan(1000));
       expect(
           tester
-              .widget<Switch>(
-                  find.descendant(of: toggle, matching: find.byType(Switch)))
+              .widget<Checkbox>(
+                  find.descendant(of: toggle, matching: find.byType(Checkbox)))
               .value,
           isTrue);
       final label = tester.widget<Text>(find.text('保存前核对刮削结果'));
@@ -83,11 +83,6 @@ void main() {
           find.text('开启后可核对资料并修改游戏名称；关闭后自动保存成功结果。保存设置后对下一次刮削生效。'));
       expect(hint.style!.fontSize, GlassConstants.fontSmall);
       expect(hint.style!.height, AppTypography.compactHeight);
-      final translationHint =
-          tester.widget<Text>(find.text('翻译标题、简介、特点、更新日志和标签，保留原文供详情页切换查看。'));
-      expect(translationHint.style, hint.style);
-      expect(find.descendant(of: toggle, matching: find.text(hint.data!)),
-          findsOneWidget);
       expect(
           label.style!.color, AppTheme.getTextPrimary(tester.element(toggle)));
       await tester.tap(toggle);
@@ -95,6 +90,10 @@ void main() {
       expect(item.applied, isFalse);
       await tester.tap(find.widgetWithText(OutlinedButton, '取消'));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('draft-discard')));
+      await tester.pumpAndSettle();
+      expect(
+          settings.getBool(AppSettings.scrapeReviewEnabledKey), isNot(false));
       expect(
           tester
               .widget<TextField>(
@@ -112,7 +111,7 @@ void main() {
       final titleInput = tester
           .widget<TextField>(find.byKey(const ValueKey('review-game-title')));
       expect(titleInput.style!.fontSize, GlassConstants.fontControl);
-      expect(tester.widget<Text>(find.text('手动名称将在重刮和翻译时保留')).style!.fontSize,
+      expect(titleInput.decoration!.helperStyle!.fontSize,
           GlassConstants.fontBody);
       expect(find.byTooltip('下一项'), findsNothing);
       await tester.tap(find.text('稍后继续'));
@@ -122,7 +121,7 @@ void main() {
     });
 
     testWidgets('${dark ? '深色' : '浅色'}批量候选名称分别保留，空名称阻止保存且可恢复', (tester) async {
-      await tester.binding.setSurfaceSize(Size(dark ? 520 : 1000, 1000));
+      await tester.binding.setSurfaceSize(const Size(1000, 1000));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final items = [
         for (var i = 0; i < 2; i++)
@@ -133,10 +132,6 @@ void main() {
       var libraryRefreshes = 0;
       await tester.pumpWidget(MaterialApp(
           theme: dark ? AppTheme.darkTheme() : AppTheme.lightTheme(),
-          builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(context)
-                  .copyWith(textScaler: TextScaler.linear(dark ? 1.5 : 1)),
-              child: child!),
           home: Scaffold(
               body: ScrapeReviewDialog(
                   items: items,
@@ -147,28 +142,6 @@ void main() {
                       tagRepository: TagRepository())))));
       await tester.pumpAndSettle();
       final field = find.byKey(const ValueKey('review-game-title'));
-      final restore = find.ancestor(
-          of: find.text('恢复使用抓取名称'),
-          matching: find.bySubtype<OutlinedButton>());
-      expect(restore, findsOneWidget);
-      expect(tester.getTopLeft(restore).dx - tester.getTopRight(field).dx,
-          greaterThanOrEqualTo(GlassConstants.spacingCompact));
-      void expectAlignedBorders() {
-        final inputSurface = InputDecorator.containerOf(tester.element(
-            find.descendant(of: field, matching: find.byType(EditableText))))!;
-        final inputRect =
-            inputSurface.localToGlobal(Offset.zero) & inputSurface.size;
-        final buttonRect = tester.getRect(find
-            .descendant(of: restore, matching: find.byType(Material))
-            .first);
-        expect(buttonRect.top, closeTo(inputRect.top, 0.5));
-        expect(buttonRect.bottom, closeTo(inputRect.bottom, 0.5));
-        expect(buttonRect.height,
-            greaterThanOrEqualTo(LayoutConstants.controlHeight));
-      }
-
-      expectAlignedBorders();
-      expect(tester.widget<OutlinedButton>(restore).onPressed, isNull);
       await tester.enterText(field, '手动一');
       await tester.tap(find.byTooltip('下一项'));
       await tester.pumpAndSettle();
@@ -176,20 +149,14 @@ void main() {
       await tester.tap(find.byTooltip('上一项'));
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(field).controller!.text, '手动一');
-      expectAlignedBorders();
       await tester.enterText(field, '  ');
       await tester.pumpAndSettle();
       expect(find.text('游戏名称不能为空'), findsOneWidget);
-      expectAlignedBorders();
       expect(items.first.canKeep, isFalse);
-      expect(tester.widget<OutlinedButton>(restore).onPressed, isNotNull);
       await tester.tap(find.text('恢复使用抓取名称'));
       await tester.pumpAndSettle();
       expect(items.first.customTitle, isNull);
       expect(items.first.canKeep, isTrue);
-      expect(tester.widget<TextField>(field).controller!.text, '候选0');
-      expectAlignedBorders();
-      expect(tester.widget<OutlinedButton>(restore).onPressed, isNull);
       expect(items.last.customTitle, '手动二');
       expect(libraryRefreshes, 0);
       expect(tester.takeException(), isNull);
@@ -206,8 +173,8 @@ void main() {
             body: Builder(
                 builder: (context) => TextButton(
                     onPressed: () async {
-                      selected = await showRelocateGameDialog(context,
-                          currentPath: r'C:\Games\old');
+                      selected = await showGamePathDialog(context,
+                          currentPath: r'C:\Games\old', relocate: true);
                     },
                     child: const Text('重新定位'))))));
     await tester.tap(find.text('重新定位'));

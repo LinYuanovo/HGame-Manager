@@ -14,7 +14,6 @@ import '../../../core/utils/cloudflare_challenge.dart';
 import '../../../core/utils/dynamic_page_detector.dart';
 import '../../../core/utils/forum_domain_utils.dart';
 import '../../../core/utils/game_data_paths.dart';
-import '../../../core/utils/game_path_utils.dart';
 import '../../../core/utils/proxy_client.dart';
 import '../../../scraper/html_parser.dart';
 import '../../../scraper/parse_utils.dart';
@@ -23,10 +22,32 @@ import '../../../core/services/dlsite_service.dart';
 import '../../../core/services/vikacg_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/cloudflare_browser_dialog.dart';
+import '../settings/settings_page.dart';
 import 'scrape_review_dialog.dart';
 
+class ScraperLibraryScanResult {
+  final List<Game> games;
+  final int skippedScraped;
+  final bool failed;
+
+  const ScraperLibraryScanResult({
+    this.games = const [],
+    this.skippedScraped = 0,
+    this.failed = false,
+  });
+}
+
 class ScraperPage extends ConsumerStatefulWidget {
-  const ScraperPage({super.key});
+  const ScraperPage(
+      {super.key, this.scanLibrary, this.active = true, this.onShowResults});
+
+  final bool active;
+  final VoidCallback? onShowResults;
+
+  @visibleForTesting
+  final Future<ScraperLibraryScanResult> Function(
+          String libraryPath, List<String> ignoreFolders, bool includeScraped)?
+      scanLibrary;
 
   @override
   ConsumerState<ScraperPage> createState() => _ScraperPageState();
@@ -77,10 +98,58 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
   bool _logScrollScheduled = false;
   bool _includeScraped = false;
   int _skippedScraped = 0;
+  bool _hasScanned = false;
+  bool _scanFailed = false;
+  bool _missingLibrary = false;
+  bool _lastScanIncludedScraped = false;
+  Completer<void>? _foregroundWait;
+  VoidCallback? _pendingNotice;
+  VoidCallback? _dismissNotice;
+
+  bool get _canPresent =>
+      mounted && widget.active && (ModalRoute.isCurrentOf(context) ?? true);
+
+  void _notifyResult(String message, {bool warning = false}) {
+    if (!mounted) return;
+    if (ModalRoute.isCurrentOf(context) == false) {
+      _pendingNotice = () => _notifyResult(message, warning: warning);
+      return;
+    }
+    _dismissNotice?.call();
+    _dismissNotice = AppTheme.showGlassToast(context,
+        message: message,
+        iconColor: warning ? AppTheme.warningColor : AppTheme.successColor,
+        actionLabel: '查看结果',
+        onAction: widget.onShowResults);
+  }
+
+  Future<bool> _waitForForeground(String reason) async {
+    while (mounted && !_cancelRequested && !_canPresent) {
+      if (_foregroundWait == null) {
+        _foregroundWait = Completer<void>();
+        _notifyResult(reason, warning: true);
+      }
+      await _foregroundWait!.future;
+    }
+    return mounted && !_cancelRequested;
+  }
+
+  void _resumeForegroundWait() {
+    _foregroundWait?.complete();
+    _foregroundWait = null;
+  }
+
+  @override
+  void didUpdateWidget(covariant ScraperPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) _scheduleLogScrollToBottom();
+  }
 
   @override
   void dispose() {
     _cancelRequested = true;
+    _resumeForegroundWait();
+    _pendingNotice = null;
     _logScrollController.dispose();
     _taskScrollController.dispose();
     _failureEmphasis?.cancel();
@@ -89,6 +158,19 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (ModalRoute.isCurrentOf(context) != false && _pendingNotice != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final notify = _pendingNotice;
+        _pendingNotice = null;
+        notify?.call();
+      });
+    }
+    if (_canPresent && _foregroundWait != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _canPresent) _resumeForegroundWait();
+      });
+    }
     return Row(
       children: [
         _buildControlPanel(),
@@ -380,7 +462,6 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
 
   Widget _buildStatsPanel() {
     return SizedBox(
-      key: const ValueKey('scraper-stats-panel'),
       width: LayoutConstants.scraperControlWidth,
       child: GlassContainer(
         padding: const EdgeInsets.all(GlassConstants.spacingMedium),
@@ -397,11 +478,13 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
                     fontWeight: AppTypography.semibold)),
             const SizedBox(height: GlassConstants.spacingCompact),
             _StatRow(
+                key: const ValueKey('scraper-stat-scanned'),
                 label: '已扫描',
                 value: '${_stats.total}',
                 color: AppTheme.getTextPrimary(context)),
             const SizedBox(height: GlassConstants.spacingSmall),
             _StatRow(
+                key: const ValueKey('scraper-stat-pending'),
                 label: '待处理',
                 value: '${_stats.pending}',
                 color: AppTheme.warningOrange),
@@ -517,34 +600,26 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(color: AppTheme.errorColor)),
                 )),
+          if (_scanFailed && _gameItems.isNotEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Row(children: [
+                Expanded(
+                    child: Text('部分游戏库扫描失败，已保留可刮削清单',
+                        style: TextStyle(color: AppTheme.errorColor))),
+                TextButton.icon(
+                  key: const ValueKey('scraper-partial-scan-retry'),
+                  onPressed: _startScan,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('重试扫描'),
+                ),
+              ]),
+            ),
           Expanded(
             child: _isProcessing && _gameItems.isEmpty
                 ? const AppSkeleton(label: '正在扫描游戏库')
                 : _gameItems.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.cloud_off_outlined,
-                                size: GlassConstants.iconPlaceholder,
-                                color: AppTheme.getTextSecondary(context)
-                                    .withValues(alpha: 0.3)),
-                            const SizedBox(
-                                height: GlassConstants.spacingCompact),
-                            Text('暂无待刮削游戏',
-                                style: TextStyle(
-                                    color: AppTheme.getTextSecondary(context)
-                                        .withValues(alpha: 0.5),
-                                    fontSize: GlassConstants.fontControl)),
-                            const SizedBox(height: GlassConstants.spacingSmall),
-                            Text('点击左侧"扫描游戏库"开始',
-                                style: TextStyle(
-                                    color: AppTheme.getTextSecondary(context)
-                                        .withValues(alpha: 0.3),
-                                    fontSize: GlassConstants.fontSmall)),
-                          ],
-                        ),
-                      )
+                    ? _buildScanEmptyState()
                     : ListView.builder(
                         controller: _taskScrollController,
                         padding: EdgeInsets.zero,
@@ -556,6 +631,66 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
         ],
       ),
     );
+  }
+
+  Widget _buildScanEmptyState() {
+    if (_scanFailed) {
+      return EmptyStateWidget(
+        icon: Icons.error_outline,
+        message: '游戏库扫描失败',
+        subMessage: '请检查目录权限或稍后重试',
+        action: OutlinedButton.icon(
+          key: const ValueKey('scraper-scan-retry'),
+          onPressed: _startScan,
+          icon: const Icon(Icons.refresh),
+          label: const Text('重试扫描'),
+        ),
+      );
+    }
+    if (_missingLibrary) {
+      return EmptyStateWidget(
+        icon: Icons.folder_off_outlined,
+        message: '尚未配置游戏库',
+        subMessage: '请先在设置中添加游戏库目录',
+        action: OutlinedButton.icon(
+          key: const ValueKey('scraper-open-library-settings'),
+          onPressed: () =>
+              showSettingsDialog(context, ref, targetItem: '游戏库设置'),
+          icon: const Icon(Icons.settings_outlined),
+          label: const Text('配置游戏库'),
+        ),
+      );
+    }
+    if (!_hasScanned) {
+      return const EmptyStateWidget(
+        icon: Icons.manage_search,
+        message: '尚未扫描游戏库',
+        subMessage: '点击左侧“扫描游戏库”开始',
+      );
+    }
+    if (_skippedScraped > 0 && !_lastScanIncludedScraped) {
+      return EmptyStateWidget(
+        icon: Icons.playlist_add_check_outlined,
+        message: '发现的游戏均已刮削',
+        subMessage: '勾选“包含已刮削的游戏”后重新扫描可再次刮削',
+        action: OutlinedButton.icon(
+          key: const ValueKey('scraper-rescan-include-scraped'),
+          onPressed: _rescanIncludingScraped,
+          icon: const Icon(Icons.refresh),
+          label: const Text('包含已刮削并重新扫描'),
+        ),
+      );
+    }
+    return const EmptyStateWidget(
+      icon: Icons.link_off_outlined,
+      message: '未发现可刮削的来源',
+      subMessage: '请检查游戏的来源链接后重新扫描',
+    );
+  }
+
+  Future<void> _rescanIncludingScraped() async {
+    setState(() => _includeScraped = true);
+    await _startScan();
   }
 
   void _locateNextFailure() {
@@ -587,6 +722,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
   }
 
   Widget _taskRow(_GameScrapeItem item) => AnimatedContainer(
+        key: ValueKey('scraper-task-${item.game.path}'),
         duration: AppMotion.duration(context, AppMotion.fast),
         color: identical(_locatedFailure, item) &&
                 (AppMotion.reduced(context) ||
@@ -624,10 +760,9 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  item.game.customTitle ??
-                      ScrapeApplyService.stripVersionFromTitle(
-                          item.game.title ?? path.basename(item.game.path),
-                          item.game.version),
+                  ScrapeApplyService.stripVersionFromTitle(
+                      item.game.title ?? path.basename(item.game.path),
+                      item.game.version),
                   style: TextStyle(
                       fontSize: GlassConstants.fontBody,
                       fontWeight: AppTypography.semibold,
@@ -844,6 +979,8 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
       _stats.failed = 0;
       _logs.clear();
       _skippedScraped = 0;
+      _scanFailed = false;
+      _missingLibrary = false;
     });
 
     try {
@@ -869,6 +1006,8 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
         setState(() {
           _isProcessing = false;
           _processStatus = '空闲';
+          _hasScanned = true;
+          _missingLibrary = true;
         });
         return;
       }
@@ -884,18 +1023,22 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
       _addLog('开始扫描游戏库: ${libraryPaths.join(", ")}');
 
       final gamesToScrape = <Game>[];
+      final includeScraped = _includeScraped;
+      var scanFailed = false;
       for (final libraryPath in libraryPaths) {
         if (_cancelRequested || !mounted) break;
-        final found =
-            await _scanForSourceUrlFiles(libraryPath, scrapeIgnoreFolders);
-        gamesToScrape.addAll(found);
+        final result = await (widget.scanLibrary ?? _scanForSourceUrlFiles)(
+            libraryPath, scrapeIgnoreFolders, includeScraped);
+        gamesToScrape.addAll(result.games);
+        _skippedScraped += result.skippedScraped;
+        scanFailed |= result.failed;
       }
 
       _addLog('========== 扫描完成 ==========');
       _addLog('共发现 ${gamesToScrape.length} 个有源URL的游戏可刮削');
       if (_skippedScraped > 0) {
         _addLog('已跳过 $_skippedScraped 个已刮削游戏'
-            '${_includeScraped ? '' : '（勾选"包含已刮削的游戏"可重新刮削）'}');
+            '${includeScraped ? '' : '（勾选"包含已刮削的游戏"可重新刮削）'}');
       }
 
       if (!mounted) return;
@@ -903,82 +1046,97 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
         _gameItems.addAll(gamesToScrape.map((g) => _GameScrapeItem(game: g)));
         _stats.total = gamesToScrape.length;
         _stats.pending = gamesToScrape.length;
+        _hasScanned = true;
+        _scanFailed = scanFailed;
+        _lastScanIncludedScraped = includeScraped;
         _processStatus = '空闲';
         _isProcessing = false;
       });
+      if (!_canPresent) {
+        _notifyResult(
+            '${_cancelRequested ? '扫描已停止' : '扫描结束'}，发现 ${gamesToScrape.length} 项${scanFailed ? '，部分目录读取失败' : ''}',
+            warning: scanFailed);
+      }
     } catch (e) {
       _addLog('扫描失败: $e');
       if (mounted) {
         setState(() {
           _isProcessing = false;
           _processStatus = '空闲';
+          _hasScanned = true;
+          _scanFailed = true;
         });
+        if (!_canPresent) _notifyResult('扫描失败，请查看日志', warning: true);
       }
     }
   }
 
-  Future<List<Game>> _scanForSourceUrlFiles(
-      String rootPath, List<String> ignoreFolders) async {
+  Future<ScraperLibraryScanResult> _scanForSourceUrlFiles(
+      String rootPath, List<String> ignoreFolders, bool includeScraped) async {
     final games = <Game>[];
+    var skippedScraped = 0;
+    var failed = false;
     final dir = Directory(rootPath);
-    if (!await dir.exists()) return games;
-
-    await for (final entity in dir.list(followLinks: false)) {
-      if (_cancelRequested || !mounted) break;
-      if (entity is Directory) {
-        final folderName = path.basename(entity.path);
-
-        if (ignoreFolders
-            .any((ig) => ig.toLowerCase() == folderName.toLowerCase())) {
-          _addLog('忽略文件夹: $folderName');
-          continue;
-        }
-        if (folderName.toLowerCase() ==
-            GameDataPaths.dataDirName.toLowerCase()) {
-          continue;
-        }
-
-        final sourceUrlFile =
-            await GameDataPaths.existingSourceUrlFile(entity.path);
-        if (await sourceUrlFile.exists()) {
-          // 跳过已刮削的游戏（metadata.json 含 scraped_at 标识），
-          // 勾选"包含已刮削的游戏"后仍可重新刮削
-          if (!_includeScraped &&
-              await ScrapeApplyService.isGameScraped(entity.path)) {
-            _skippedScraped++;
-            continue;
-          }
-          try {
-            final sourceUrl = (await sourceUrlFile.readAsString()).trim();
-            if (sourceUrl.isNotEmpty) {
-              final existing = await ref
-                  .read(gameRepositoryProvider)
-                  .getStoredGameByPath(entity.path);
-              var game = existing ?? Game(path: entity.path, title: folderName);
-              if (existing == null) {
-                final metadata =
-                    await GameDataPaths.existingMetadataFile(entity.path);
-                if (await metadata.exists()) {
-                  game = ScrapeApplyService.gameWithMetadata(
-                      game,
-                      jsonDecode(await metadata.readAsString())
-                          as Map<String, dynamic>);
-                }
-              }
-              games.add(game.copyWith(sourceUrl: sourceUrl));
-              _addLog('发现游戏: $folderName -> $sourceUrl');
-            }
-          } catch (e) {
-            _addLog('读取source_url.txt失败: ${entity.path} - $e');
-          }
-        } else {
-          games
-              .addAll(await _scanForSourceUrlFiles(entity.path, ignoreFolders));
-        }
-      }
+    if (!await dir.exists()) {
+      _addLog('扫描目录失败: $rootPath（目录不存在）');
+      return const ScraperLibraryScanResult(failed: true);
     }
 
-    return games;
+    try {
+      await for (final entity in dir.list(followLinks: false)) {
+        if (_cancelRequested || !mounted) break;
+        if (entity is Directory) {
+          final folderName = path.basename(entity.path);
+
+          if (ignoreFolders
+              .any((ig) => ig.toLowerCase() == folderName.toLowerCase())) {
+            _addLog('忽略文件夹: $folderName');
+            continue;
+          }
+          if (folderName.toLowerCase() ==
+              GameDataPaths.dataDirName.toLowerCase()) {
+            continue;
+          }
+
+          final sourceUrlFile =
+              await GameDataPaths.existingSourceUrlFile(entity.path);
+          if (await sourceUrlFile.exists()) {
+            if (!includeScraped &&
+                await ScrapeApplyService.isGameScraped(entity.path)) {
+              skippedScraped++;
+              continue;
+            }
+            try {
+              final sourceUrl = (await sourceUrlFile.readAsString()).trim();
+              if (sourceUrl.isNotEmpty) {
+                final existing = await ref
+                    .read(gameRepositoryProvider)
+                    .getStoredGameByPath(entity.path);
+                games.add(
+                    (existing ?? Game(path: entity.path, title: folderName))
+                        .copyWith(sourceUrl: sourceUrl));
+                _addLog('发现游戏: $folderName -> $sourceUrl');
+              }
+            } catch (e) {
+              failed = true;
+              _addLog('读取source_url.txt失败: ${entity.path} - $e');
+            }
+          } else {
+            final nested = await _scanForSourceUrlFiles(
+                entity.path, ignoreFolders, includeScraped);
+            games.addAll(nested.games);
+            skippedScraped += nested.skippedScraped;
+            failed |= nested.failed;
+          }
+        }
+      }
+    } catch (e) {
+      failed = true;
+      _addLog('扫描目录失败: $rootPath - $e');
+    }
+
+    return ScraperLibraryScanResult(
+        games: games, skippedScraped: skippedScraped, failed: failed);
   }
 
   Future<void> _startScrape() async {
@@ -990,35 +1148,17 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
       return;
     }
 
-    final pending = {
-      for (final review in ref.read(scrapeReviewItemsProvider))
-        if (review.recoveryRequired ||
+    final pending = ref.read(scrapeReviewItemsProvider).any((review) =>
+        (review.recoveryRequired ||
             (!review.applied &&
                 review.hasCandidate &&
-                review.decision != ScrapeReviewDecision.discard))
-          GamePathUtils.comparisonKey(review.game.path): review
-    };
-    bool hasPending = false;
-    for (final item in _gameItems) {
-      final saved = pending[GamePathUtils.comparisonKey(item.game.path)];
-      if (saved != null) {
-        hasPending = true;
-        item.review = saved;
-      }
-    }
-    List<ScrapeReviewItem> currentBatch() => _gameItems
-        .map((item) => item.review)
-        .whereType<ScrapeReviewItem>()
-        .toList();
-    if (hasPending) {
+                review.decision != ScrapeReviewDecision.discard)) &&
+        _gameItems
+            .any((item) => path.equals(item.game.path, review.game.path)));
+    if (pending) {
       final retryIndexes = <int>[
         for (var index = 0; index < _gameItems.length; index++)
-          if (_gameItems[index].review == null ||
-              (_gameItems[index].review!.hasCandidate == false &&
-                  !_gameItems[index].review!.recoveryRequired &&
-                  _gameItems[index].review!.decision !=
-                      ScrapeReviewDecision.discard))
-            index,
+          if (_gameItems[index].review?.hasCandidate == false) index,
       ];
       if (retryIndexes.isNotEmpty) {
         setState(() {
@@ -1029,7 +1169,6 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
           _stats.failed = 0;
         });
         try {
-          await _scraper.ensureLoaded();
           for (final index in retryIndexes) {
             if (!mounted || _cancelRequested) break;
             await _scrapeSingleGame(index);
@@ -1042,16 +1181,11 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
             });
           }
         }
-        if (mounted && !_cancelRequested)
-          await _openReview(
-              confirmationRequired: confirmationRequired,
-              reviewItems: currentBatch());
+        await _finishBatch(confirmationRequired);
         return;
       }
       _addLog('已有待确认结果，请先完成本批确认');
-      await _openReview(
-          confirmationRequired: confirmationRequired,
-          reviewItems: currentBatch());
+      await _openReview();
       return;
     }
 
@@ -1089,11 +1223,13 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
       if (!mounted) return;
       _addLog(_cancelRequested
           ? '========== 抓取已停止 =========='
-          : '========== 抓取完成，请确认结果 ==========');
+          : '========== 抓取完成 ==========');
       _addLog(
           '总计: ${_gameItems.length}, 已获取: ${_stats.success}, 失败: ${_stats.failed}');
     } catch (e) {
       _addLog('刮削出错: $e');
+      if (mounted) _notifyResult('刮削出错，请查看日志', warning: true);
+      return;
     } finally {
       if (mounted) {
         setState(() {
@@ -1102,10 +1238,43 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
         });
       }
     }
-    if (mounted && !_cancelRequested)
+    await _finishBatch(confirmationRequired);
+  }
+
+  Future<void> _finishBatch(bool confirmationRequired) async {
+    if (!mounted) return;
+    final items = _gameItems
+        .map((item) => item.review)
+        .whereType<ScrapeReviewItem>()
+        .toList();
+    if (!_cancelRequested) {
       await _openReview(
-          confirmationRequired: confirmationRequired,
-          reviewItems: currentBatch());
+          confirmationRequired: confirmationRequired, reviewItems: items);
+    }
+    if (!mounted || (_canPresent && !_cancelRequested)) return;
+    final failed = items
+        .where((item) =>
+            !item.hasCandidate ||
+            item.applyError != null ||
+            item.recoveryRequired)
+        .length;
+    final saved = items.where((item) => item.applied).length;
+    final pending = items
+        .where((item) =>
+            item.hasCandidate &&
+            !item.applied &&
+            item.applyError == null &&
+            !item.recoveryRequired &&
+            item.decision != ScrapeReviewDecision.discard)
+        .length;
+    _notifyResult(
+        [
+          _cancelRequested ? '刮削已停止' : '刮削完成',
+          if (pending > 0) '$pending 项待确认',
+          if (saved > 0) '已保存 $saved 项',
+          if (failed > 0) '$failed 项失败',
+        ].join('，'),
+        warning: failed > 0 || _cancelRequested);
   }
 
   Future<void> _openReview(
@@ -1125,6 +1294,8 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
         repository: ref.read(gameRepositoryProvider),
         tagRepository: ref.read(tagRepositoryProvider),
         confirmationRequired: confirmationRequired,
+        canPresent: () => _canPresent,
+        beforeImageCleanup: () => _waitForForeground('刮削需要确认旧配图，请返回处理'),
         onChanged: () {
           if (!mounted) return;
           ref.read(scrapeReviewItemsProvider.notifier).state =
@@ -1177,7 +1348,9 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
     bool Function(String html)? isHtmlReady,
   }) {
     final task = _browserFallbackTail.then((_) async {
-      if (!mounted || _cancelRequested) return null;
+      if (!await _waitForForeground('刮削需要打开站点验证，请返回处理') || !mounted) {
+        return null;
+      }
       return resolveCloudflareBrowserPage(
         context: context,
         url: url,
@@ -1387,6 +1560,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
 
   void _cancelProcess() {
     _cancelRequested = true;
+    _resumeForegroundWait();
     ref.read(scanCancelProvider.notifier).state = true;
     setState(() {
       _processStatus = '正在停止';
@@ -1471,7 +1645,7 @@ class _ScraperPageState extends ConsumerState<ScraperPage> {
   }
 
   void _scheduleLogScrollToBottom() {
-    if (_logScrollScheduled || !_followLog) return;
+    if (!widget.active || _logScrollScheduled || !_followLog) return;
     _logScrollScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _logScrollScheduled = false;
@@ -1489,7 +1663,8 @@ class _StatRow extends StatelessWidget {
   final String value;
   final Color? color;
 
-  const _StatRow({required this.label, required this.value, this.color});
+  const _StatRow(
+      {super.key, required this.label, required this.value, this.color});
 
   @override
   Widget build(BuildContext context) {

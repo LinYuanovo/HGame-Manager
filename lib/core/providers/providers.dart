@@ -348,6 +348,7 @@ final clearedGamesProvider = FutureProvider<List<Game>>((ref) async {
               allGamesByPath: allGamesByPath,
               folderPath: backupPath,
               fallbackTitle: folderName,
+              isBackup: true,
             );
 
             final backupGame = await _loadGameFromBackup(
@@ -427,6 +428,7 @@ final clearedGamesProvider = FutureProvider<List<Game>>((ref) async {
               allGamesByPath: allGamesByPath,
               folderPath: backupPath,
               fallbackTitle: folderName,
+              isBackup: true,
             );
 
             final backupGame = await _loadGameFromBackup(
@@ -477,9 +479,18 @@ Future<Game?> _resolveDbGameForDirectory({
   required Map<String, Game> allGamesByPath,
   required String folderPath,
   required String fallbackTitle,
+  bool isBackup = false,
 }) async {
   final pathKey = _normalizedPathKey(folderPath);
   final exact = allGamesByPath[pathKey];
+
+  if (isBackup) {
+    for (final game in allGames) {
+      final backup = game.clearedBackupPath;
+      if (backup != null && path.equals(backup, folderPath)) return game;
+    }
+    if (exact != null) return exact;
+  }
 
   final identity = await _readDirectoryIdentity(folderPath, fallbackTitle);
   final candidates = <_LinkedGameCandidate>[];
@@ -528,14 +539,16 @@ Future<Game?> _resolveDbGameForDirectory({
     }
   }
 
-  if (exact?.customTitle != null) {
+  final customTitle = exact?.customTitle;
+  if (customTitle != null) {
     candidates.removeWhere((candidate) =>
         candidate.game.customTitle != null &&
-        candidate.game.customTitle != exact!.customTitle);
+        candidate.game.customTitle != customTitle);
   }
   if (candidates.isEmpty) return null;
   final selected = _selectLinkedGameCandidate(candidates, exact);
   final best = selected.game;
+  if (isBackup) return best;
 
   if (best.id != null) {
     final storedPath = await repository.getStoredGamePath(best.id!);

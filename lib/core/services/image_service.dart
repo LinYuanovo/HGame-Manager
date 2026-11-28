@@ -6,6 +6,8 @@ import 'package:path/path.dart' as path;
 import 'package:uuid/uuid.dart';
 import '../utils/app_paths.dart';
 import '../utils/game_data_paths.dart';
+import '../utils/proxy_client.dart';
+import 'gallery_draft_service.dart';
 
 class ImageService {
   static const _uuid = Uuid();
@@ -19,6 +21,14 @@ class ImageService {
     return results.any((evicted) => evicted);
   }
 
+  Future<String?> downloadImageToGalleryDraft(
+      String url, GalleryDraftStore draft,
+      {Map<String, String>? headers}) async {
+    final client =
+        await createProxyClientFromPrefs(domain: Uri.parse(url).host);
+    return draft.stageDownload(url, headers: headers, client: client);
+  }
+
   /// 获取图片存储目录
   Future<String> getImageStorageDir() async {
     final rootDir = await AppPaths.rootDir;
@@ -30,6 +40,15 @@ class ImageService {
   }
 
   /// 从本地文件选择并复制单张图片
+  Future<List<String>> pickImages() async {
+    final result = await FilePicker.pickFiles(
+      type: FileType.image,
+      allowMultiple: true,
+    );
+    if (result == null) return [];
+    return result.files.map((file) => file.path).whereType<String>().toList();
+  }
+
   Future<String?> pickAndCopyImage() async {
     final paths = await pickAndCopyImages();
     return paths.isNotEmpty ? paths.first : null;

@@ -46,15 +46,22 @@ class MetadataTranslationConfig {
   String get effectivePrompt =>
       prompt.trim().isEmpty ? defaultPrompt : prompt.trim();
 
-  Uri get completionsUri {
-    final uri = Uri.tryParse(baseUrl.trim());
+  static Uri? parseBaseUrl(String value) {
+    final uri = Uri.tryParse(value.trim());
     if (uri == null ||
         !['https', 'http'].contains(uri.scheme) ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
         uri.hasQuery ||
-        uri.hasFragment ||
-        model.trim().isEmpty) {
+        uri.hasFragment) {
+      return null;
+    }
+    return uri;
+  }
+
+  Uri get completionsUri {
+    final uri = parseBaseUrl(baseUrl);
+    if (uri == null || model.trim().isEmpty) {
       throw const FormatException('请填写有效的 LLM 接口地址和模型名称');
     }
     var endpointPath = uri.path.replaceFirst(RegExp(r'/+$'), '');

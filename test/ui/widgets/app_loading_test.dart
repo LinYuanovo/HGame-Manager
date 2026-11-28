@@ -33,7 +33,8 @@ void main() {
           home: const Scaffold(body: ToolsPage())),
     ));
     await tester.pumpAndSettle();
-    expect(find.textContaining('首次读取失败'), findsOneWidget);
+    expect(find.text('工具列表加载失败，请重试。'), findsOneWidget);
+    expect(find.textContaining('首次读取失败'), findsNothing);
     await tester.tap(find.text('重试'));
     await tester.pumpAndSettle();
     expect(attempts, 2);
@@ -90,6 +91,44 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('下载存档'), findsOneWidget);
     expect(find.text('正在获取存档…'), findsNothing);
+  });
+
+  testWidgets('存档列表刷新失败保留旧数据，脱敏提示后可重试', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final backups = _ReloadBackups();
+    await tester.pumpWidget(ProviderScope(
+      overrides: [backupServiceProvider.overrideWithValue(backups)],
+      child: MaterialApp(
+        home: Scaffold(
+          body: SaveManagementDialog(
+              game: Game(id: 1, path: 'sample', title: '测试')),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('已有备份'), findsOneWidget);
+    backups.fail = true;
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pumpAndSettle();
+    expect(find.text('已有备份'), findsOneWidget);
+    expect(find.text('存档加载失败，请重试'), findsOneWidget);
+    expect(find.textContaining('secret'), findsNothing);
+    expect(
+        tester
+            .widget<ElevatedButton>(find.widgetWithText(ElevatedButton, '批量删除'))
+            .onPressed,
+        isNull);
+    backups.fail = false;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.text('存档加载失败，请重试'), findsNothing);
+    expect(find.text('已有备份'), findsOneWidget);
+    expect(
+        tester
+            .widget<ElevatedButton>(find.widgetWithText(ElevatedButton, '批量删除'))
+            .onPressed,
+        isNotNull);
   });
 
   testWidgets('云端备份操作期间禁用刷新和其他操作，失败后恢复', (tester) async {
@@ -403,6 +442,27 @@ class _EmptyBackups extends Fake implements BackupService {
   Future<List<BackupEntry>> listBackups(String gamePath) async {
     if (fail) throw StateError('读取失败');
     return [];
+  }
+
+  @override
+  Future<BackupEntry?> autoImportSaveFolder(String gamePath) async => null;
+}
+
+class _ReloadBackups extends Fake implements BackupService {
+  bool fail = false;
+
+  @override
+  Future<List<BackupEntry>> listBackups(String gamePath) async {
+    if (fail) {
+      throw StateError('读取失败 https://user:secret@example.test/private');
+    }
+    return [
+      BackupEntry(
+          name: '已有备份',
+          fileName: 'existing.zip',
+          sizeBytes: 1,
+          filePath: 'existing.zip'),
+    ];
   }
 
   @override

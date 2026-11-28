@@ -1,15 +1,19 @@
-import '../../../core/services/app_logger.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../../core/models/tool.dart';
 import '../../../core/providers/providers.dart';
+import '../../../core/services/tool_launch_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/result_location.dart';
 
 class ToolsPage extends ConsumerStatefulWidget {
-  const ToolsPage({super.key});
+  const ToolsPage({super.key, this.launchService});
+
+  static final _sharedLaunchService = ToolLaunchService();
+  final ToolLaunchService? launchService;
 
   @override
   ConsumerState<ToolsPage> createState() => _ToolsPageState();
@@ -18,21 +22,42 @@ class ToolsPage extends ConsumerStatefulWidget {
 class _ToolsPageState extends ConsumerState<ToolsPage> {
   final _scroll = ScrollController();
   int? _located;
-  String? _launchError;
   int _revision = 0;
-  final _launching = <Object>{};
 
-  void _locate(int? id, {String? error}) {
+  ToolLaunchService get _launchService =>
+      widget.launchService ?? ToolsPage._sharedLaunchService;
+
+  @override
+  void initState() {
+    super.initState();
+    _launchService.addListener(_launchStateChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant ToolsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.launchService != widget.launchService) {
+      (oldWidget.launchService ?? ToolsPage._sharedLaunchService)
+          .removeListener(_launchStateChanged);
+      _launchService.addListener(_launchStateChanged);
+    }
+  }
+
+  void _locate(int? id) {
     if (!mounted || id == null) return;
     setState(() {
       _located = id;
-      _launchError = error;
       _revision++;
     });
   }
 
+  void _launchStateChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    _launchService.removeListener(_launchStateChanged);
     _scroll.dispose();
     super.dispose();
   }
@@ -59,7 +84,7 @@ class _ToolsPageState extends ConsumerState<ToolsPage> {
               loading: () => const AppSkeleton(
                   layout: SkeletonLayout.tools, label: '正在加载工具'),
               error: (error, _) => AppLoadError(
-                  message: '加载失败：$error',
+                  message: '工具列表加载失败，请重试。',
                   onRetry: () => ref.invalidate(allToolsProvider)),
             ),
           ),
@@ -129,13 +154,20 @@ class _ToolsPageState extends ConsumerState<ToolsPage> {
         if (mounted) seekListIndex(_scroll, target);
       });
     }
+    final textHeight =
+        MediaQuery.textScalerOf(context).scale(GlassConstants.fontControl) /
+            GlassConstants.fontControl;
     return GridView.builder(
       controller: _scroll,
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 160,
-        mainAxisSpacing: 16,
-        crossAxisSpacing: 16,
-        childAspectRatio: 0.85,
+      gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: LayoutConstants.toolCardWidth * textHeight,
+        mainAxisSpacing: GlassConstants.spacingMedium,
+        crossAxisSpacing: GlassConstants.spacingMedium,
+        mainAxisExtent: (tools.any((tool) =>
+                    _isFailure(_launchService.stateFor(tool.id ?? tool.path)))
+                ? LayoutConstants.toolCardFailureHeight
+                : LayoutConstants.toolCardHeight) *
+            textHeight,
       ),
       itemCount: tools.length,
       itemBuilder: (context, index) {
@@ -145,18 +177,7 @@ class _ToolsPageState extends ConsumerState<ToolsPage> {
             key: ValueKey(tool.id ?? tool.path),
             index: index,
             child: index == target
-                ? ResultLocation(
-                    key: ValueKey(_revision),
-                    child: _launchError == null
-                        ? card
-                        : Column(children: [
-                            Expanded(child: card),
-                            Text(_launchError!,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style:
-                                    const TextStyle(color: AppTheme.errorColor))
-                          ]))
+                ? ResultLocation(key: ValueKey(_revision), child: card)
                 : card);
       },
     );
@@ -165,6 +186,8 @@ class _ToolsPageState extends ConsumerState<ToolsPage> {
   int _seekRevision = -1;
 
   Widget _buildToolCard(Tool tool) {
+    final identity = tool.id ?? tool.path;
+    final launchState = _launchService.stateFor(identity);
     final fileName = tool.path.split(RegExp(r'[/\\]')).last;
     final ext = fileName.contains('.')
         ? '.${fileName.split('.').last.toLowerCase()}'
@@ -172,63 +195,122 @@ class _ToolsPageState extends ConsumerState<ToolsPage> {
     final iconData = _getFileIcon(ext);
     final iconColor = _getFileIconColor(ext);
 
-    return GestureDetector(
-      onDoubleTap: () => _launchTool(tool),
-      onSecondaryTapUp: (details) =>
-          _showContextMenu(details.globalPosition, tool),
-      child: Container(
-        decoration: BoxDecoration(
-          color: AppTheme.getSurfaceColor(context),
-          borderRadius: BorderRadius.circular(GlassConstants.radiusMedium),
-          border: Border.all(
-              color: AppTheme.getBorderColor(context).withValues(alpha: 0.3)),
-          boxShadow: [
-            BoxShadow(
-              color: AppTheme.getShadowColor(context),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(GlassConstants.radiusMedium),
-          child: AppActionSurface(
-            borderRadius: BorderRadius.circular(GlassConstants.radiusMedium),
-            onDoubleTap: () => _launchTool(tool),
-            onSecondaryTapUp: (details) =>
-                _showContextMenu(details.globalPosition, tool),
-            child: Padding(
-              padding: const EdgeInsets.all(GlassConstants.spacingCompact),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: Center(
-                      child: Icon(iconData,
-                          size: GlassConstants.iconBrand, color: iconColor),
-                    ),
-                  ),
-                  const SizedBox(height: GlassConstants.spacingSmall),
-                  Text(
-                    tool.name,
-                    style: TextStyle(
-                      fontSize: GlassConstants.fontSmall,
-                      color: AppTheme.getTextPrimary(context),
-                      fontWeight: AppTypography.medium,
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                  ),
-                ],
+    final cardContent = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: FocusableActionDetector(
+            key: ValueKey('tool-focus-$identity'),
+            shortcuts: const <ShortcutActivator, Intent>{
+              SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+            },
+            actions: <Type, Action<Intent>>{
+              ActivateIntent: CallbackAction<ActivateIntent>(
+                onInvoke: (_) => _launchTool(tool),
               ),
+            },
+            child: GestureDetector(
+              key: ValueKey('tool-body-$identity'),
+              behavior: HitTestBehavior.opaque,
+              onDoubleTap: () => _launchTool(tool),
+              child: Column(children: [
+                Expanded(
+                    child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Icon(iconData,
+                            size: GlassConstants.iconBrand, color: iconColor))),
+                const SizedBox(height: GlassConstants.spacingSmall),
+                Text(
+                  tool.name,
+                  style: TextStyle(
+                    fontSize: GlassConstants.fontSmall,
+                    color: AppTheme.getTextPrimary(context),
+                    fontWeight: AppTypography.medium,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                ),
+              ]),
             ),
           ),
+        ),
+        if (launchState.phase != ToolLaunchPhase.idle) ...[
+          const SizedBox(height: GlassConstants.spacingSmall),
+          _buildLaunchStatus(tool, launchState),
+        ],
+        if (_isFailure(launchState)) ...[
+          const SizedBox(height: GlassConstants.spacingTight),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: GlassConstants.spacingTight,
+            runSpacing: GlassConstants.spacingMicro,
+            children: [
+              TextButton(
+                key: ValueKey('tool-retry-${tool.id ?? tool.path}'),
+                onPressed: () => _launchTool(tool),
+                style: AppButtonStyles.muted(context),
+                child: const Text('重试启动'),
+              ),
+              TextButton(
+                key: ValueKey('tool-fix-${tool.id ?? tool.path}'),
+                onPressed: () => _changeToolPath(tool),
+                style: AppButtonStyles.muted(context),
+                child: const Text('修改工具路径'),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+
+    return KeyedSubtree(
+      key: ValueKey('tool-card-$identity'),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onSecondaryTapUp: (details) =>
+            _showContextMenu(details.globalPosition, tool),
+        child: GlassContainer(
+          enableBlur: false,
+          padding: const EdgeInsets.all(GlassConstants.spacingCompact),
+          child: cardContent,
         ),
       ),
     );
   }
+
+  Widget _buildLaunchStatus(Tool tool, ToolLaunchState state) {
+    final message = switch (state.phase) {
+      ToolLaunchPhase.starting => '正在启动',
+      ToolLaunchPhase.running => '运行中',
+      ToolLaunchPhase.launchFailed => '启动失败，请检查路径或权限。',
+      ToolLaunchPhase.exited =>
+        state.exitCode == 0 ? '已正常退出' : '异常退出，退出码：${state.exitCode}',
+      ToolLaunchPhase.idle => '',
+    };
+    final color = state.phase == ToolLaunchPhase.launchFailed ||
+            state.phase == ToolLaunchPhase.exited && state.exitCode != 0
+        ? AppTheme.errorColor
+        : state.phase == ToolLaunchPhase.running
+            ? AppTheme.successColor
+            : AppTheme.getTextSecondary(context);
+    return Semantics(
+      liveRegion: true,
+      child: Text(
+        key: ValueKey('tool-status-${tool.id ?? tool.path}'),
+        message,
+        maxLines: 3,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.center,
+        style: TextStyle(fontSize: GlassConstants.fontSmall, color: color),
+      ),
+    );
+  }
+
+  bool _isFailure(ToolLaunchState state) =>
+      state.phase == ToolLaunchPhase.launchFailed ||
+      state.phase == ToolLaunchPhase.exited && state.exitCode != 0;
 
   Future<void> _importTool() async {
     final result = await FilePicker.pickFiles(
@@ -261,24 +343,24 @@ class _ToolsPageState extends ConsumerState<ToolsPage> {
 
   Future<void> _launchTool(Tool tool) async {
     final identity = tool.id ?? tool.path;
-    if (!_launching.add(identity)) return;
-    try {
-      await Process.run(tool.path, [],
-          workingDirectory: Directory(tool.path).parent.path);
-    } catch (e, stackTrace) {
-      AppLogger.instance.error('Tools', '操作失败', e, stackTrace);
-      if (mounted) {
-        _locate(tool.id, error: '启动失败：$e');
-      }
-    } finally {
-      _launching.remove(identity);
+    final result = await _launchService.launch(
+      toolKey: identity,
+      executablePath: tool.path,
+      workingDirectory: File(tool.path).parent.path,
+    );
+    if (mounted && result == ToolLaunchResult.alreadyRunning) {
+      AppTheme.showGlassToast(
+        context,
+        message: '该工具正在运行，请勿重复启动',
+        icon: Icons.info_outline,
+        iconColor: AppTheme.getPrimaryColor(context),
+      );
     }
   }
 
   void _showContextMenu(Offset position, Tool tool) {
-    showMenu(
+    AppTheme.showGlassMenu<String>(
       context: context,
-      popUpAnimationStyle: AppMotion.overlayStyle(context),
       position: RelativeRect.fromLTRB(
           position.dx, position.dy, position.dx + 1, position.dy + 1),
       items: [
@@ -403,16 +485,18 @@ class _ToolsPageState extends ConsumerState<ToolsPage> {
         .read(toolRepositoryProvider)
         .updateTool(tool.copyWith(path: newPath, name: newName));
     if (!mounted) return;
+    if (!_launchService.stateFor(tool.id ?? tool.path).isActive)
+      _launchService.reset(tool.id ?? tool.path);
     _locate(tool.id);
     ref.invalidate(allToolsProvider);
   }
 
   Future<void> _deleteTool(Tool tool) async {
     await ref.read(toolRepositoryProvider).deleteTool(tool.id!);
+    if (!mounted) return;
+    _launchService.reset(tool.id ?? tool.path);
     ref.invalidate(allToolsProvider);
-    if (mounted) {
-      AppTheme.showGlassToast(context, message: '已删除工具: ${tool.name}');
-    }
+    if (mounted) AppTheme.showGlassToast(context, message: '已移除工具记录');
   }
 
   IconData _getFileIcon(String ext) {

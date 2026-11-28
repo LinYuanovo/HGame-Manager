@@ -86,9 +86,20 @@ class FolderTransferService {
       throw const FolderMoveCancelledException();
     }
 
+    void reportCommitting({required bool copied}) {
+      onProgress?.call(FolderMoveProgress(
+        phase: FolderMovePhase.committing,
+        filesDone: copied ? filesTotal : 0,
+        filesTotal: filesTotal,
+        bytesDone: copied ? bytesTotal : 0,
+        bytesTotal: bytesTotal,
+      ));
+    }
+
     if (caseOnly ||
         (!forceCopy &&
             path.rootPrefix(source.path) == path.rootPrefix(target.path))) {
+      reportCommitting(copied: false);
       await source.rename(target.path);
       if (commit != null) {
         try {
@@ -99,6 +110,7 @@ class FolderTransferService {
             throw FolderMoveException(
               _describeCommitError(e),
               filesMoved: true,
+              recoveryDirectoryPath: target.absolute.path,
               cleanupWarning: '源目录未能还原，文件现在位于 ${target.path}：$rollbackError',
             );
           }
@@ -241,16 +253,17 @@ class FolderTransferService {
     }
 
     if (commit != null) {
+      reportCommitting(copied: true);
       try {
         await commit();
       } catch (e) {
         final cleanupError = await _deleteDirectory(target);
         if (cleanupError != null) {
-          final cleanupWarning = '目标残留清理失败，请手动删除 ${target.path}：$cleanupError';
+          final cleanupWarning =
+              '原文件仍在 ${source.path}。目标副本未清理：${target.path}（$cleanupError）';
           AppLogger.instance.warning(_logTag, cleanupWarning);
           throw FolderMoveException(
             _describeCommitError(e),
-            filesMoved: true,
             cleanupWarning: cleanupWarning,
           );
         }

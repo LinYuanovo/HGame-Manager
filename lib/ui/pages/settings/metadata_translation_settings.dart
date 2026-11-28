@@ -6,18 +6,30 @@ import '../../../core/models/metadata_translation_config.dart';
 import '../../../core/services/metadata_translation_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_dropdown.dart';
-import 'settings_switch_tile.dart';
+import '../../widgets/app_form_checkbox.dart';
 
 class MetadataTranslationSettings extends StatefulWidget {
   final MetadataTranslationConfig config;
   final ValueChanged<MetadataTranslationConfig> onChanged;
   final MetadataTranslationService? service;
+  final String? baseUrlError;
+  final String? modelError;
+  final FocusNode? baseUrlFocusNode;
+  final FocusNode? modelFocusNode;
+  final VoidCallback? onBaseUrlErrorCleared;
+  final VoidCallback? onModelErrorCleared;
 
   const MetadataTranslationSettings({
     super.key,
     required this.config,
     required this.onChanged,
     this.service,
+    this.baseUrlError,
+    this.modelError,
+    this.baseUrlFocusNode,
+    this.modelFocusNode,
+    this.onBaseUrlErrorCleared,
+    this.onModelErrorCleared,
   });
 
   @override
@@ -70,6 +82,13 @@ class _MetadataTranslationSettingsState
     _testId++;
     _cancellation?.complete();
     _cancellation = null;
+    if (widget.baseUrlError != null &&
+        MetadataTranslationConfig.parseBaseUrl(_baseUrl.text) != null) {
+      widget.onBaseUrlErrorCleared?.call();
+    }
+    if (widget.modelError != null && _model.text.trim().isNotEmpty) {
+      widget.onModelErrorCleared?.call();
+    }
     setState(() {
       _busy = false;
       _result = null;
@@ -89,11 +108,11 @@ class _MetadataTranslationSettingsState
       _result = '正在测试连接，最多等待 $seconds 秒…';
     });
     try {
-      final translated = await (widget.service ?? MetadataTranslationService())
+      await (widget.service ?? MetadataTranslationService())
           .testConnection(config, cancelled: cancellation.future);
       if (!mounted || testId != _testId) return;
-      setState(() => _result =
-          '连接成功（${config.provider == 'llm' ? 'LLM' : 'Google'}）：$translated');
+      setState(() =>
+          _result = '连接成功（${config.provider == 'llm' ? 'LLM' : 'Google'}）');
     } on TimeoutException {
       if (!mounted || testId != _testId) return;
       setState(() => _result = '连接测试超时（$seconds 秒），请检查网络或稍后重试');
@@ -111,7 +130,11 @@ class _MetadataTranslationSettingsState
   }
 
   Widget _field(TextEditingController controller, String label,
-      {String? hint, bool secret = false, bool multiline = false}) {
+      {String? hint,
+      bool secret = false,
+      bool multiline = false,
+      String? error,
+      FocusNode? focus}) {
     final textStyle = Theme.of(context).textTheme.bodyMedium?.copyWith(
           fontSize: GlassConstants.fontControl,
           color: AppTheme.getTextPrimary(context),
@@ -123,6 +146,7 @@ class _MetadataTranslationSettingsState
       padding: const EdgeInsets.only(top: GlassConstants.spacingMedium),
       child: TextField(
         controller: controller,
+        focusNode: focus,
         onChanged: (_) => _change(),
         obscureText: secret && _hideKey,
         minLines: multiline ? 4 : null,
@@ -132,6 +156,7 @@ class _MetadataTranslationSettingsState
         style: textStyle,
         decoration: InputDecoration(
           labelText: label,
+          errorText: error,
           labelStyle: secondaryStyle,
           hintText: hint,
           hintStyle: secondaryStyle,
@@ -162,16 +187,18 @@ class _MetadataTranslationSettingsState
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        SettingsSwitchTile(
+        AppFormCheckbox(
           key: const ValueKey('metadata-translation-enabled'),
-          title: '刮削后自动翻译为简体中文',
+          label: '刮削后自动翻译为简体中文',
           description: '翻译标题、简介、特点、更新日志和标签，保留原文供详情页切换查看。',
           value: widget.config.enabled,
           onChanged: (value) => _change(enabled: value),
         ),
         AnimatedSize(
-          duration: AppMotion.duration(context, AppMotion.fast),
-          curve: AppMotion.curve,
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : GlassConstants.animFast,
+          curve: GlassConstants.animCurve,
           alignment: Alignment.topLeft,
           child: widget.config.enabled
               ? Column(
@@ -199,11 +226,15 @@ class _MetadataTranslationSettingsState
                         widget.config.provider == 'llm'
                             ? '正式翻译时，LLM 不可用会尝试 Google；全部失败时保留原文。'
                             : 'Google 翻译无需密钥，使用应用的网络代理设置。',
-                        style: AppTypography.settingHint(context)),
+                        style: secondary),
                     if (widget.config.provider == 'llm') ...[
                       _field(_baseUrl, '接口地址',
+                          focus: widget.baseUrlFocusNode,
+                          error: widget.baseUrlError,
                           hint: 'https://服务地址/v1 或完整 chat/completions 地址'),
-                      _field(_model, '模型名称'),
+                      _field(_model, '模型名称',
+                          focus: widget.modelFocusNode,
+                          error: widget.modelError),
                       _field(_apiKey, 'API Key（服务无需鉴权时可留空）', secret: true),
                       _field(_prompt, '翻译 Prompt（留空使用默认）',
                           hint: MetadataTranslationConfig.defaultPrompt,
@@ -211,7 +242,7 @@ class _MetadataTranslationSettingsState
                     ],
                     const SizedBox(height: GlassConstants.spacingMedium),
                     Text('启用后会将游戏文字发送到翻译服务。修改后点击设置页底部“保存”生效。',
-                        style: AppTypography.settingHint(context)),
+                        style: secondary),
                     const SizedBox(height: GlassConstants.spacingSmall),
                     Align(
                       alignment: Alignment.centerLeft,

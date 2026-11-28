@@ -41,20 +41,26 @@ build/windows/x64/runner/Release/hgame_manager.exe
 
 应用包与文档站读取源码版本；README 徽章显示 GitHub 已发布版本。`package.json` 的版本仅属于文档站工具包，不与应用版本同步递增。
 
-## Windows Debug EXE 验证
+## 验证与测试边界
 
-以下命令会构建并运行真实 Windows Debug 应用，不依赖桌面操作工具。必须串行执行，上一条完成后再运行下一条：
+所有 `flutter` / `dart` 命令必须串行执行，上一条完成后再运行下一条。需要本地 HTTP 服务的 widget 测试先调用 `WidgetsFlutterBinding.ensureInitialized()`；真实文件 IO 和完整应用行为放在 `integration_test/`，避免 `flutter_tester` 的 FakeAsync 让真实异步一直等待。
+
+以下命令会构建并运行真实 Windows Debug 应用，不依赖桌面操作工具：
 
 ```powershell
 flutter test integration_test/image_refresh_windows_test.dart -d windows --no-pub --reporter expanded
 flutter test integration_test/webdav_download_windows_test.dart -d windows --no-pub --reporter expanded
+flutter test integration_test/game_naming_windows_test.dart -d windows --no-pub --reporter expanded
 ```
 
 - 封面测试检查共享刮削和下载重试覆盖同路径图片后，列表实际渲染是否更新。
 - WebDAV 测试检查普通 / gzip 完整下载和中断保护。
+- 命名测试覆盖刮削确认、手动名称、同步改名及目录重新定位，并检查浅色、深色和大字体布局。
 - 两组用例使用临时目录与本地 HTTP 服务。已有 `move_folder_exe_test.dart` 另需 SMB 目标配置，并启动完整应用；运行它前应使用隔离构建目录和应用数据，避免加载已有游戏库。
-- 普通单元 / 组件测试也应串行运行；`test/` 中混有联网调试脚本，不能把所有同名文件都当成 Flutter 测试。部分旧解析器测试依赖未入库的 `web/` 样本。
+- 普通单元 / 组件测试也应串行运行，优先执行本次变更的专项测试和直接回归测试；`test/` 中混有联网调试脚本，不能把所有同名文件都当成 Flutter 测试。部分旧解析器测试依赖未入库的 `web/` 样本。
 - `flutter analyze --no-pub` 目前存在既有 warning/info；应核对新增诊断，不能把非零退出码直接视为编译失败。
+- Dart 格式基线为 Flutter 3.41.9（Dart 3.11.5）。仅格式化本次修改的 Dart 文件；CI 在 `master` 推送和 PR 中执行 `dart format --output=none --set-exit-if-changed lib test integration_test`。
+- 文档改动优先检查相对链接、导航和 `git diff --check`，再构建文档站；无需仅因文档变化运行 Flutter 测试。
 
 ## 文档站验证
 
@@ -67,7 +73,7 @@ npm run docs:build
 
 构建输出在 `docs/.vitepress/dist/`；`npm run docs:dev` 可启动本地预览。合并或提交本身不会发布应用，发布工作流由版本标签或手动操作触发。
 
-文档站在相关改动推送到 `master` 后才由 GitHub Actions 部署，本地构建不会更新线上页面。源码中的版本号变更也会触发部署。`docs/reviews/`、`docs/work/` 和 `docs/superpowers/` 属于历史审阅或工作记录，留在仓库中，不发布为使用指南，也不进入站点搜索。
+文档站在相关改动推送到 `master` 后才由 GitHub Actions 部署，本地构建不会更新线上页面。源码中的版本号变更也会触发部署。`docs/reviews/`、`docs/work/`、`docs/superpowers/`、`docs/validation/` 以及开发计划和交接文档属于历史记录，留在仓库中，不发布为使用指南，也不进入站点搜索。
 
 ## 技术栈
 

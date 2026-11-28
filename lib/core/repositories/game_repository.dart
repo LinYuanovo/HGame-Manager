@@ -16,6 +16,13 @@ import '../utils/game_data_paths.dart';
 import '../utils/path_reference_rewriter.dart';
 import '../utils/game_path_utils.dart';
 
+class UnverifiedBackupException implements Exception {
+  const UnverifiedBackupException();
+
+  @override
+  String toString() => '无法确认通关备份归属，请先核对备份目录';
+}
+
 class GameAlreadyExistsException implements Exception {
   final String gamePath;
 
@@ -484,7 +491,9 @@ class GameRepository implements PlayTimeRepository {
   }
 
   static Map<String, Object?> _scrapedFields(Game game) => {
-        ...game.namingFields,
+        'title': game.title,
+        'custom_title': game.customTitle,
+        'scraped_title': game.scrapedTitle,
         'version': game.version,
         'intro': game.intro,
         'features': game.features,
@@ -589,12 +598,26 @@ class GameRepository implements PlayTimeRepository {
     required int gameId,
     required String oldPath,
     required String newPath,
+    bool? isCleared,
+    String? clearedBackupPath,
     Future<void> Function()? beforeCommit,
   }) async {
     final db = await _db;
     await _transactionWithCommitRollback(db, (txn) async {
       await _moveGameRecords(txn,
           gameId: gameId, oldPath: oldPath, newPath: newPath);
+      if (isCleared != null) {
+        final changed = await txn.update(
+          'games',
+          {
+            'is_cleared': isCleared ? 1 : 0,
+            'cleared_backup_path': isCleared ? clearedBackupPath : null,
+          },
+          where: 'id = ?',
+          whereArgs: [gameId],
+        );
+        if (changed != 1) throw StateError('游戏记录已变化，请刷新后重试');
+      }
       await beforeCommit?.call();
     });
     _pathExistsCache.clear();
@@ -652,25 +675,31 @@ class GameRepository implements PlayTimeRepository {
     }
   }
 
-  Future<void> renameBackupRecords({
-    required Game owner,
-    required int? backupId,
-    required String oldPath,
-    required String newPath,
-    required Future<void> Function() beforeCommit,
-  }) async {
+  Future<void> renameBackupRecords(
+      {required Game owner,
+      required int? backupId,
+      required String oldPath,
+      required String newPath,
+      required Future<void> Function() beforeCommit}) async {
     await transaction((txn) async {
-      if (backupId != null) {
-        await _moveGameRecords(txn,
-            gameId: backupId, oldPath: oldPath, newPath: newPath);
-        await txn.update('games', owner.namingFields,
-            where: 'id = ?', whereArgs: [backupId]);
-      } else {
+      if (backupId == null) {
         final occupied = await getGameIdsByPathKey(executor: txn);
         if ([oldPath, newPath].any((value) =>
             occupied.containsKey(GamePathUtils.comparisonKey(value)))) {
           throw StateError('备份路径已被其他游戏记录占用');
         }
+      } else {
+        await _moveGameRecords(txn,
+            gameId: backupId, oldPath: oldPath, newPath: newPath);
+        await txn.update(
+            'games',
+            {
+              'title': owner.title,
+              'custom_title': owner.customTitle,
+              'scraped_title': owner.scrapedTitle
+            },
+            where: 'id = ?',
+            whereArgs: [backupId]);
       }
       if (owner.isCleared) {
         final changed = await txn.update(
@@ -765,6 +794,26 @@ class GameRepository implements PlayTimeRepository {
     );
   }
 
+  Future<bool> isClearedBackupPathOwnedByOtherGame({
+    required int gameId,
+    required String backupPath,
+  }) async {
+    if (backupPath.isEmpty) return false;
+    final db = await _db;
+    final backupPathKey = GamePathUtils.comparisonKey(backupPath);
+    final games = await db.query(
+      'games',
+      columns: ['cleared_backup_path'],
+      where: 'id != ? AND cleared_backup_path IS NOT NULL',
+      whereArgs: [gameId],
+    );
+    return games.any((game) {
+      final existingPath = game['cleared_backup_path'] as String?;
+      return existingPath != null &&
+          GamePathUtils.comparisonKey(existingPath) == backupPathKey;
+    });
+  }
+
   Future<void> migrateLegacyClearedStates(List<String> clearedRoots) async {
     final db = await _db;
     final rows = await db.query(
@@ -772,21 +821,11 @@ class GameRepository implements PlayTimeRepository {
       columns: ['id', 'path', 'is_cleared'],
       where: 'is_cleared = 0',
     );
-    final normalizedRoots =
-        clearedRoots.where((root) => root.isNotEmpty).toList();
     final batch = db.batch();
     var hasUpdates = false;
     for (final row in rows) {
       final gamePath = row['path'] as String? ?? '';
-      final normalized =
-          path.normalize(gamePath).replaceAll('\\', '/').toLowerCase();
-      final segments = normalized.split('/').where((part) => part.isNotEmpty);
-      final legacyPath =
-          segments.contains('cleared') || segments.contains('backup');
-      final configuredPath = normalizedRoots.any(
-        (root) => ClearedGamePathUtils.isSameOrChildPath(gamePath, root),
-      );
-      if (legacyPath || configuredPath) {
+      if (ClearedGamePathUtils.isClearedMigrationPath(gamePath, clearedRoots)) {
         batch.update('games', {'is_cleared': 1},
             where: 'id = ?', whereArgs: [row['id']]);
         hasUpdates = true;
@@ -795,12 +834,33 @@ class GameRepository implements PlayTimeRepository {
     if (hasUpdates) await batch.commit(noResult: true);
   }
 
-  Future<String?> findBackupPathForGame(Game game) async {
+  Future<String?> findBackupPathForGame(Game game,
+      {bool forMutation = false}) async {
     final storedPath = game.clearedBackupPath;
-    if (storedPath != null && storedPath.isNotEmpty) {
-      if (await Directory(storedPath).exists()) return storedPath;
+    final registered = storedPath != null &&
+        storedPath.isNotEmpty &&
+        await Directory(storedPath).exists();
+    final candidate =
+        registered ? storedPath : await _findBackupPath(game.path, game.title);
+    if (!forMutation || candidate == null) return candidate;
+    final id = game.id;
+    if (id != null &&
+        !await isClearedBackupPathOwnedByOtherGame(
+            gameId: id, backupPath: candidate)) {
+      if (registered) return candidate;
+      if ((storedPath == null || storedPath.isEmpty) &&
+          game.title?.isNotEmpty == true) {
+        final record = await getStoredGameByPath(candidate);
+        if (record == null || record.id == id) {
+          final metadata = await GameDataPaths.existingMetadataFile(candidate);
+          if (await metadata.exists()) {
+            final data = jsonDecode(await metadata.readAsString());
+            if (data is Map && data['title'] == game.title) return candidate;
+          }
+        }
+      }
     }
-    return _findBackupPath(game.path, game.title);
+    throw const UnverifiedBackupException();
   }
 
   Future<void> mergeDuplicateGamePath({
@@ -1066,6 +1126,28 @@ class GameRepository implements PlayTimeRepository {
       'image_path': imagePath,
       'sort_order': sortOrder,
     });
+  }
+
+  Future<Set<String>> getReferencedGalleryPaths(Iterable<String> paths) async {
+    final db = await _db;
+    final candidates = paths.map(GamePathUtils.comparisonKey).toSet();
+    final referenced = <String>{};
+    final images = await db.query('game_images', columns: ['image_path']);
+    for (final row in images) {
+      final key = GamePathUtils.comparisonKey(row['image_path'] as String);
+      if (candidates.contains(key)) referenced.add(key);
+    }
+    for (final key in candidates.difference(referenced)) {
+      final name = path.windows.basename(key);
+      final matches = await db.query('games',
+          columns: ['id'],
+          where:
+              'instr(lower(intro), ?) OR instr(lower(features), ?) OR instr(lower(changelog), ?) OR instr(lower(guide), ?)',
+          whereArgs: [name, name, name, name],
+          limit: 1);
+      if (matches.isNotEmpty) referenced.add(key);
+    }
+    return referenced;
   }
 
   Future<void> deleteGameImage(int imageId) async {

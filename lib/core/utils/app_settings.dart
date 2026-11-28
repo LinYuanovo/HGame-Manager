@@ -2,10 +2,11 @@ import '../services/app_logger.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show mapEquals, visibleForTesting;
 import 'package:flutter/widgets.dart' show VoidCallback;
 import 'app_paths.dart';
 import 'cleared_game_path_utils.dart';
+import 'game_path_utils.dart';
 
 /// JSON-file-based settings store that replaces [SharedPreferences].
 ///
@@ -55,6 +56,7 @@ class AppSettings {
   Map<String, dynamic> _data = {};
   final String _filePath;
   bool _dirty = false;
+  Future<void> _pendingWrite = Future<void>.value();
   final Debouncer _saveDebouncer =
       Debouncer(delay: const Duration(milliseconds: 500));
 
@@ -122,59 +124,57 @@ class AppSettings {
     }
   }
 
-  Future<void> _saveToFile() async {
-    if (!_dirty) return;
+  Future<void> _enqueueWrite(Future<void> Function() write) {
+    final result = _pendingWrite.then((_) => write());
+    _pendingWrite =
+        result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return result;
+  }
+
+  Future<void> commitValues(Map<String, dynamic> values) {
+    final changes = Map<String, dynamic>.of(values);
+    return _enqueueWrite(() async {
+      if (changes.isEmpty && !_dirty) return;
+      final candidate = {..._data, ...changes};
+      await _writeSnapshot(candidate);
+      _data.addAll(changes);
+      _dirty = !mapEquals(_data, candidate);
+    });
+  }
+
+  Future<void> _saveToFile() => _enqueueWrite(() async {
+        if (!_dirty) return;
+        try {
+          final snapshot = Map<String, dynamic>.of(_data);
+          await _writeSnapshot(snapshot);
+          _dirty = !mapEquals(_data, snapshot);
+        } catch (error, stackTrace) {
+          AppLogger.instance.error(
+              'Settings',
+              '[AppSettings] Save error: ${error.runtimeType}',
+              null,
+              stackTrace);
+        }
+      });
+
+  Future<void> _writeSnapshot(Map<String, dynamic> snapshot) async {
+    final contents = jsonEncode(snapshot);
+    final destination = File(_filePath);
+    await destination.parent.create(recursive: true);
+    final temp = File('$_filePath.tmp');
     try {
-      final file = File(_filePath);
-      final dir = file.parent;
-      if (!await dir.exists()) {
-        await dir.create(recursive: true);
-      }
-
-      // 保存前创建备份
-      if (await file.exists()) {
-        final backupFile = File('$_filePath.bak');
+      await temp.writeAsString(contents, flush: true);
+      if (await destination.exists()) {
         try {
-          await file.copy(backupFile.path);
-        } catch (_) {
-          // 备份创建失败时继续保存
+          await destination.copy('$_filePath.bak');
+        } on FileSystemException catch (error) {
+          AppLogger.instance
+              .warning('Settings', '无法更新设置备份：${error.runtimeType}');
         }
       }
-
-      final tempFile = File('$_filePath.tmp');
-      // 清理可能残留的旧临时文件
-      if (await tempFile.exists()) {
-        try {
-          await tempFile.delete();
-        } catch (_) {
-          // 旧临时文件清理失败时继续
-        }
-      }
-      await tempFile.writeAsString(jsonEncode(_data), flush: true);
-
-      try {
-        await tempFile.rename(_filePath);
-      } catch (e) {
-        // 如果 rename 失败（文件被占用），尝试先删除再重命名
-        try {
-          if (await file.exists()) {
-            await file.delete();
-          }
-          await tempFile.rename(_filePath);
-        } catch (e2) {
-          // 如果还是失败，尝试直接写入目标文件
-          await file.writeAsString(jsonEncode(_data), flush: true);
-          try {
-            await tempFile.delete();
-          } catch (_) {
-            // 临时文件清理失败时忽略
-          }
-        }
-      }
-      _dirty = false;
-    } catch (e, stackTrace) {
-      AppLogger.instance.error('Settings',
-          '[AppSettings] Save error: ${e.runtimeType}', null, stackTrace);
+      await temp.rename(destination.path);
+    } finally {
+      if (await temp.exists()) await temp.delete();
     }
   }
 
@@ -267,26 +267,6 @@ class AppSettings {
     _saveDebouncer.run(() => _saveToFile());
   }
 
-  /// Synchronous version for use in window close handlers.
-  /// Uses synchronous file I/O to ensure data is written before window closes.
-  void setValuesSync(Map<String, dynamic> values) {
-    for (final entry in values.entries) {
-      _data[entry.key] = entry.value;
-    }
-    _dirty = true;
-    try {
-      final file = File(_filePath);
-      final dir = file.parent;
-      if (!dir.existsSync()) {
-        dir.createSync(recursive: true);
-      }
-      file.writeAsStringSync(jsonEncode(_data), flush: true);
-      _dirty = false;
-    } catch (e) {
-      // 忽略错误，窗口正在关闭
-    }
-  }
-
   /// Returns all keys currently stored.
   Set<String> get keys => _data.keys.toSet();
 
@@ -302,75 +282,158 @@ class AppSettings {
   /// 根据游戏路径查找对应的整理目录
   /// 返回空字符串表示该游戏库未配置整理目录（不移动）
   static Future<String> getSortedPathForGame(String gamePath) async {
-    final prefs = await AppSettings.load();
-    final raw = prefs.getString('sorted_paths') ?? '';
-    if (raw.isEmpty) return '';
-
-    Map<String, String> mapping;
-    try {
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      mapping = decoded.map((k, v) => MapEntry(k, v?.toString() ?? ''));
-    } catch (_) {
-      return '';
-    }
-
-    final normalizedGamePath = gamePath.replaceAll('/', '\\').toLowerCase();
-    for (final entry in mapping.entries) {
-      final libPath = entry.key.replaceAll('/', '\\').toLowerCase();
-      final sortedPath = entry.value;
-      if (sortedPath.isEmpty) continue;
-      if (ClearedGamePathUtils.isSameOrChildPath(normalizedGamePath, libPath)) {
-        return entry.value;
-      }
-    }
-    // 游戏可能已被移到整理目录，检查是否在某个 sorted_path 下
-    for (final entry in mapping.entries) {
-      final sortedPath = entry.value;
-      if (sortedPath.isEmpty) continue;
-      final normalizedSorted = sortedPath.replaceAll('/', '\\').toLowerCase();
-      if (ClearedGamePathUtils.isSameOrChildPath(
-          normalizedGamePath, normalizedSorted)) {
-        return sortedPath;
-      }
-    }
-    return '';
+    return _getMappedPathForGame(gamePath, sorted: true);
   }
 
   /// 根据游戏路径查找对应的通关目录
   /// 返回空字符串表示该游戏库未配置通关目录
   static Future<String> getClearedPathForGame(String gamePath) async {
-    final prefs = await AppSettings.load();
-    final raw = prefs.getString('cleared_paths') ?? '';
-    if (raw.isEmpty) return '';
+    return _getMappedPathForGame(gamePath, sorted: false);
+  }
 
-    Map<String, String> mapping;
+  static Future<bool> isConfiguredClearedBackupPath(String gamePath) async {
+    final settings = await AppSettings.load();
+    Iterable<String> mappedPaths(String key) {
+      final raw = settings.getString(key);
+      if (raw == null || !raw.startsWith('{')) return const [];
+      return _decodePathMapping(raw).values.where((value) => value.isNotEmpty);
+    }
+
+    final sortedPaths = mappedPaths('sorted_paths').toList();
+    final legacySorted = settings.getString('sorted_path') ?? '';
+    if (sortedPaths.isEmpty && legacySorted.isNotEmpty) {
+      sortedPaths.add(legacySorted);
+    }
+    final candidate = GamePathUtils.comparisonKey(gamePath);
+    final roots = [
+      for (final cleared in mappedPaths('cleared_paths')) '$cleared/Backup',
+      for (final sorted in sortedPaths) '$sorted/Cleared/Backup',
+    ];
+    return roots.any((root) => ClearedGamePathUtils.isSameOrChildPath(
+        candidate, GamePathUtils.comparisonKey(root)));
+  }
+
+  static Future<String> _getMappedPathForGame(String gamePath,
+      {required bool sorted}) async {
+    final prefs = await AppSettings.load();
+    final sortedPaths = _decodePathMapping(prefs.getString('sorted_paths'));
+    final clearedPaths = _decodePathMapping(prefs.getString('cleared_paths'));
+    final libraries = <String, _LibraryPaths>{};
+
+    void addLibraries(Map<String, String> mappings, {required bool isSorted}) {
+      for (final entry in mappings.entries) {
+        final root = _normalizePath(entry.key);
+        if (root.isEmpty) continue;
+        final library = libraries.putIfAbsent(root, () => _LibraryPaths(root));
+        library.addPath(entry.value, sorted: isSorted);
+      }
+    }
+
+    addLibraries(sortedPaths, isSorted: true);
+    addLibraries(clearedPaths, isSorted: false);
+    for (final libraryPath
+        in _decodeLibraryPaths(prefs.getString('library_path'))) {
+      final root = _normalizePath(libraryPath);
+      if (root.isNotEmpty) {
+        libraries.putIfAbsent(root, () => _LibraryPaths(root));
+      }
+    }
+
+    final directMatches = libraries.values
+        .where((library) =>
+            ClearedGamePathUtils.isSameOrChildPath(gamePath, library.root))
+        .toList();
+    final matchingLibraries = <String, _LibraryPaths>{};
+    if (directMatches.isNotEmpty) {
+      final mostSpecificLength = directMatches
+          .map((library) => _pathDepth(library.root))
+          .reduce((left, right) => left > right ? left : right);
+      for (final library in directMatches) {
+        if (_pathDepth(library.root) == mostSpecificLength) {
+          matchingLibraries[library.root] = library;
+        }
+      }
+    }
+
+    for (final library in libraries.values) {
+      final destinationMatches = [
+        ...library.sortedPaths.values,
+        ...library.clearedPaths.values,
+      ].any((destination) =>
+          destination.isNotEmpty &&
+          ClearedGamePathUtils.isSameOrChildPath(gamePath, destination));
+      if (destinationMatches) {
+        matchingLibraries[library.root] = library;
+      }
+    }
+    return _resolveConsistentPath(matchingLibraries.values, sorted: sorted);
+  }
+
+  static List<String> _decodeLibraryPaths(String? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded.whereType<String>().toList();
+      }
+      if (decoded is String) return [decoded];
+    } catch (_) {}
+    return [raw];
+  }
+
+  static Map<String, String> _decodePathMapping(String? raw) {
+    if (raw == null || raw.isEmpty) return const {};
     try {
       final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      mapping = decoded.map((k, v) => MapEntry(k, v?.toString() ?? ''));
+      return decoded
+          .map((key, value) => MapEntry(key, value?.toString() ?? ''));
     } catch (_) {
-      return '';
+      return const {};
     }
+  }
 
-    final normalizedGamePath = gamePath.replaceAll('/', '\\').toLowerCase();
-    for (final entry in mapping.entries) {
-      final libPath = entry.key.replaceAll('/', '\\').toLowerCase();
-      final clearedPath = entry.value;
-      if (clearedPath.isEmpty) continue;
-      if (ClearedGamePathUtils.isSameOrChildPath(normalizedGamePath, libPath)) {
-        return entry.value;
+  static String _normalizePath(String value) => value
+      .replaceAll('\\', '/')
+      .replaceAll(RegExp(r'/+'), '/')
+      .replaceAll(RegExp(r'/$'), '')
+      .toLowerCase();
+
+  static int _pathDepth(String value) =>
+      _normalizePath(value).split('/').where((part) => part.isNotEmpty).length;
+
+  static String _resolveConsistentPath(Iterable<_LibraryPaths> libraries,
+      {required bool sorted}) {
+    String? selectedPath;
+    String? normalizedPath;
+    for (final library in libraries) {
+      final candidate = library.path(sorted: sorted);
+      if (candidate.isEmpty) return '';
+      final normalizedCandidate = _normalizePath(candidate);
+      if (normalizedPath != null && normalizedPath != normalizedCandidate) {
+        return '';
       }
+      selectedPath ??= candidate;
+      normalizedPath ??= normalizedCandidate;
     }
-    // 游戏可能已在通关目录下，检查是否在某个 cleared_path 下
-    for (final entry in mapping.entries) {
-      final clearedPath = entry.value;
-      if (clearedPath.isEmpty) continue;
-      final normalizedCleared = clearedPath.replaceAll('/', '\\').toLowerCase();
-      if (ClearedGamePathUtils.isSameOrChildPath(
-          normalizedGamePath, normalizedCleared)) {
-        return clearedPath;
-      }
-    }
-    return '';
+    return selectedPath ?? '';
+  }
+}
+
+class _LibraryPaths {
+  final String root;
+  final Map<String, String> sortedPaths = {};
+  final Map<String, String> clearedPaths = {};
+
+  _LibraryPaths(this.root);
+
+  void addPath(String value, {required bool sorted}) {
+    final paths = sorted ? sortedPaths : clearedPaths;
+    paths.putIfAbsent(AppSettings._normalizePath(value), () => value);
+  }
+
+  String path({required bool sorted}) {
+    final paths = sorted ? sortedPaths : clearedPaths;
+    return paths.length == 1 ? paths.values.first : '';
   }
 }
 

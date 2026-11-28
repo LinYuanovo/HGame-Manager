@@ -1,6 +1,13 @@
 import 'package:flutter/foundation.dart' show immutable;
 
-enum FolderMovePhase { scanning, copying, verifying, cleaning, done }
+enum FolderMovePhase {
+  scanning,
+  copying,
+  verifying,
+  committing,
+  cleaning,
+  done
+}
 
 @immutable
 class FolderMoveProgress {
@@ -50,6 +57,7 @@ class FolderMoveException implements Exception {
   final int? bytesWritten;
   final int? expectedBytes;
   final String? cleanupWarning;
+  final String? recoveryDirectoryPath;
 
   /// 文件是否已经搬到目标位置（仅数据库记录更新失败时为 true）。
   final bool filesMoved;
@@ -60,6 +68,7 @@ class FolderMoveException implements Exception {
     this.bytesWritten,
     this.expectedBytes,
     this.cleanupWarning,
+    this.recoveryDirectoryPath,
     this.filesMoved = false,
   });
 

@@ -2,9 +2,14 @@ import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 
 class LayoutReflow extends StatefulWidget {
-  const LayoutReflow({super.key, required this.revision, required this.child});
+  const LayoutReflow(
+      {super.key,
+      required this.revision,
+      required this.child,
+      this.animate = true});
   final Object revision;
   final Widget child;
+  final bool animate;
   @override
   State<LayoutReflow> createState() => _LayoutReflowState();
 }
@@ -50,7 +55,8 @@ class _LayoutReflowState extends State<LayoutReflow>
       final next = box.localToGlobal(Offset.zero);
       final previous = _position;
       _position = next;
-      if (animate &&
+      if (widget.animate &&
+          animate &&
           previous != null &&
           previous != next &&
           !AppMotion.reduced(context)) {
@@ -65,8 +71,9 @@ class _LayoutReflowState extends State<LayoutReflow>
       animation: _animation,
       builder: (context, child) {
         final value = AppMotion.curve.transform(_animation.value);
-        _paintedShift =
-            AppMotion.reduced(context) ? Offset.zero : _shift * (1 - value);
+        _paintedShift = !widget.animate || AppMotion.reduced(context)
+            ? Offset.zero
+            : _shift * (1 - value);
         return Transform.translate(offset: _paintedShift, child: child);
       },
       child: widget.child);

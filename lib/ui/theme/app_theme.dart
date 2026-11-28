@@ -8,8 +8,15 @@ import 'app_motion.dart';
 export 'app_motion.dart';
 export '../widgets/app_loading.dart';
 
+part 'glass_toast.dart';
+
 // ===== 统一常量 =====
 class LayoutConstants {
+  static const int galleryGridColumns = 4;
+  static const double galleryTileAspect = 16 / 9;
+  static const double galleryEmptyHeight = 150;
+  static const int categoryGridColumns = 6;
+  static const double categoryTileAspect = 2.5;
   // Card dimensions
   static const double posterWidth = 180;
   static const double listThumbnailWidth = 200;
@@ -23,6 +30,12 @@ class LayoutConstants {
   static const double reviewDialogHeight = 820;
   static const double reviewSplitWidth = 880;
   static const double reviewImageHeight = 160;
+  static const double reviewPreviewWidth = 320;
+  static const double updateToastWidth = 344;
+  static const int reviewPreviewMaxLines = 8;
+  static const double compactFormDialogWidth = 440;
+  static const double galleryDialogWidthFraction = .5;
+  static const double galleryDialogHeightFraction = .7;
   static const double scraperControlPanelWidth = 300;
   static const double scraperControlWidth = 240;
   // 表单控件与批量导入布局
@@ -36,6 +49,9 @@ class LayoutConstants {
   static const double formCompactWidth = 640;
   static const double singleImportDialogHeight = 450;
   static const double gameListToolbarCompactWidth = 1000;
+  static const double toolCardWidth = 196;
+  static const double toolCardHeight = 190;
+  static const double toolCardFailureHeight = 240;
   static const double batchImportDialogWidth = 860;
   static const double batchImportDialogHeight = 600;
   static const double batchImportSourceWidth = 104;
@@ -56,9 +72,15 @@ class LayoutConstants {
 }
 
 class GlassConstants {
+  static const Offset reorderFeedbackAnchor = Offset(-.5, -1);
+  static const double reorderFeedbackScale = .9;
+  static const double reorderEdgeVelocity = 12.0;
   static const double lineHeightCompact = 1.4;
   static const double iconTiny = 12.0;
   static const double iconBadge = 13.0;
+  static const double coverBadgeBorderOpacity = 0.2;
+  static const double coverBadgeMutedOpacity = 0.7;
+  static const double coverBadgeAccentOpacity = 0.9;
   static const double iconCompact = 14.0;
   static const double iconInline = 15.0;
   static const double iconSmall = 16.0;
@@ -129,6 +151,11 @@ class GlassConstants {
   static const Duration animFast = AppMotion.fast;
   static const Duration animMedium = AppMotion.medium;
   static const Duration animSlow = AppMotion.slow;
+  static const Duration toastStatusDuration = Duration(seconds: 2);
+  static const Duration toastActionDuration = Duration(seconds: 8);
+  static const Duration reviewPreviewOpenDelay = Duration(milliseconds: 400);
+  static const Duration reviewPreviewCloseDelay = Duration(milliseconds: 350);
+  static const Duration toastDetailDuration = Duration(seconds: 8);
 
   // 动画曲线
   static const Curve animCurve = AppMotion.curve;
@@ -186,9 +213,6 @@ abstract final class AppTypography {
             color: AppTheme.getTextSecondary(context),
             height: bodyHeight,
           );
-
-  static TextStyle settingHint(BuildContext context) => supporting(context)
-      .copyWith(fontSize: GlassConstants.fontSmall, height: compactHeight);
 }
 
 abstract final class AppButtonStyles {
@@ -278,14 +302,6 @@ abstract final class AppButtonStyles {
 
   static ButtonStyle get compact =>
       ElevatedButton.styleFrom(padding: _compactPadding);
-
-  static ButtonStyle get inputAction => OutlinedButton.styleFrom(
-        padding: const EdgeInsets.symmetric(
-            horizontal: GlassConstants.spacingMedium),
-        shape: const RoundedRectangleBorder(
-            borderRadius:
-                BorderRadius.all(Radius.circular(GlassConstants.radiusMedium))),
-      );
 
   static ButtonStyle muted(BuildContext context) =>
       TextButton.styleFrom(foregroundColor: AppTheme.getTextSecondary(context));
@@ -983,114 +999,47 @@ class AppTheme {
     );
   }
 
+  static VoidCallback showGlassToast(
+    BuildContext context, {
+    required String message,
+    IconData? icon,
+    Color iconColor = successColor,
+    Duration? duration,
+    int? maxLines = 2,
+    String? actionLabel,
+    VoidCallback? onAction,
+  }) {
+    final action = actionLabel != null && onAction != null;
+    return _GlassToastQueue.of(Overlay.of(context)).add(
+      _GlassNotice(
+          message,
+          icon ??
+              (iconColor == errorColor
+                  ? Icons.error_outline
+                  : iconColor == warningColor || iconColor == warningOrange
+                      ? Icons.warning_amber
+                      : Icons.check_circle),
+          iconColor,
+          maxLines,
+          duration ??
+              (action
+                  ? GlassConstants.toastActionDuration
+                  : GlassConstants.toastStatusDuration),
+          action ? actionLabel : null,
+          action ? onAction : null,
+          action ? ModalRoute.of(context) : null),
+    );
+  }
+
   static Widget _buildToastBlur(
       {required BuildContext context, required Widget child}) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     if (isDark) return child;
     return BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+      filter: ImageFilter.blur(
+          sigmaX: GlassConstants.blurMedium, sigmaY: GlassConstants.blurMedium),
       child: child,
     );
-  }
-
-  static VoidCallback showGlassToast(
-    BuildContext context, {
-    required String message,
-    IconData icon = Icons.check_circle,
-    Color iconColor = successColor,
-    Duration duration = const Duration(seconds: 2),
-    int? maxLines = 2,
-    String? actionLabel,
-    VoidCallback? onAction,
-  }) {
-    final overlay = Overlay.of(context);
-    late OverlayEntry overlayEntry;
-    Timer? timer;
-    var removed = false;
-    void remove() {
-      if (removed) return;
-      removed = true;
-      timer?.cancel();
-      if (overlay.mounted) overlayEntry.remove();
-    }
-
-    overlayEntry = OverlayEntry(
-      builder: (context) => Positioned(
-        top: LayoutConstants.titleBarHeight,
-        left: 0,
-        right: 0,
-        child: IgnorePointer(
-          ignoring: onAction == null,
-          child: AppEntrance(
-              child: Center(
-            child: Material(
-              color: Colors.transparent,
-              child: ClipRRect(
-                borderRadius:
-                    BorderRadius.circular(GlassConstants.radiusMedium),
-                child: _buildToastBlur(
-                  context: context,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: GlassConstants.spacingComfortable,
-                        vertical: GlassConstants.spacingCompact),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).brightness == Brightness.dark
-                          ? AppTheme.darkSurfaceColor.withValues(alpha: 0.85)
-                          : Colors.white.withValues(alpha: 0.85),
-                      borderRadius:
-                          BorderRadius.circular(GlassConstants.radiusMedium),
-                      border: Border.all(
-                        color: Theme.of(context).brightness == Brightness.dark
-                            ? AppTheme.darkGlassBorderWhite
-                                .withValues(alpha: 0.5)
-                            : Colors.white.withValues(alpha: 0.5),
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.12),
-                            blurRadius: 24,
-                            offset: const Offset(0, 4)),
-                      ],
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(icon,
-                            size: GlassConstants.iconAction, color: iconColor),
-                        const SizedBox(width: GlassConstants.spacingSmall),
-                        Flexible(
-                          child: Text(message,
-                              style: TextStyle(
-                                  fontSize: GlassConstants.fontTitle,
-                                  color: AppTheme.getTextPrimary(context)),
-                              overflow: TextOverflow.ellipsis,
-                              maxLines: maxLines),
-                        ),
-                        if (onAction != null && actionLabel != null) ...[
-                          const SizedBox(width: GlassConstants.spacingSmall),
-                          TextButton(
-                            onPressed: () {
-                              remove();
-                              onAction();
-                            },
-                            child: Text(actionLabel),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          )),
-        ),
-      ),
-    );
-
-    overlay.insert(overlayEntry);
-    timer = Timer(duration, remove);
-    return remove;
   }
 
   /// 根据当前主题获取颜色
@@ -1894,6 +1843,7 @@ class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
 // ===== 搜索栏 =====
 class GlassSearchBar extends StatefulWidget {
   final TextEditingController? controller;
+  final FocusNode? focusNode;
   final String? hintText;
   final ValueChanged<String>? onChanged;
   final EdgeInsetsGeometry? margin;
@@ -1901,6 +1851,7 @@ class GlassSearchBar extends StatefulWidget {
   const GlassSearchBar({
     super.key,
     this.controller,
+    this.focusNode,
     this.hintText,
     this.onChanged,
     this.margin,
@@ -1949,6 +1900,7 @@ class _GlassSearchBarState extends State<GlassSearchBar> {
         height: LayoutConstants.searchFieldContentHeight,
         child: TextField(
           controller: widget.controller,
+          focusNode: widget.focusNode,
           onChanged: widget.onChanged,
           textAlignVertical: TextAlignVertical.center,
           style: TextStyle(
@@ -1958,7 +1910,7 @@ class _GlassSearchBarState extends State<GlassSearchBar> {
             hintText: widget.hintText ?? '搜索...',
             filled: false,
             hintStyle: TextStyle(
-              color: AppTheme.getTextSecondary(context).withValues(alpha: 0.6),
+              color: AppTheme.getTextPrimary(context),
               fontSize: GlassConstants.fontControl,
             ),
             prefixIcon: Icon(
@@ -2290,25 +2242,31 @@ Future<T?> showAppDialog<T>({
   required WidgetBuilder builder,
   bool barrierDismissible = true,
   Color? barrierColor,
+  ValueChanged<Route<T>>? onRoute,
 }) {
   final navigator = Navigator.of(context, rootNavigator: true);
   final animationStyle = AppMotion.overlayStyle(context);
-  return navigator.push<T>(_SpringDialogRoute<T>(
+  final route = _SpringDialogRoute<T>(
     context: context,
     builder: builder,
     barrierDismissible: barrierDismissible,
     barrierColor: barrierColor,
     animationStyle: animationStyle,
-  ));
+  );
+  final result = navigator.push<T>(route);
+  onRoute?.call(route);
+  return result;
 }
 
 Future<T?> showGlassDialog<T>({
   required BuildContext context,
   required Widget child,
   bool barrierDismissible = true,
+  ValueChanged<Route<T>>? onRoute,
 }) {
   return showAppDialog<T>(
     context: context,
+    onRoute: onRoute,
     barrierDismissible: barrierDismissible,
     barrierColor: AppTheme.getDialogBarrierColor(context),
     builder: (context) => Dialog(
@@ -2323,7 +2281,7 @@ Future<T?> showGlassDialog<T>({
           actions: {
             _DismissDialogIntent: CallbackAction<_DismissDialogIntent>(
               onInvoke: (_) {
-                Navigator.of(context).pop();
+                Navigator.of(context).maybePop();
                 return null;
               },
             ),
@@ -2530,6 +2488,7 @@ class EmptyStateWidget extends StatelessWidget {
   final IconData icon;
   final String message;
   final String? subMessage;
+  final int? subMessageMaxLines;
   final Widget? action;
 
   const EmptyStateWidget({
@@ -2537,45 +2496,50 @@ class EmptyStateWidget extends StatelessWidget {
     required this.icon,
     required this.message,
     this.subMessage,
+    this.subMessageMaxLines,
     this.action,
   });
 
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          AppEntrance(
-              child: Icon(icon,
-                  size: GlassConstants.iconEmptyState,
-                  color: AppTheme.getTextSecondary(context)
-                      .withValues(alpha: 0.4))),
-          const SizedBox(height: GlassConstants.spacingMedium),
-          Text(
-            message,
-            style: TextStyle(
-              color: AppTheme.getTextSecondary(context).withValues(alpha: 0.6),
-              fontSize: GlassConstants.fontTitle,
-              fontWeight: AppTypography.medium,
-            ),
-          ),
-          if (subMessage != null) ...[
-            const SizedBox(height: GlassConstants.spacingSmall),
+      child: SingleChildScrollView(
+        primary: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AppEntrance(
+                child: Icon(icon,
+                    size: GlassConstants.iconEmptyState,
+                    color: AppTheme.getTextSecondary(context))),
+            const SizedBox(height: GlassConstants.spacingMedium),
             Text(
-              subMessage!,
+              message,
               style: TextStyle(
-                color:
-                    AppTheme.getTextSecondary(context).withValues(alpha: 0.4),
-                fontSize: GlassConstants.fontBody,
+                color: AppTheme.getTextPrimary(context),
+                fontSize: GlassConstants.fontTitle,
+                fontWeight: AppTypography.medium,
               ),
             ),
+            if (subMessage != null) ...[
+              const SizedBox(height: GlassConstants.spacingSmall),
+              Text(
+                subMessage!,
+                maxLines: subMessageMaxLines,
+                overflow:
+                    subMessageMaxLines == null ? null : TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: AppTheme.getTextPrimary(context),
+                  fontSize: GlassConstants.fontBody,
+                ),
+              ),
+            ],
+            if (action != null) ...[
+              const SizedBox(height: GlassConstants.spacingComfortable),
+              action!,
+            ],
           ],
-          if (action != null) ...[
-            const SizedBox(height: GlassConstants.spacingComfortable),
-            action!,
-          ],
-        ],
+        ),
       ),
     );
   }

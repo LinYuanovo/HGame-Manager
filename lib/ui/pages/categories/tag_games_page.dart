@@ -223,7 +223,7 @@ class _TagGamesPageState extends ConsumerState<TagGamesPage> {
                         },
                         loading: () => const GameListSkeleton(),
                         error: (error, _) => AppLoadError(
-                            message: '加载失败：$error',
+                            message: '该分类游戏加载失败，请重试。',
                             onRetry: () => ref
                                 .invalidate(gamesByTagProvider(widget.tagId))),
                       ),

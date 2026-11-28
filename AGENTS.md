@@ -31,6 +31,8 @@
 
 # 暗黑模式开发规范
 
+- 新增或改动 UI 时，先复用项目的玻璃表面、按钮、表单与反馈组件。可保留 Flutter Material 的键盘、焦点和无障碍交互，但可见外观须使用项目主题；颜色、字体、间距、圆角、尺寸与动效取共享 token，别在页面另写一套数值。
+
 ## 禁止硬编码颜色
 
 在 UI 代码中，**禁止**直接使用以下硬编码方式：
@@ -115,14 +117,22 @@ AppTheme.warningOrange  // 橙色
 - **单个添加**：`games_page.dart` `_CloudImportDialog`（Steam/DLsite 搜索导入）
 - **批量添加**：`games_page.dart` `_BatchImportDialog`（Steam/DLsite 搜索导入）
 
-## URL 刮削三入口（快速/重新/刮削中心）共享处理管线
+## 五种入口共享处理管线
 - 获取 html/GameInfo 由各入口自行负责（维咔 API 优先 → `httpGetWithRetry` → Cloudflare 挑战回退内置浏览器 → XpathParser 客户端渲染二次渲染）
 - 论坛自定义域名对旧 source_url 的自动重写由 `ForumDomainUtils.resolveWithCustomDomain`（`lib/core/utils/forum_domain_utils.dart`）承担，访问来源/刮削前均需调用
-- 拿到 GameInfo 后**必须**单次调用 `ScrapeApplyService.applyScrapeResult(...)` 完成：字段合并（含标题去版本）→ 写 metadata.json（含 `scraped_at` 已刮削标识）与 source_url.txt → `syncTags` → `downloadAndApplyImages`（下载/重写/修复/清理）→ `organizeFolder`（按 `ScrapeModeConfigs` 重命名/移动）
-- 「已刮削」标识（metadata.json 的 `scraped_at`）只能由共享层写入（`ScrapeApplyService.markScraped`，含单个/批量添加的 `_saveImagesAndMetadata`）；刮削中心扫描默认跳过带标识的游戏，勾选「包含已刮削的游戏」可重刮
+- 拿到 GameInfo 后先产生 `ScrapeReviewItem`；按任务开始时的 `scrape_review_enabled` 设置，经 `ScrapeReviewService` 确认或自动保存，最终调用 `ScrapeApplyService.applyScrapeResult(...)` 完成：字段合并（含标题去版本）→ 写 metadata.json（含 `scraped_at` 已刮削标识）与 source_url.txt → `syncTags` → `downloadAndApplyImages`（下载/重写/修复/清理）→ 翻译 → `organizeFolder`（按 `ScrapeModeConfigs` 重命名/移动）
+- 手动名称与自动名称分别存入 `custom_title` 和 `scraped_title`；最终显示名优先采用手动名称。恢复自动命名、翻译和重新扫描必须保留这一优先级，不能互相覆盖。
+- 「已刮削」标识（metadata.json 的 `scraped_at`）只能由共享层写入（`ScrapeApplyService.markScraped`）；刮削中心扫描默认跳过带标识的游戏，勾选「包含已刮削的游戏」可重刮
 - **禁止**在入口内私写字段合并、标签循环、图片下载重写、目录移动代码；单个/批量添加的整理也必须走 `organizeFolder`
 - 新增刮削处理时：先扩展 `ScrapeApplyService`（或 `lib/scraper/`），再在同一次改动中让所有适用入口经由共享层生效
 - 提交前对照本清单自检五种入口行为一致性
+
+## 游戏改名与路径操作
+
+- 详情编辑同时修改资料与标签时使用 `GameTagEditService`；需要同步重命名文件夹时传入目标路径，不在页面中直接搬运目录或逐表更新路径。
+- 「移动文件夹」「重新定位」分别走 `GameMoveService.moveGameFolderCrossDrive` 和 `GameMoveService.relocateGame`；后者只关联已存在的目录，不复制或移动文件。
+- 普通游戏的目录失效记录必须保留；重新定位要检查目标存在及记录冲突，并同步元数据、图片、启动器与目录内存档路径。
+- 路径变更统一保留收藏、评分、评论、游玩次数和时长；事务或文件替换失败按现有服务回滚，不能只更新部分引用。
 
 ## 开发规则
 - 新增或修改任何刮削处理（字段映射、标签、图片、兜底、重试等）时，先落到共享层（`ScrapeApplyService` 或 `lib/scraper/`），再在同一次改动中对齐所有适用入口；**禁止**只改单个入口造成"有的地方有、有的地方没有"
@@ -136,3 +146,11 @@ AppTheme.warningOrange  // 橙色
 - 游戏列表工具栏逐行垂直居中，纯图标按钮的可见表面和点击范围保持方形，文字控件保留各自的内容尺寸。
 - 等高验收测量按钮 `Material` 和输入框 `InputDecorator.containerOf` 的可见边界；单测外层 `SizedBox` 的高度不足以确认视觉一致。
 - 修改共享尺寸时检查文字缩放、窄窗口、浅深色以及禁用/忙碌状态；只运行相关专项和回归测试。
+
+# 文档维护规则
+
+- 当前行为以实际代码为准：功能与使用说明更新到 `README.md`、`docs/guide/` 和 `docs/faq.md`；架构、配置键、数据库及调用链同步更新 `ARCHITECTURE.md`；开发约束同步更新本文件。
+- 文档站新增指南时，在 `docs/.vitepress/config.mts` 添加侧边栏入口。新页面须有实际内容，不留空导航项。
+- `CHANGELOG.md` 只记录已经明确归入对应版本的内容，未提交、未发布的功能不能写成已发布。历史条目保留原意，不因后续重构而改写。
+- `docs/reviews/`、`docs/work/`、`docs/superpowers/`、`docs/validation/` 及开发计划/交接文档是历史记录，不作为当前行为依据。
+- 部分教程截图和 `使用教程.docx` 是历史快照；界面变更先更新正文，并在仍以旧图为主时保留提示。纯文档改动运行 `npm run docs:build` 验证，不必运行 Flutter 测试。

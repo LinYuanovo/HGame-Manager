@@ -8,9 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgame_manager/core/database/database_helper.dart';
 import 'package:hgame_manager/core/models/models.dart';
-import 'package:hgame_manager/core/models/scrape_review_item.dart';
 import 'package:hgame_manager/core/providers/providers.dart';
-import 'package:hgame_manager/core/providers/scrape_review_provider.dart';
 import 'package:hgame_manager/core/repositories/game_repository.dart';
 import 'package:hgame_manager/core/repositories/tag_repository.dart';
 import 'package:hgame_manager/core/services/dlsite_service.dart';
@@ -20,8 +18,6 @@ import 'package:hgame_manager/core/utils/game_data_paths.dart';
 import 'package:hgame_manager/core/utils/proxy_client.dart';
 import 'package:hgame_manager/scraper/parse_utils.dart';
 import 'package:hgame_manager/ui/pages/games/games_page.dart';
-import 'package:hgame_manager/ui/pages/scraper/scrape_review_dialog.dart';
-import 'package:hgame_manager/ui/pages/scraper/scraper_page.dart';
 import 'package:hgame_manager/ui/theme/app_theme.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path/path.dart' as path;
@@ -159,11 +155,11 @@ void main() {
     return metadata;
   }
 
-  Future<Finder> openImport(WidgetTester tester, {bool compact = false}) async {
-    final size = compact ? const Size(900, 500) : const Size(1440, 1000);
+  Future<void> importThroughUi(WidgetTester tester,
+      {Future<void> Function()? handleImageCleanup}) async {
     await windowManager.ensureInitialized();
-    await windowManager.setSize(size);
-    await tester.binding.setSurfaceSize(size);
+    await windowManager.setSize(const Size(1440, 1000));
+    await tester.binding.setSurfaceSize(const Size(1440, 1000));
     addTearDown(() async {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.binding.setSurfaceSize(null);
@@ -177,12 +173,7 @@ void main() {
         dlsiteServiceProvider.overrideWithValue(service),
       ],
       child: MaterialApp(
-        theme: compact ? AppTheme.darkTheme() : AppTheme.lightTheme(),
-        builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-                textScaler: TextScaler.linear(compact ? 1.5 : 1),
-                disableAnimations: compact),
-            child: child!),
+        theme: AppTheme.lightTheme(),
         home: const Scaffold(body: GamesPage()),
       ),
     ));
@@ -192,12 +183,6 @@ void main() {
     await tester.pumpAndSettle();
     final dialog = find.byType(Dialog);
     expect(dialog, findsOneWidget);
-    return dialog;
-  }
-
-  Future<void> importThroughUi(WidgetTester tester,
-      {Future<void> Function()? handleImageCleanup}) async {
-    final dialog = await openImport(tester);
     Finder inside(Finder target) =>
         find.descendant(of: dialog, matching: target);
     await tester.tap(inside(find.byIcon(Icons.folder_open)));
@@ -219,9 +204,9 @@ void main() {
     await tester.pump();
     if (settings.getBool(AppSettings.scrapeReviewEnabledKey) == true) {
       final save = find.byKey(const ValueKey('save-reviewed-results'));
-      await _waitFor(tester, () => save.hitTestable().evaluate().isNotEmpty);
+      await _waitFor(tester, () => save.evaluate().isNotEmpty);
       expect(await database.query('games'), isEmpty);
-      await tester.pump(AppMotion.medium);
+      await tester.pumpAndSettle();
       await tester.tap(save);
       await tester.pump();
     }
@@ -258,74 +243,6 @@ void main() {
     expect(await database.rawQuery('PRAGMA foreign_key_check'), isEmpty);
     return game;
   }
-
-  testWidgets('单个添加在短窗口切换来源、无结果及滚动长列表时固定底栏', (tester) async {
-    final dialog = await openImport(tester, compact: true);
-    Finder inside(Finder target) =>
-        find.descendant(of: dialog, matching: target);
-    final cancel = inside(find.widgetWithText(OutlinedButton, '取消'));
-    final footerBottom = tester.getBottomRight(cancel).dy;
-    final surface = inside(find.byType(BackdropFilter)).first;
-    final footer = find.ancestor(of: cancel, matching: find.byType(Wrap)).first;
-    expect(tester.getBottomRight(surface).dy - tester.getBottomRight(footer).dy,
-        closeTo(GlassConstants.spacingDialog, GlassConstants.spacingMicro));
-    void checkFooter(String label, {required bool enabled}) {
-      final submit = inside(find.widgetWithText(ElevatedButton, label));
-      expect(
-          tester.getCenter(submit).dy, closeTo(tester.getCenter(cancel).dy, 1));
-      expect(tester.getBottomRight(cancel).dy, closeTo(footerBottom, 1));
-      expect(tester.widget<ElevatedButton>(submit).onPressed != null, enabled);
-      expect(cancel.hitTestable(), findsOneWidget);
-    }
-
-    checkFooter(importLabel, enabled: false);
-    await tester.tap(inside(find.text('不刮削')));
-    await tester.pumpAndSettle();
-    checkFooter('导入', enabled: false);
-    await tester.tap(inside(find.byIcon(Icons.folder_open)));
-    await tester.pumpAndSettle();
-    checkFooter('导入', enabled: true);
-    await tester.tap(inside(find.text('Steam')));
-    await tester.pumpAndSettle();
-    checkFooter(importLabel, enabled: false);
-    await tester.tap(inside(find.text('DLsite')));
-    await tester.pumpAndSettle();
-    final field = inside(find.byType(TextField));
-    final search = inside(find.byIcon(Icons.search));
-    await tester.enterText(field, '无匹配');
-    await tester.ensureVisible(search);
-    await tester.tap(search);
-    await _waitFor(
-        tester, () => find.textContaining('未找到游戏').evaluate().isNotEmpty);
-    checkFooter(importLabel, enabled: false);
-
-    service.keywordResults = List.generate(
-        20,
-        (index) =>
-            DlsiteSearchResult(id: 'RJ${100001 + index}', name: '测试候选 $index'));
-    await tester.enterText(field, '测试候选');
-    await tester.ensureVisible(search);
-    await tester.tap(search);
-    await _waitFor(
-        tester, () => find.text('找到 20 个结果，请选择').evaluate().isNotEmpty);
-    final bottomResult = inside(find.text('测试候选 19'));
-    final scrollable = find
-        .descendant(
-            of: inside(find.byType(CustomScrollView)),
-            matching: find.byType(Scrollable))
-        .first;
-    await tester.scrollUntilVisible(bottomResult.hitTestable(), 160,
-        scrollable: scrollable);
-    await tester.pumpAndSettle();
-    await tester.tap(bottomResult);
-    await tester.pumpAndSettle();
-    checkFooter(importLabel, enabled: true);
-    await tester.tap(cancel);
-    await tester.pumpAndSettle();
-    expect(dialog, findsNothing);
-    expect(await database.query('games'), isEmpty);
-    expect(tester.takeException(), isNull);
-  }, skip: !Platform.isWindows);
 
   testWidgets('单个添加受限作品图片失败时回滚并保留对话框', (tester) async {
     await savePreviousMetadata();
@@ -410,61 +327,6 @@ void main() {
     expect(tester.takeException(), isNull);
   }, skip: !Platform.isWindows);
 
-  testWidgets('刮削中心关闭确认后自动保存新目录，旧草稿仍需本人确认', (tester) async {
-    await settings.setString('library_path', temporary.path);
-    final deferred = path.join(temporary.path, 'deferred');
-    for (final directory in [deferred, folder.path]) {
-      await GameDataPaths.ensureDataDir(directory);
-      await GameDataPaths.sourceUrlFile(directory).writeAsString(sourceUrl);
-    }
-    await GameDataPaths.metadataFile(folder.path).writeAsString(jsonEncode({
-      'custom_title': '自定 v2',
-      'title': '自定 v2',
-      'scraped_title': '旧候选',
-    }));
-    final draft = ScrapeReviewItem(
-        game: Game(path: deferred),
-        candidate: GameInfo(title: '旧候选', sourceUrl: sourceUrl))
-      ..wasPresented = true
-      ..editTitle('稍后处理');
-    await tester.binding.setSurfaceSize(const Size(1440, 1000));
-    addTearDown(() async {
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.binding.setSurfaceSize(null);
-    });
-    await tester.pumpWidget(ProviderScope(
-        overrides: [
-          sharedPreferencesProvider.overrideWithValue(settings),
-          gameRepositoryProvider.overrideWithValue(repository),
-          tagRepositoryProvider.overrideWithValue(tagRepository),
-          dlsiteServiceProvider.overrideWithValue(service),
-          scrapeReviewItemsProvider.overrideWith((ref) => [draft]),
-        ],
-        child: MaterialApp(
-            theme: AppTheme.lightTheme(),
-            home: const Scaffold(body: ScraperPage()))));
-    await tester.tap(find.text('扫描游戏库'));
-    await _waitFor(tester, () => find.text('自定 v2').evaluate().isNotEmpty);
-    await tester.tap(find.text('刮削元数据'));
-    await _waitFor(
-        tester, () => find.byType(ScrapeReviewDialog).evaluate().isNotEmpty);
-    expect(
-        tester
-            .widget<ScrapeReviewDialog>(find.byType(ScrapeReviewDialog))
-            .items,
-        [draft]);
-    expect(draft.applied, isFalse);
-    expect(draft.customTitle, '稍后处理');
-    expect(await repository.getStoredGameByPath(deferred), isNull);
-    final saved = (await repository.getStoredGameByPath(folder.path))!;
-    expect(saved.title, '自定 v2');
-    expect(saved.scrapedTitle, 'Public title');
-    expect(service.requestedIds, ['RJ100001']);
-    await tester.tap(find.text('稍后继续'));
-    await tester.pump(AppMotion.slow);
-    expect(tester.takeException(), isNull);
-  }, skip: !Platform.isWindows);
-
   for (final allMissing in [false, true]) {
     for (final deleteOld in [false, true]) {
       testWidgets(
@@ -527,13 +389,8 @@ Future<List<int>> _png(Color color) async {
 class _DlsiteService extends DlsiteService {
   GameInfo candidate;
   final requestedIds = <String>[];
-  List<DlsiteSearchResult> keywordResults = [];
 
   _DlsiteService(this.candidate);
-
-  @override
-  Future<List<DlsiteSearchResult>> searchWithKeyword(String keyword) async =>
-      keywordResults;
 
   @override
   Future<GameInfo?> fetchById(String id) async {

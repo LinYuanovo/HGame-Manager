@@ -232,6 +232,7 @@ class _MenuItemsList extends ConsumerWidget {
     final items = config.sortedItems;
 
     return ReorderableListView.builder(
+      buildDefaultDragHandles: false,
       padding: EdgeInsets.symmetric(
           horizontal: GlassConstants.spacingLarge,
           vertical: GlassConstants.spacingMedium),

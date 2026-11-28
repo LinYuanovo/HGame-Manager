@@ -16,6 +16,7 @@ import '../../core/utils/media_reference_parser.dart';
 import '../theme/app_theme.dart';
 import '../widgets/window_caption_button.dart';
 import '../widgets/picture_motion.dart';
+import 'guide_inline_image.dart';
 
 /// 攻略浮窗子窗口入口。
 ///
@@ -187,6 +188,8 @@ class _GuideWindowPageState extends State<GuideWindowPage> with WindowListener {
   double? _fontSizeOverride;
   Timer? _boundsSaveTimer;
   Timer? _scrollSaveTimer;
+  int _contentRevision = 0;
+  late final Future<void> _windowReady;
 
   double get _fontSize => _fontSizeOverride ?? widget.fontSize;
 
@@ -194,7 +197,7 @@ class _GuideWindowPageState extends State<GuideWindowPage> with WindowListener {
   void initState() {
     super.initState();
     _applyArguments(widget.arguments);
-    _initWindow();
+    _windowReady = _initWindow();
     _scrollController.addListener(_onScroll);
   }
 
@@ -206,6 +209,13 @@ class _GuideWindowPageState extends State<GuideWindowPage> with WindowListener {
   }
 
   Future<void> _initWindow() async {
+    try {
+      await _registerMethodHandler();
+    } catch (e) {
+      // 消息通道注册失败不阻塞浮窗展示（仅失去主窗口联动能力）
+      debugPrint('[GuideWindow] register method handler error: $e');
+    }
+
     _state = await GuideWindowState.load();
     _alwaysOnTop = _state.alwaysOnTop;
     _opacity = _state.opacity ?? 1.0;
@@ -234,12 +244,6 @@ class _GuideWindowPageState extends State<GuideWindowPage> with WindowListener {
 
     windowManager.addListener(this);
     await windowManager.setPreventClose(true);
-    try {
-      await _registerMethodHandler();
-    } catch (e) {
-      // 消息通道注册失败不阻塞浮窗展示（仅失去主窗口联动能力）
-      debugPrint('[GuideWindow] register method handler error: $e');
-    }
 
     await windowManager.show();
     await windowManager.focus();
@@ -253,15 +257,20 @@ class _GuideWindowPageState extends State<GuideWindowPage> with WindowListener {
     if (widget.windowId.isEmpty) return;
     final controller = WindowController.fromWindowId(widget.windowId);
     await controller.setWindowMethodHandler((call) async {
+      await _windowReady;
+      if (!mounted) return false;
       switch (call.method) {
         case 'updateContent':
           final args = (call.arguments as Map?)?.cast<String, dynamic>();
           if (args != null) {
+            _scrollSaveTimer?.cancel();
+            _saveScrollRatio();
             setState(() {
               _title = args['title'] as String? ?? _title;
               _content = args['content'] as String? ?? '';
               _gameKey = args['gameKey'] as String? ?? _gameKey;
             });
+            _contentRevision++;
             _restoreScroll();
           }
           return true;
@@ -332,6 +341,7 @@ class _GuideWindowPageState extends State<GuideWindowPage> with WindowListener {
 
   /// 恢复当前游戏的滚动位置（内容布局需要时间，做多次尝试）
   void _restoreScroll() {
+    final revision = _contentRevision;
     final ratio = _state.scrollRatioFor(_gameKey);
     if (ratio <= 0) {
       if (_scrollController.hasClients) _scrollController.jumpTo(0);
@@ -339,7 +349,11 @@ class _GuideWindowPageState extends State<GuideWindowPage> with WindowListener {
     }
     var retries = 0;
     void attempt() {
-      if (!mounted || !_scrollController.hasClients) return;
+      if (!mounted ||
+          revision != _contentRevision ||
+          !_scrollController.hasClients) {
+        return;
+      }
       final max = _scrollController.position.maxScrollExtent;
       if (max <= 0) {
         if (retries < 10) {
@@ -673,6 +687,7 @@ class _GuideWindowPageState extends State<GuideWindowPage> with WindowListener {
     }
 
     final widgets = <Widget>[];
+    var imageIndex = 0;
     var textBuffer = <String>[];
 
     void flushText() {
@@ -694,7 +709,7 @@ class _GuideWindowPageState extends State<GuideWindowPage> with WindowListener {
       final imagePath = MediaReferenceParser.parseImageLine(line);
       if (imagePath != null) {
         flushText();
-        widgets.add(_buildImage(imagePath));
+        widgets.add(_buildImage(imagePath, imageIndex++));
       } else if (MediaReferenceParser.parseVideoLine(line) != null) {
         // 浮窗不播放视频，跳过视频标签行
       } else {
@@ -709,31 +724,19 @@ class _GuideWindowPageState extends State<GuideWindowPage> with WindowListener {
     );
   }
 
-  Widget _buildImage(String imagePath) {
-    final isRemote =
-        imagePath.startsWith('http://') || imagePath.startsWith('https://');
-    if (!isRemote && !File(imagePath).existsSync()) {
-      return const SizedBox.shrink();
-    }
-    final image = isRemote
-        ? Image.network(
-            imagePath,
-            frameBuilder: appImageFrameBuilder,
-            fit: BoxFit.contain,
-            errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-          )
-        : Image.file(
-            File(imagePath),
-            frameBuilder: appImageFrameBuilder,
-            fit: BoxFit.contain,
-            errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-          );
-    return Padding(
-      padding:
-          const EdgeInsets.symmetric(vertical: GlassConstants.spacingSmall),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: ClipRRect(
+  Widget _buildImage(String imagePath, int index) {
+    return GuideInlineImage(
+      key: ValueKey('guide-inline-image:$index'),
+      imagePath: imagePath,
+      contentIdentity: (_gameKey, index),
+      imageBuilder: (context, provider, onError) {
+        final image = Image(
+          image: provider,
+          frameBuilder: appImageFrameBuilder,
+          fit: BoxFit.contain,
+          errorBuilder: onError,
+        );
+        return ClipRRect(
           borderRadius: BorderRadius.circular(GlassConstants.radiusMedium),
           child: PictureOrigin(
             origins: _pictures,
@@ -798,8 +801,8 @@ class _GuideWindowPageState extends State<GuideWindowPage> with WindowListener {
               );
             },
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 

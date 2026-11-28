@@ -1,11 +1,16 @@
-import 'package:flutter/foundation.dart';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../../core/services/app_update_service.dart';
 import '../../core/utils/changelog_parser.dart';
 import '../theme/app_theme.dart';
+import 'app_update_progress_toast.dart';
+
+export 'app_update_progress_toast.dart';
 
 enum AppUpdatePromptAction {
   later,
@@ -207,67 +212,28 @@ Future<bool?> showAppUpdateFallbackDialog({
   );
 }
 
-/// 下载进度对话框，由 [progressListenable] 驱动实时刷新。
-Future<void> showAppUpdateDownloadProgress(
+Future<void> installAppUpdate(
   BuildContext context, {
   required String version,
-  required ValueListenable<AppUpdateDownloadProgress> progressListenable,
-}) {
-  final textTheme = Theme.of(context).textTheme;
-  return showGlassDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 420),
-      child: Padding(
-        padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-        child: ValueListenableBuilder<AppUpdateDownloadProgress>(
-          valueListenable: progressListenable,
-          builder: (context, progress, _) {
-            final fraction = progress.fraction;
-            final percentText = fraction == null
-                ? null
-                : '${(fraction * 100).toStringAsFixed(1)}%';
-            final totalBytes = progress.totalBytes;
-            final sizeText = totalBytes == null
-                ? _formatBytes(progress.receivedBytes)
-                : '${_formatBytes(progress.receivedBytes)} / '
-                    '${_formatBytes(totalBytes)}';
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '正在下载更新 v$version',
-                  style: textTheme.titleMedium?.copyWith(
-                    color: AppTheme.getTextPrimary(context),
-                    fontWeight: AppTypography.semibold,
-                  ),
-                ),
-                const SizedBox(height: GlassConstants.spacingComfortable),
-                AppLinearProgress(
-                  value: fraction,
-                  minHeight: 6,
-                  borderRadius:
-                      BorderRadius.circular(GlassConstants.radiusIndicator),
-                  valueColor: AlwaysStoppedAnimation(
-                    AppTheme.getPrimaryColor(context),
-                  ),
-                  backgroundColor: AppTheme.getBorderColor(context),
-                ),
-                const SizedBox(height: GlassConstants.spacingInline),
-                Text(
-                  percentText == null ? sizeText : '$percentText（$sizeText）',
-                  style: textTheme.bodySmall?.copyWith(
-                    color: AppTheme.getTextSecondary(context),
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
-      ),
+}) async {
+  if (appUpdateProgressController.isRunning) {
+    if (Overlay.maybeOf(context) != null) {
+      AppTheme.showGlassToast(context, message: '已有更新任务正在进行');
+    }
+    return;
+  }
+  await appUpdateProgressController.run(
+    version: version,
+    install: (onProgress, onVerifying, onVerified) =>
+        AppUpdateService().downloadAndInstall(
+      version: version,
+      executablePath: Platform.resolvedExecutable,
+      onProgress: onProgress,
+      onVerifying: onVerifying,
+      onVerified: onVerified,
     ),
+    onManualDownload: () => openAppUpdateQuarkPan(context),
+    onInstalled: windowManager.close,
   );
 }
 
@@ -327,21 +293,11 @@ Future<bool?> showAppUpdateResumeDialog(
   );
 }
 
-String _formatBytes(int bytes) {
-  if (bytes >= 1 << 20) {
-    return '${(bytes / (1 << 20)).toStringAsFixed(1)} MB';
-  }
-  if (bytes >= 1 << 10) {
-    return '${(bytes / (1 << 10)).toStringAsFixed(1)} KB';
-  }
-  return '$bytes B';
-}
-
 Future<void> openAppUpdateQuarkPan(BuildContext context) async {
   final uri = Uri.parse(appQuarkUrl);
   if (await canLaunchUrl(uri)) {
     await launchUrl(uri, mode: LaunchMode.externalApplication);
-    if (context.mounted) {
+    if (context.mounted && Overlay.maybeOf(context) != null) {
       AppTheme.showGlassToast(
         context,
         message: '下载后解压替换原文件夹即可升级软件',

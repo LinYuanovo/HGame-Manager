@@ -2,7 +2,9 @@ import 'dart:io';
 import 'dart:convert';
 import '../models/models.dart';
 import '../repositories/game_repository.dart';
+import '../utils/app_settings.dart';
 import '../utils/game_data_paths.dart';
+import '../utils/game_path_utils.dart';
 import '../utils/path_reference_rewriter.dart';
 import 'app_logger.dart';
 import 'folder_move_progress.dart';
@@ -28,6 +30,8 @@ class GameMoveService {
     required int? gameId,
     required String oldPath,
     required String newPath,
+    bool? isCleared,
+    String? clearedBackupPath,
     void Function(FolderMoveProgress progress)? onProgress,
     bool Function()? shouldCancel,
   }) async {
@@ -56,6 +60,8 @@ class GameMoveService {
           gameId: gameId,
           oldPath: oldPath,
           newPath: newPath,
+          isCleared: isCleared,
+          clearedBackupPath: clearedBackupPath,
         ),
       );
     } on FolderMoveCancelledException {
@@ -88,6 +94,8 @@ class GameMoveService {
     required int? gameId,
     required String oldPath,
     required String newPath,
+    bool? isCleared,
+    String? clearedBackupPath,
     bool preserveNaming = false,
   }) async {
     var attempt = 0;
@@ -97,6 +105,8 @@ class GameMoveService {
           gameId: gameId,
           oldPath: oldPath,
           newPath: newPath,
+          isCleared: isCleared,
+          clearedBackupPath: clearedBackupPath,
           preserveNaming: preserveNaming,
         );
         return;
@@ -116,23 +126,52 @@ class GameMoveService {
     }
   }
 
+  static Future<bool> isStoredBackupPath(Game game, String storedPath) async =>
+      game.isCleared &&
+      ((game.clearedBackupPath != null &&
+              GamePathUtils.comparisonKey(storedPath) ==
+                  GamePathUtils.comparisonKey(game.clearedBackupPath!)) ||
+          await AppSettings.isConfiguredClearedBackupPath(storedPath));
+
   /// 关联已在外部改名或移动的目录，沿用原记录及路径引用更新事务。
   Future<void> relocateGame({
     required int gameId,
     required String oldPath,
     required String newPath,
   }) async {
+    final game = await _gameRepository.getStoredGameByPath(oldPath);
+    if (game == null || game.id != gameId) {
+      throw const FolderMoveException('原游戏记录或路径已变化，请刷新后重试');
+    }
     if (!await Directory(newPath).exists()) {
       throw const FolderMoveException('所选文件夹不存在');
+    }
+    final backupPath = game.clearedBackupPath;
+    if ((backupPath != null &&
+            backupPath.isNotEmpty &&
+            GamePathUtils.comparisonKey(backupPath) ==
+                GamePathUtils.comparisonKey(newPath)) ||
+        await _gameRepository.isClearedBackupPathOwnedByOtherGame(
+          gameId: gameId,
+          backupPath: newPath,
+        )) {
+      throw const FolderMoveException('所选目录是已关联的通关备份，请选择游戏本体目录');
+    }
+    if (await AppSettings.isConfiguredClearedBackupPath(newPath)) {
+      throw const FolderMoveException('所选目录位于通关备份区域，请选择游戏本体目录');
     }
     final occupied = await _gameRepository.getStoredGameByPath(newPath);
     if (occupied != null && occupied.id != gameId) {
       throw const FolderMoveException('所选目录已属于其他游戏，请核对游戏记录');
     }
+    final fromBackup = await isStoredBackupPath(game, oldPath);
     await _updateGameRecords(
         gameId: gameId,
         oldPath: oldPath,
         newPath: newPath,
+        isCleared: fromBackup ? true : null,
+        clearedBackupPath:
+            fromBackup ? game.clearedBackupPath ?? oldPath : null,
         preserveNaming: true);
   }
 
@@ -158,6 +197,8 @@ class GameMoveService {
     required int? gameId,
     required String oldPath,
     required String newPath,
+    bool? isCleared,
+    String? clearedBackupPath,
     bool preserveNaming = false,
     Game? backupOwner,
   }) async {
@@ -178,7 +219,11 @@ class GameMoveService {
           if (game == null || (preserveNaming && game.id != gameId))
             throw StateError('原游戏记录已变化，请刷新后重试');
           final data = jsonDecode(updated) as Map<String, dynamic>;
-          data.addAll(game.namingFields);
+          data.addAll({
+            'title': game.title,
+            'custom_title': game.customTitle,
+            'scraped_title': game.scrapedTitle
+          });
           updated = jsonEncode(data);
         }
         if (updated != content) {
@@ -206,6 +251,8 @@ class GameMoveService {
           gameId: gameId,
           oldPath: oldPath,
           newPath: newPath,
+          isCleared: isCleared,
+          clearedBackupPath: clearedBackupPath,
           beforeCommit: replaceMetadata,
         );
       }

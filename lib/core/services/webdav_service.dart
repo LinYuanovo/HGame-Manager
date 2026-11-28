@@ -1,4 +1,5 @@
 import 'app_logger.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
@@ -27,8 +28,30 @@ class WebDavFile {
   }
 }
 
+enum WebDavListErrorKind {
+  authentication,
+  permission,
+  unavailable,
+  invalidResponse,
+  timeout,
+  directoryCreation,
+}
+
+class WebDavListException implements Exception {
+  final WebDavListErrorKind kind;
+  final String message;
+
+  const WebDavListException(this.kind, this.message);
+
+  @override
+  String toString() => message;
+}
+
 class WebdavService {
   static const String _backupFolder = 'hgame_manager_backups';
+  final Duration listTimeout;
+
+  WebdavService({this.listTimeout = const Duration(seconds: 20)});
 
   Uri _buildUri(String serverUrl, String path) {
     final base = Uri.parse(serverUrl);
@@ -60,36 +83,23 @@ class WebdavService {
     required String username,
     required String password,
   }) async {
-    try {
-      final uri = _buildUri(serverUrl, _backupFolder);
-      final headers = {
-        ..._authHeaders(username, password),
-        'Depth': '1',
-      };
+    return _listAppBackups(serverUrl, username, password, true);
+  }
 
-      final request = http.Request('PROPFIND', uri);
-      request.headers.addAll(headers);
-      final response = await request.send();
-
-      final statusCode = response.statusCode;
-      if (statusCode == 207) {
-        final body = await response.stream.bytesToString();
-        return _parsePropfindResponse(body);
-      } else if (statusCode == 404) {
-        await response.stream.drain<void>();
-        await _createFolder(serverUrl, username, password);
-        return [];
-      } else {
-        AppLogger.instance
-            .info('WebDAV', '[WebDAV] PROPFIND failed: $statusCode');
-        await response.stream.drain<void>();
-        return [];
-      }
-    } catch (e, stackTrace) {
-      AppLogger.instance
-          .error('WebDAV', '[WebDAV] listBackups error: $e', e, stackTrace);
-      return [];
+  Future<List<WebDavFile>> _listAppBackups(String serverUrl, String username,
+      String password, bool createMissingRoot) async {
+    final response =
+        await _propfind(serverUrl, _backupFolder, username, password);
+    if (response.statusCode == 207) return _parseFiles(response.body);
+    if (response.statusCode == 404 && createMissingRoot) {
+      return _createMissingRoot(serverUrl, username, password,
+          () => _listAppBackups(serverUrl, username, password, false));
     }
+    if (response.statusCode == 404) {
+      throw const WebDavListException(
+          WebDavListErrorKind.directoryCreation, '云端备份目录仍不可读取，请检查权限后重试');
+    }
+    _throwListStatus(response.statusCode);
   }
 
   Future<bool> uploadBackup({
@@ -262,19 +272,12 @@ class WebdavService {
     String username,
     String password,
   ) async {
-    final uri = _buildUri(serverUrl, '$_backupFolder/images');
-    final request = http.Request('PROPFIND', uri);
-    request.headers.addAll({
-      ..._authHeaders(username, password),
-      'Depth': '1',
-    });
-    final response = await request.send();
+    final response =
+        await _propfind(serverUrl, '$_backupFolder/images', username, password);
     if (response.statusCode == 207) {
-      final body = await response.stream.bytesToString();
-      return _parsePropfindResponse(body).map((file) => file.name).toSet();
+      return _parseFiles(response.body).map((file) => file.name).toSet();
     }
-    await response.stream.drain<void>();
-    return {};
+    _throwListStatus(response.statusCode);
   }
 
   Future<bool> _uploadFile({
@@ -410,33 +413,23 @@ class WebdavService {
     required String username,
     required String password,
   }) async {
-    try {
-      final uri = _buildUri(serverUrl, _backupFolder);
-      final headers = {
-        ..._authHeaders(username, password),
-        'Depth': '1',
-      };
+    return _listFolders(serverUrl, username, password, true);
+  }
 
-      final request = http.Request('PROPFIND', uri);
-      request.headers.addAll(headers);
-      final response = await request.send();
-
-      if (response.statusCode == 207) {
-        final body = await response.stream.bytesToString();
-        return _parseFolderNames(body);
-      } else if (response.statusCode == 404) {
-        await response.stream.drain<void>();
-        await _createFolder(serverUrl, username, password);
-        return [];
-      } else {
-        await response.stream.drain<void>();
-        return [];
-      }
-    } catch (e, stackTrace) {
-      AppLogger.instance
-          .error('WebDAV', '[WebDAV] listGameFolders 错误: $e', e, stackTrace);
-      return [];
+  Future<List<String>> _listFolders(String serverUrl, String username,
+      String password, bool createMissingRoot) async {
+    final response =
+        await _propfind(serverUrl, _backupFolder, username, password);
+    if (response.statusCode == 207) return _parseFolders(response.body);
+    if (response.statusCode == 404 && createMissingRoot) {
+      return _createMissingRoot(serverUrl, username, password,
+          () => _listFolders(serverUrl, username, password, false));
     }
+    if (response.statusCode == 404) {
+      throw const WebDavListException(
+          WebDavListErrorKind.directoryCreation, '云端备份目录仍不可读取，请检查权限后重试');
+    }
+    _throwListStatus(response.statusCode);
   }
 
   /// 列出 WebDAV 上指定游戏文件夹中的备份文件
@@ -446,33 +439,12 @@ class WebdavService {
     required String password,
     required String gameFolder,
   }) async {
-    try {
-      final sanitizedFolder = sanitizeGameTitle(gameFolder);
-      final uri = _buildUri(serverUrl, '$_backupFolder/$sanitizedFolder');
-      final headers = {
-        ..._authHeaders(username, password),
-        'Depth': '1',
-      };
-
-      final request = http.Request('PROPFIND', uri);
-      request.headers.addAll(headers);
-      final response = await request.send();
-
-      if (response.statusCode == 207) {
-        final body = await response.stream.bytesToString();
-        return _parsePropfindResponse(body);
-      } else if (response.statusCode == 404) {
-        await response.stream.drain<void>();
-        return [];
-      } else {
-        await response.stream.drain<void>();
-        return [];
-      }
-    } catch (e, stackTrace) {
-      AppLogger.instance
-          .error('WebDAV', '[WebDAV] listGameBackups 错误: $e', e, stackTrace);
-      return [];
-    }
+    final sanitizedFolder = sanitizeGameTitle(gameFolder);
+    final response = await _propfind(
+        serverUrl, '$_backupFolder/$sanitizedFolder', username, password);
+    if (response.statusCode == 207) return _parseFiles(response.body);
+    if (response.statusCode == 404) return [];
+    _throwListStatus(response.statusCode);
   }
 
   /// 上传备份文件到 WebDAV 上的游戏文件夹
@@ -597,34 +569,15 @@ class WebdavService {
   }
 
   /// 从 PROPFIND 响应中解析文件夹名（仅目录）
-  List<String> _parseFolderNames(String xmlBody) {
+  List<String> _parseFolders(String xmlBody) {
     final folders = <String>[];
-    try {
-      final document = XmlDocument.parse(xmlBody);
-      final responses = _findResponseElements(document);
-
-      for (final response in responses) {
-        var href = _findChildText(response, ['D:href', 'd:href', 'lp1:href']);
-        if (href == null) continue;
-
-        // URL 解码
-        href = Uri.decodeComponent(href);
-
-        // 仅目录以 / 结尾
-        if (!href.endsWith('/')) continue;
-
-        // 提取文件夹名（倒数第二段）
-        final segments = href.split('/').where((s) => s.isNotEmpty).toList();
-        if (segments.length < 2) continue;
-
-        // 跳过根文件夹本身
-        if (segments.last == _backupFolder || segments.last.isEmpty) continue;
-
-        if (_isSafeName(segments.last)) folders.add(segments.last);
-      }
-    } catch (e, stackTrace) {
-      AppLogger.instance
-          .error('WebDAV', '[WebDAV] _parseFolderNames 错误: $e', e, stackTrace);
+    final responses = _validResponses(xmlBody);
+    for (final response in responses) {
+      final href = Uri.decodeComponent(_childText(response, 'href')!);
+      if (!_isCollection(_successProperties(response), href)) continue;
+      final segments = href.split('/').where((s) => s.isNotEmpty).toList();
+      if (segments.length < 2 || segments.last == _backupFolder) continue;
+      if (_isSafeName(segments.last)) folders.add(segments.last);
     }
     return folders;
   }
@@ -745,63 +698,134 @@ class WebdavService {
     }
   }
 
-  List<WebDavFile> _parsePropfindResponse(String xmlBody) {
-    final files = <WebDavFile>[];
+  Future<http.Response> _propfind(String serverUrl, String remotePath,
+      String username, String password) async {
+    final client = http.Client();
+    try {
+      final request =
+          http.Request('PROPFIND', _buildUri(serverUrl, remotePath));
+      request.headers.addAll({
+        ..._authHeaders(username, password),
+        'Depth': '1',
+      });
+      final response = await client.send(request).timeout(listTimeout);
+      return await http.Response.fromStream(response).timeout(listTimeout);
+    } on TimeoutException {
+      throw const WebDavListException(
+          WebDavListErrorKind.timeout, '读取云端目录超时，请重试');
+    } on WebDavListException {
+      rethrow;
+    } catch (e) {
+      throw _listFailure(e);
+    } finally {
+      client.close();
+    }
+  }
+
+  Never _throwListStatus(int statusCode) {
+    if (statusCode == 401) {
+      throw const WebDavListException(
+          WebDavListErrorKind.authentication, '身份验证失败，请检查 WebDAV 账号');
+    }
+    if (statusCode == 403) {
+      throw const WebDavListException(
+          WebDavListErrorKind.permission, '没有读取云端目录的权限');
+    }
+    throw const WebDavListException(
+        WebDavListErrorKind.unavailable, '云端服务暂时不可用，请稍后重试');
+  }
+
+  WebDavListException _listFailure(Object error) {
+    AppLogger.instance.error('WebDAV', '读取云端目录失败：${error.runtimeType}');
+    return const WebDavListException(
+        WebDavListErrorKind.unavailable, '读取云端目录失败，请检查网络后重试');
+  }
+
+  Future<List<T>> _createMissingRoot<T>(String serverUrl, String username,
+      String password, Future<List<T>> Function() retry) async {
+    final uri = _buildUri(serverUrl, _backupFolder);
+    final request = http.Request('MKCOL', uri);
+    request.headers.addAll(_authHeaders(username, password));
+    final client = http.Client();
+    late final http.StreamedResponse response;
+    try {
+      response = await client.send(request).timeout(listTimeout);
+      await response.stream.drain<void>().timeout(listTimeout);
+    } finally {
+      client.close();
+    }
+    if (response.statusCode == 201) return [];
+    if (response.statusCode == 405) return retry();
+    throw const WebDavListException(
+        WebDavListErrorKind.directoryCreation, '云端备份目录创建失败，请检查权限后重试');
+  }
+
+  List<XmlElement> _validResponses(String xmlBody) {
     try {
       final document = XmlDocument.parse(xmlBody);
-      final responses = _findResponseElements(document);
-
-      for (final response in responses) {
-        var href = _findChildText(response, ['D:href', 'd:href', 'lp1:href']);
-        if (href == null) continue;
-
-        // URL 解码（处理 %20 等编码字符）
-        href = Uri.decodeComponent(href);
-
-        // 跳过目录（以 / 结尾）
-        if (href.endsWith('/')) continue;
-
-        final name = href.split('/').last;
-        if (!_isSafeName(name)) continue;
-
-        final propstat =
-            _findChild(response, ['D:propstat', 'd:propstat', 'lp1:propstat']);
-        if (propstat == null) continue;
-
-        final status =
-            _findChildText(propstat, ['D:status', 'd:status', 'lp1:status']) ??
-                '';
-        if (!status.contains('200')) continue;
-
-        final prop = _findChild(propstat, ['D:prop', 'd:prop', 'lp1:prop']);
-        if (prop == null) continue;
-
-        final sizeStr = _findChildText(prop, [
-          'D:getcontentlength',
-          'd:getcontentlength',
-          'lp1:getcontentlength'
-        ]);
-        final dateStr = _findChildText(prop,
-            ['D:getlastmodified', 'd:getlastmodified', 'lp1:getlastmodified']);
-
-        final size = int.tryParse(sizeStr ?? '0') ?? 0;
-        DateTime? date;
-        if (dateStr != null) {
-          date = DateTime.tryParse(dateStr);
-        }
-        if (date == null) {
-          date = _parseDateFromFileName(name);
-        }
-
-        files.add(WebDavFile(
-          name: name,
-          sizeBytes: size,
-          modifiedDate: date,
-        ));
+      if (document.rootElement.name.local != 'multistatus' ||
+          document.rootElement.name.namespaceUri != 'DAV:') {
+        throw const FormatException();
       }
-    } catch (e, stackTrace) {
-      AppLogger.instance
-          .error('WebDAV', '[WebDAV] XML parse error: $e', e, stackTrace);
+      if (document.rootElement.childElements.any((element) =>
+          element.name.local == 'response' &&
+          element.name.namespaceUri != 'DAV:')) {
+        throw const FormatException();
+      }
+      final responses = document.rootElement.childElements.where((element) =>
+          element.name.local == 'response' &&
+          element.name.namespaceUri == 'DAV:');
+      for (final response in responses) {
+        final href = _childText(response, 'href');
+        final responseStatus = _childText(response, 'status');
+        if (href == null ||
+            (responseStatus != null && !_successStatus(responseStatus))) {
+          throw const FormatException();
+        }
+        final propstats = response.childElements.where((element) =>
+            element.name.local == 'propstat' &&
+            element.name.namespaceUri == 'DAV:');
+        for (final propstat in propstats) {
+          final status = _childText(propstat, 'status');
+          if (status == null ||
+              !_validStatus(status) ||
+              _childElement(propstat, 'prop') == null) {
+            throw const FormatException();
+          }
+        }
+        if (responseStatus == null &&
+            !propstats.any(
+                (propstat) => _successStatus(_childText(propstat, 'status')))) {
+          throw const FormatException();
+        }
+      }
+      return responses.toList();
+    } on WebDavListException {
+      rethrow;
+    } catch (_) {
+      throw const WebDavListException(
+          WebDavListErrorKind.invalidResponse, '云端目录响应无效，请稍后重试');
+    }
+  }
+
+  List<WebDavFile> _parseFiles(String xmlBody) {
+    final files = <WebDavFile>[];
+    for (final response in _validResponses(xmlBody)) {
+      final href = Uri.decodeComponent(_childText(response, 'href')!);
+      final properties = _successProperties(response);
+      if (_isCollection(properties, href)) continue;
+      final name = href.split('/').last;
+      if (!_isSafeName(name)) continue;
+      if (properties.isEmpty) {
+        throw const WebDavListException(
+            WebDavListErrorKind.invalidResponse, '云端文件缺少可读取的属性，请重新读取目录');
+      }
+      final size =
+          int.tryParse(properties['getcontentlength']?.innerText ?? '') ?? 0;
+      final date =
+          DateTime.tryParse(properties['getlastmodified']?.innerText ?? '') ??
+              _parseDateFromFileName(name);
+      files.add(WebDavFile(name: name, sizeBytes: size, modifiedDate: date));
     }
 
     files.sort((a, b) {
@@ -813,40 +837,55 @@ class WebdavService {
     return files;
   }
 
-  List<XmlElement> _findResponseElements(XmlNode root) {
-    final result = <XmlElement>[];
-    for (final node in root.descendants) {
-      if (node is XmlElement) {
-        final localName = node.name.toString().split(':').last;
-        if (localName == 'response') {
-          result.add(node);
+  String? _childText(XmlElement parent, String localName) {
+    return _childElement(parent, localName)?.innerText;
+  }
+
+  Map<String, XmlElement> _successProperties(XmlElement response) {
+    final merged = <String, XmlElement>{};
+    for (final propstat in response.childElements.where((element) =>
+        element.name.local == 'propstat' &&
+        element.name.namespaceUri == 'DAV:' &&
+        _successStatus(_childText(element, 'status')))) {
+      final prop = _childElement(propstat, 'prop');
+      if (prop == null) continue;
+      for (final property in prop.childElements) {
+        if (property.name.namespaceUri == 'DAV:') {
+          merged.putIfAbsent(property.name.local, () => property);
         }
       }
     }
-    return result;
+    return merged;
   }
 
-  XmlElement? _findChild(XmlElement parent, List<String> candidates) {
-    for (final child in parent.children) {
-      if (child is XmlElement &&
-          candidates.any(
-              (candidate) => candidate.split(':').last == child.name.local)) {
+  bool _isCollection(Map<String, XmlElement> properties, String href) {
+    if (href.endsWith('/')) return true;
+    final resourceType = properties['resourcetype'];
+    return resourceType?.childElements.any((element) =>
+            element.name.local == 'collection' &&
+            element.name.namespaceUri == 'DAV:') ??
+        false;
+  }
+
+  XmlElement? _childElement(XmlElement parent, String localName) {
+    for (final child in parent.childElements) {
+      if (child.name.local == localName && child.name.namespaceUri == 'DAV:') {
         return child;
       }
     }
     return null;
   }
 
-  String? _findChildText(XmlElement parent, List<String> candidates) {
-    for (final child in parent.children) {
-      if (child is XmlElement &&
-          candidates.any(
-              (candidate) => candidate.split(':').last == child.name.local)) {
-        return child.innerText;
-      }
-    }
-    return null;
+  bool _successStatus(String? status) {
+    if (status == null) return false;
+    final parts = status.trim().split(RegExp(r'\s+'));
+    if (parts.length < 2 || !parts.first.startsWith('HTTP/')) return false;
+    final code = int.tryParse(parts[1]);
+    return code != null && code >= 200 && code < 300;
   }
+
+  bool _validStatus(String status) =>
+      RegExp(r'^HTTP/\d(?:\.\d)?\s+[1-5]\d\d(?:\s|$)').hasMatch(status.trim());
 
   static DateTime? _parseDateFromFileName(String name) {
     final newMatch = RegExp(r'hgame_manager_(\d{14})\.zip').firstMatch(name);

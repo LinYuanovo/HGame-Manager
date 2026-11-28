@@ -569,7 +569,11 @@ class BackupService {
     if (await file.length() > 500 * 1024 * 1024) {
       throw const FormatException('备份文件超过 500 MiB 限制');
     }
-    final archive = ZipDecoder().decodeBytes(await file.readAsBytes());
+    final decoder = ZipDecoder();
+    final archive = decoder.decodeBytes(await file.readAsBytes());
+    if (decoder.directory.filePosition < 0) {
+      throw const FormatException('备份不是有效的 ZIP 文件');
+    }
     var totalBytes = 0;
     for (final entry in archive) {
       totalBytes += entry.size;

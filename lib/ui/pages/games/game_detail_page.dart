@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter/rendering.dart';
@@ -16,6 +17,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../../core/models/models.dart';
 import '../../../core/models/rename_rule.dart';
+import '../../widgets/game_path_dialog.dart';
+import '../../widgets/draft_exit_guard.dart';
 import '../../../core/providers/providers.dart';
 import '../../../core/providers/scrape_review_provider.dart';
 import '../scraper/scrape_review_dialog.dart';
@@ -39,16 +42,22 @@ import '../../../core/services/vikacg_service.dart';
 import '../../../core/services/folder_rename_service.dart';
 import '../../../core/services/guide_window_service.dart';
 import '../../../core/services/game_launch_service.dart';
+import '../../../core/services/game_move_service.dart';
 import '../../../core/services/play_time_tracker.dart';
 import '../../../core/utils/backup_image_reference_resolver.dart';
 import '../../../core/utils/game_data_paths.dart';
 import '../../../core/utils/media_reference_parser.dart';
+import '../../../core/utils/path_reference_rewriter.dart';
 import '../../widgets/image_manager_dialog.dart';
 import '../../widgets/picture_motion.dart';
 import '../../widgets/rating_input.dart';
+import '../../widgets/review_preview_button.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/tag_input_dialog.dart';
 import '../../widgets/cloudflare_browser_dialog.dart';
+import '../../widgets/folder_move_progress_dialog.dart';
+import '../../../core/services/folder_move_progress.dart'
+    show FolderMoveException;
 import '../../widgets/markdown_editor.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:path/path.dart' as path;
@@ -101,13 +110,19 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
   late TextEditingController _makerController;
   bool _syncRenameFolder = true;
   bool _restoreScrapedTitle = false;
-  late bool _gameDirectoryExists = !_currentGame.pathMissing;
+  bool _gameDirectoryExists = false;
+  bool _recordIsBackup = false;
   String? _missingOriginalPath;
   String get _recordPath => _missingOriginalPath ?? _currentGame.path;
   late Future<List<RenameRule>> _renameRules;
   List<Tag> _editedTags = [];
   bool _isSavingTags = false;
+  String? _saveError;
   late Game _currentGame;
+  late List<Tag> _draftTagsBaseline;
+  late Map<String, String> _draftTextBaseline;
+  final _draftGuard = GlobalKey<DraftExitGuardState>();
+  BuildContext? _pictureViewerContext;
 
   bool _isImageViewerOpen = false;
   final _pictureOrigins = PictureOrigins();
@@ -151,7 +166,9 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
 
   void _enterEditMode() {
     if (_isSavingTags || _isRescraping) return;
+    _draftTagsBaseline = List.of(_currentGame.tags);
     setState(() {
+      _saveError = null;
       _viewingOriginal = false;
       _editedTags = List.from(_currentGame.tags);
       _isEditing = true;
@@ -169,6 +186,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       _downloadUrlController.text = _currentGame.downloadUrl ?? '';
       _renameRules = FolderRenameService.loadRules();
     });
+    _draftTextBaseline = _currentDraftTexts();
   }
 
   void _updateDetailSelection(SelectedContent? content) {
@@ -456,6 +474,8 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         ? await _repo!.getStoredGamePath(game.id!) ?? game.path
         : game.path;
     final directoryExists = await Directory(storedPath).exists();
+    final recordIsBackup = directoryExists &&
+        await GameMoveService.isStoredBackupPath(game, storedPath);
     final sourceUrlFile = await GameDataPaths.existingSourceUrlFile(game.path);
     final exists = await sourceUrlFile.exists();
     if (mounted && game.path == _currentGame.path) {
@@ -463,7 +483,8 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         _isLocal = !exists;
         _missingOriginalPath =
             !path.equals(storedPath, game.path) ? storedPath : null;
-        _gameDirectoryExists = directoryExists;
+        _recordIsBackup = recordIsBackup;
+        _gameDirectoryExists = directoryExists && !recordIsBackup;
       });
     }
   }
@@ -646,10 +667,12 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       if (fresh != null && mounted) {
         setState(() {
           _currentGame = fresh;
-          _introController.text = fresh.intro ?? '';
-          _featuresController.text = fresh.features ?? '';
-          _changelogController.text = fresh.changelog ?? '';
-          _guideController.text = fresh.guide ?? '';
+          if (!_isEditing) {
+            _introController.text = fresh.intro ?? '';
+            _featuresController.text = fresh.features ?? '';
+            _changelogController.text = fresh.changelog ?? '';
+            _guideController.text = fresh.guide ?? '';
+          }
         });
         await _loadMetadataHtml();
         await _preloadMediaFiles();
@@ -671,8 +694,23 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           ? null
           : (details) => widget.onContextMenu!(
               context, details.globalPosition, _enterEditMode),
-      child: PopScope(
-        canPop: !_isImageViewerOpen,
+      child: DraftExitGuard(
+        key: _draftGuard,
+        subject: '游戏资料',
+        isDirty: () => _hasUnsavedChanges,
+        isBusy: () => _isSavingTags || _isRescraping,
+        onSave: () async {
+          await _saveChanges();
+          return mounted && !_isEditing && _saveError == null;
+        },
+        onBackFirst: () {
+          final viewer = _pictureViewerContext;
+          if (!_isImageViewerOpen || viewer == null || !viewer.mounted) {
+            return false;
+          }
+          Navigator.of(viewer).maybePop();
+          return true;
+        },
         child: Dialog(
           backgroundColor: AppTheme.getSurfaceDeepColor(context),
           insetPadding: const EdgeInsets.all(GlassConstants.spacingLarge),
@@ -757,6 +795,14 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 if (_isEditing)
                   Container(height: 1, color: AppTheme.getBorderColor(context)),
                 if (_isEditing) _buildEditBar(),
+                if (!_isEditing && _saveError != null)
+                  Padding(
+                    padding: const EdgeInsets.all(GlassConstants.spacingSmall),
+                    child: Semantics(
+                        liveRegion: true,
+                        child: Text(_saveError!,
+                            style: AppTypography.supporting(context))),
+                  ),
               ],
             ),
           ),
@@ -970,6 +1016,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                     ? '该游戏没有来源URL，无法重新刮削'
                     : '重新刮削',
                 child: IconButton(
+                  key: const ValueKey('detail-rescrape-button'),
                   icon: _isRescraping
                       ? const SizedBox(
                           width: 20,
@@ -1003,7 +1050,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                   size: GlassConstants.iconSection,
                   color: AppTheme.getDetailTextPrimary(context)),
               tooltip: '关闭 (ESC)',
-              onPressed: () => Navigator.of(context).pop(),
+              onPressed: () => _draftGuard.currentState?.requestClose(),
             ),
           ],
         ],
@@ -1286,7 +1333,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       builder: (context) => ImageManagerDialog(game: _currentGame),
     );
 
-    if (result == true) {
+    if (result == true && mounted) {
       final repo = ref.read(gameRepositoryProvider);
       final freshGame = await repo.getGameById(_currentGame.id!);
       if (freshGame != null && mounted) {
@@ -1471,10 +1518,25 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               value: _recordPath,
               isPath: true),
           if (!_gameDirectoryExists)
-            Text('游戏文件夹路径失效',
+            Text(
+                _recordIsBackup
+                    ? '仅有通关备份，请从游戏列表右键重新定位游戏本体'
+                    : '路径失效，请从游戏列表右键重新定位',
                 style: const TextStyle(
                     color: AppTheme.warningColor,
                     fontSize: GlassConstants.fontSmall)),
+          Wrap(spacing: GlassConstants.spacingSmall, children: [
+            TextButton.icon(
+                onPressed: _isSavingTags ||
+                        _isRescraping ||
+                        _currentGame.id == null ||
+                        !_gameDirectoryExists
+                    ? null
+                    : _moveGameFolder,
+                icon: const Icon(Icons.drive_file_move_outlined,
+                    size: GlassConstants.iconAction),
+                label: const Text('移动文件夹')),
+          ]),
           if (_isEditing) ...[
             const SizedBox(height: GlassConstants.spacingInline),
             Row(
@@ -1491,6 +1553,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 const SizedBox(width: GlassConstants.spacingTight),
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('detail-version-field'),
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _versionController,
                     onChanged: (_) => setState(() {}),
@@ -1529,6 +1592,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 const SizedBox(width: GlassConstants.spacingTight),
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('detail-maker-field'),
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _makerController,
                     style: TextStyle(
@@ -1594,6 +1658,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 const SizedBox(width: GlassConstants.spacingTight),
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('detail-source-field'),
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _sourceUrlController,
                     onChanged: (_) => setState(() {}),
@@ -1665,6 +1730,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               children: [
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('detail-launcher-field'),
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _gameLauncherController,
                     decoration: InputDecoration(
@@ -1808,6 +1874,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 const SizedBox(width: GlassConstants.spacingTight),
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('detail-download-field'),
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _downloadUrlController,
                     maxLines: 3,
@@ -1931,7 +1998,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       AppLogger.instance.error('GameTags', '编辑标签失败', error, stackTrace);
       if (mounted) {
         AppTheme.showGlassToast(context,
-            message: '标签保存失败: $error',
+            message: '标签未保存，请检查游戏目录后重试',
             icon: Icons.error_outline,
             iconColor: AppTheme.errorColor);
       }
@@ -1973,6 +2040,52 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     _scrollSaveDebounce?.cancel();
     _scrollSaveDebounce = Timer(const Duration(milliseconds: 500), () {
       _captureAndSaveScrollPositions();
+    });
+  }
+
+  bool get _hasUnsavedChanges {
+    if (!_isEditing) return false;
+    List<String> tagNames(Iterable<Tag> tags) => tags
+        .map((tag) => '${tag.type}:${tag.name.trim().toLowerCase()}')
+        .toList()
+      ..sort();
+    return !mapEquals(_currentDraftTexts(), _draftTextBaseline) ||
+        _restoreScrapedTitle ||
+        !listEquals(tagNames(_editedTags), tagNames(_draftTagsBaseline));
+  }
+
+  Map<String, String> _currentDraftTexts() => {
+        'title': _titleController.text.trim(),
+        'version': _versionController.text.trim(),
+        'maker': _makerController.text.trim(),
+        'source': _sourceUrlController.text.trim(),
+        'launcher': _gameLauncherController.text.trim(),
+        'intro': _introController.text.trim(),
+        'features': _featuresController.text.trim(),
+        'changelog': _changelogController.text.trim(),
+        'download': _downloadUrlController.text.trim(),
+        'guide': _guideController.text.trim(),
+      };
+
+  Future<void> _cancelEditing() async {
+    final guard = _draftGuard.currentState;
+    if (guard == null || !await guard.confirmDiscard() || !mounted) {
+      return;
+    }
+    setState(() {
+      _isEditing = false;
+      _titleController.text = _draftTextBaseline['title']!;
+      _versionController.text = _draftTextBaseline['version']!;
+      _introController.text = _draftTextBaseline['intro']!;
+      _featuresController.text = _draftTextBaseline['features']!;
+      _changelogController.text = _draftTextBaseline['changelog']!;
+      _downloadUrlController.text = _draftTextBaseline['download']!;
+      _sourceUrlController.text = _draftTextBaseline['source']!;
+      _gameLauncherController.text = _draftTextBaseline['launcher']!;
+      _makerController.text = _draftTextBaseline['maker']!;
+      _guideController.text = _draftTextBaseline['guide']!;
+      _editedTags = List.of(_draftTagsBaseline);
+      _restoreScrapedTitle = false;
     });
   }
 
@@ -2332,6 +2445,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               children: [
                 if (_isEditing)
                   TextField(
+                    key: const ValueKey('detail-title-field'),
                     contextMenuBuilder: buildAppEditableTextContextMenu,
                     controller: _titleController,
                     enabled: !_isSavingTags,
@@ -2554,17 +2668,11 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                             }
                           }),
                         ),
-                        if (_currentGame.review != null &&
-                            _currentGame.review!.isNotEmpty)
-                          _HoverReviewButton(
+                        if (_currentGame.review?.trim().isNotEmpty == true)
+                          ReviewPreviewButton(
                             review: _currentGame.review!,
                             onTap: () => _showReviewDetail(context),
-                            onDoubleTap: () {
-                              Clipboard.setData(
-                                  ClipboardData(text: _currentGame.review!));
-                              AppTheme.showGlassToast(context,
-                                  message: '已复制评论内容');
-                            },
+                            onDoubleTap: _copyReview,
                           ),
                       ],
                     ],
@@ -2682,6 +2790,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       return ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 200, maxHeight: 500),
         child: MarkdownEditor(
+          key: const ValueKey('detail-guide-editor'),
           controller: _guideController,
           imagePaths: _currentGame.images.map((img) => img.imagePath).toList(),
           fontSize: ref.watch(detailFontSizeProvider),
@@ -2741,6 +2850,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 });
                 final repo = ref.read(gameRepositoryProvider);
                 await repo.updateGuide(_currentGame.id!, null);
+                if (_isEditing) _draftTextBaseline['guide'] = '';
                 _syncGuideToMetadata(null);
               },
               icon: const Icon(Icons.delete_outline,
@@ -2779,6 +2889,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       setState(() {
         _guideController.text = content;
         _currentGame = _currentGame.copyWith(guide: content);
+        if (_isEditing) _draftTextBaseline['guide'] = content.trim();
       });
       _syncGuideToMetadata(content);
       await _deleteGuideImages(retainedContent: content);
@@ -2900,6 +3011,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               maxHeight: 500,
             ),
             child: MarkdownEditor(
+              key: const ValueKey('detail-intro-editor'),
               controller: _introController,
               imagePaths:
                   _currentGame.images.map((img) => img.imagePath).toList(),
@@ -3463,16 +3575,21 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     try {
       await showPictureDialog<void>(
         context,
-        (_) => _ImageViewerDialog(
-          images: images,
-          initialIndex: index,
-          anchorFor: (path) => _pictureOrigins.visible(path, preferred: origin),
-        ),
+        (routeContext) {
+          _pictureViewerContext = routeContext;
+          return _ImageViewerDialog(
+            images: images,
+            initialIndex: index,
+            anchorFor: (path) =>
+                _pictureOrigins.visible(path, preferred: origin),
+          );
+        },
         transitionDuration: transitionDuration,
         reverseTransitionDuration: reverseTransitionDuration,
       );
     } finally {
       if (mounted) setState(() => _isImageViewerOpen = false);
+      _pictureViewerContext = null;
     }
   }
 
@@ -4303,17 +4420,27 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         color: AppTheme.getBackgroundColor(context).withValues(alpha: 0.05),
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
         children: [
+          if (_saveError != null)
+            Expanded(
+                child: Semantics(
+                    liveRegion: true,
+                    child: Text(_saveError!,
+                        key: const ValueKey('detail-save-error'),
+                        style: AppTypography.supporting(context)
+                            .copyWith(color: AppTheme.errorColor))))
+          else
+            const Spacer(),
           TextButton.icon(
-            onPressed:
-                _isSavingTags ? null : () => setState(() => _isEditing = false),
+            key: const ValueKey('detail-cancel-button'),
+            onPressed: _isSavingTags ? null : _cancelEditing,
             icon: const Icon(Icons.close, size: GlassConstants.iconAction),
             label: const Text('取消'),
             style: AppButtonStyles.muted(context),
           ),
           const SizedBox(width: GlassConstants.spacingCompact),
           ElevatedButton.icon(
+            key: const ValueKey('detail-save-button'),
             onPressed: _isSavingTags || _titleController.text.trim().isEmpty
                 ? null
                 : _saveChanges,
@@ -4362,7 +4489,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
               : (value) => setState(() => _syncRenameFolder = value ?? false),
           title: Text('同步重命名文件夹', style: AppTypography.control(context)),
           subtitle: Text(
-              _gameDirectoryExists ? '按现有命名规则生成文件夹名称' : '游戏文件夹不存在，不能同步改名',
+              _gameDirectoryExists ? '按现有命名规则生成文件夹名称' : '路径失效，可从游戏列表右键重新定位',
               style: AppTypography.supporting(context)),
         ),
         if (_syncRenameFolder && _gameDirectoryExists)
@@ -4394,9 +4521,69 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     ]);
   }
 
+  Future<void> _moveGameFolder() async {
+    if (_isSavingTags || _isRescraping || _currentGame.id == null) return;
+    final oldPath = _recordPath;
+    final destination = await showGamePathDialog(context,
+        currentPath: oldPath, relocate: false);
+    if (destination == null || !mounted) return;
+    setState(() => _isSavingTags = true);
+    try {
+      final service = ref.read(gameMoveServiceProvider);
+      await runFolderMoveWithProgress(
+          context: context,
+          title: '移动游戏文件夹',
+          task: (onProgress, shouldCancel) => service.moveGameFolderCrossDrive(
+              gameId: _currentGame.id!,
+              oldPath: oldPath,
+              newPath: destination,
+              onProgress: onProgress,
+              shouldCancel: shouldCancel));
+      if (!mounted) return;
+      final refreshed =
+          await ref.read(gameRepositoryProvider).getGameById(_currentGame.id!);
+      if (!mounted || refreshed == null) return;
+      for (final controller in [
+        _introController,
+        _featuresController,
+        _changelogController,
+        _guideController
+      ]) {
+        controller.text = PathReferenceRewriter.relocateReferences(
+            controller.text, oldPath, destination)!;
+      }
+      _gameLauncherController.text = PathReferenceRewriter.relocateLocalPath(
+              _gameLauncherController.text, oldPath, destination) ??
+          '';
+      setState(() {
+        _currentGame = refreshed;
+        _missingOriginalPath = null;
+        _gameDirectoryExists = true;
+        _imageVersion++;
+      });
+      _refreshAllProviders();
+      await _checkIsLocal();
+      await _loadMetadataHtml();
+      await _preloadMediaFiles();
+      if (mounted) AppTheme.showGlassToast(context, message: '游戏文件夹已移动');
+    } catch (error) {
+      if (mounted)
+        AppTheme.showGlassToast(context,
+            message: '移动失败：$error',
+            iconColor: AppTheme.errorColor,
+            maxLines: null);
+    } finally {
+      if (mounted) setState(() => _isSavingTags = false);
+    }
+  }
+
   Future<void> _saveChanges() async {
     if (_isSavingTags || _titleController.text.trim().isEmpty) return;
-    setState(() => _isSavingTags = true);
+    setState(() {
+      _isSavingTags = true;
+      _saveError = null;
+    });
+    var saveCommitted = false;
     try {
       final previousGame = _currentGame;
       final repo = ref.read(gameRepositoryProvider);
@@ -4483,6 +4670,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
             ref.read(clearedMetadataBackupServiceProvider),
       ).saveTags(updatedGame, _editedTags,
           metadataChanges: metadataChanges, destinationPath: destinationPath);
+      saveCommitted = true;
       _currentGame = saved;
       String? backupWarning;
       if (destinationPath != null) {
@@ -4490,7 +4678,8 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           await FolderRenameService(gameRepository: repo)
               .syncRelatedBackupName(previousGame, saved);
         } catch (error) {
-          backupWarning = '游戏资料已保存，关联备份未能同步：$error';
+          AppLogger.instance.error('GameDetail', '关联备份同步失败', error);
+          backupWarning = '游戏资料已保存，关联备份未能同步，请手动核对';
         }
       }
       if (updatedIntroHtml != null) _introHtml = updatedIntroHtml;
@@ -4501,9 +4690,12 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           final sourceUrlFile = GameDataPaths.sourceUrlFile(_recordPath);
           await GameDataPaths.ensureDataDir(_recordPath);
           await sourceUrlFile.writeAsString(newSourceUrl, flush: true);
-          debugPrint('[Edit] source_url.txt updated: $newSourceUrl');
-        } catch (e) {
-          debugPrint('[Edit] Failed to update source_url.txt: $e');
+        } catch (error, stackTrace) {
+          AppLogger.instance.error(
+              'GameDetail', '游戏资料已保存，来源文件未同步', error.runtimeType, stackTrace);
+          backupWarning = backupWarning == null
+              ? '游戏资料已保存，来源文件未同步，请检查游戏目录'
+              : '游戏资料已保存，请核对来源文件和关联备份';
         }
       }
 
@@ -4516,6 +4708,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
       if (freshGame != null && mounted) {
         setState(() {
           _currentGame = freshGame;
+          _draftTagsBaseline = List.of(freshGame.tags);
           _isEditing = false;
           _titleController.text = freshGame.title ?? '';
           _versionController.text = freshGame.version ?? '';
@@ -4571,8 +4764,13 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
           );
 
           if (shouldRescrape == true && mounted) {
-            Navigator.of(context).pop();
-            AppTheme.showGlassToast(context, message: '请在刮削页面点击"扫描游戏库"后刮削该游戏');
+            AppTheme.showGlassToast(context,
+                message: backupWarning ?? '保存成功',
+                iconColor: backupWarning == null
+                    ? AppTheme.successColor
+                    : AppTheme.warningColor,
+                maxLines: null);
+            await _rescrapeGame();
             return;
           }
         }
@@ -4584,16 +4782,26 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                 : AppTheme.warningColor,
             maxLines: null);
       } else if (mounted) {
-        setState(() => _isEditing = false);
+        setState(() {
+          _isEditing = false;
+          _draftTagsBaseline = List.of(saved.tags);
+        });
         AppTheme.showGlassToast(context, message: '保存成功');
       }
     } catch (e, stackTrace) {
       AppLogger.instance.error('GameDetail', '操作失败', e, stackTrace);
       if (mounted) {
-        AppTheme.showGlassToast(context,
-            message: '保存失败: $e',
-            iconColor: AppTheme.errorColor,
-            maxLines: null);
+        setState(() {
+          if (saveCommitted) {
+            _isEditing = false;
+            _saveError = '游戏资料已保存，后续处理未完成，请重新打开详情核对';
+          } else if (e is FolderMoveException &&
+              (e.filesMoved || e.cleanupWarning != null)) {
+            _saveError = '目录变更未完整恢复，请先核对原目录、目标目录和诊断日志';
+          } else {
+            _saveError = '保存未完成，草稿已保留，可重试';
+          }
+        });
       }
     } finally {
       if (mounted) setState(() => _isSavingTags = false);
@@ -5304,211 +5512,46 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     return '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
   }
 
+  Future<void> _copyReview() async {
+    final review = _currentGame.review;
+    if (review == null) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: review));
+      if (mounted) AppTheme.showGlassToast(context, message: '已复制评论内容');
+    } on PlatformException {
+      if (mounted)
+        AppTheme.showGlassToast(context,
+            message: '评论未复制，请检查剪贴板后重试',
+            icon: Icons.error_outline,
+            iconColor: AppTheme.errorColor);
+    }
+  }
+
   void _showReviewDetail(BuildContext context) {
-    showAppDialog(
+    showGlassDialog<void>(
       context: context,
-      builder: (dialogContext) => _DetailReviewDialog(
+      child: _DetailReviewDialog(
         game: _currentGame,
-        onSave: (rating, review) async {
-          try {
-            final repo = ref.read(gameRepositoryProvider);
-            var gameId = _currentGame.id;
-            if (gameId == null) {
-              debugPrint(
-                  '[Review] Game has no id, inserting into DB: ${_currentGame.path}');
-              gameId = await repo.insertGame(_currentGame);
-              debugPrint('[Review] Inserted game with id: $gameId');
-            }
-            await repo.updateRatingReview(
-                gameId, rating, review.isEmpty ? null : review);
-            debugPrint(
-                '[Review] Updated rating=$rating, review=${review.isEmpty ? "null" : review} for game id=$gameId');
-            if (mounted) {
-              _refreshAllProviders();
-              AppTheme.showGlassToast(context, message: '评论已保存');
-            }
-          } catch (e, stackTrace) {
-            debugPrint('[Review] Error saving review: $e\n$stackTrace');
-            if (mounted) {
-              AppTheme.showGlassToast(
-                context,
-                message: '保存失败: $e',
-                icon: Icons.error_outline,
-                iconColor: AppTheme.errorColor,
-              );
-            }
-          }
-        },
-        onDelete: () async {
-          try {
-            final repo = ref.read(gameRepositoryProvider);
-            var gameId = _currentGame.id;
-            if (gameId == null) {
-              debugPrint(
-                  '[Review] Game has no id, inserting into DB: ${_currentGame.path}');
-              gameId = await repo.insertGame(_currentGame);
-              debugPrint('[Review] Inserted game with id: $gameId');
-            }
-            await repo.deleteRatingReview(gameId);
-            debugPrint('[Review] Deleted rating/review for game id=$gameId');
-            if (mounted) {
-              _refreshAllProviders();
-              AppTheme.showGlassToast(context, message: '评论已删除');
-            }
-          } catch (e, stackTrace) {
-            debugPrint('[Review] Error deleting review: $e\n$stackTrace');
-            if (mounted) {
-              AppTheme.showGlassToast(
-                context,
-                message: '删除失败: $e',
-                icon: Icons.error_outline,
-                iconColor: AppTheme.errorColor,
-              );
-            }
-          }
-        },
+        onSubmit: _commitReview,
       ),
     );
   }
-}
 
-class _HoverReviewButton extends StatefulWidget {
-  final String review;
-  final VoidCallback onTap;
-  final VoidCallback onDoubleTap;
-
-  const _HoverReviewButton({
-    required this.review,
-    required this.onTap,
-    required this.onDoubleTap,
-  });
-
-  @override
-  State<_HoverReviewButton> createState() => _HoverReviewButtonState();
-}
-
-class _HoverReviewButtonState extends State<_HoverReviewButton> {
-  OverlayEntry? _overlayEntry;
-
-  void _showOverlay() {
-    if (_overlayEntry != null) return;
-    final overlay = Overlay.maybeOf(context);
-    if (overlay == null) return;
-
-    final screenWidth = MediaQuery.of(context).size.width;
-
-    _overlayEntry = OverlayEntry(
-      builder: (context) => Positioned(
-        top: 80,
-        left: (screenWidth - 320) / 2,
-        child: IgnorePointer(
-          child: Material(
-            color: Colors.transparent,
-            child: Container(
-              width: 320,
-              padding: const EdgeInsets.symmetric(
-                  horizontal: GlassConstants.spacingControl,
-                  vertical: GlassConstants.spacingInline),
-              decoration: BoxDecoration(
-                color: AppTheme.getSurfaceColor(context),
-                borderRadius:
-                    BorderRadius.circular(GlassConstants.radiusControl),
-                border: Border.all(
-                    color: AppTheme.getBorderColor(context)
-                        .withValues(alpha: 0.3)),
-                boxShadow: [
-                  BoxShadow(
-                      color: AppTheme.getShadowColor(context),
-                      blurRadius: 12,
-                      offset: const Offset(0, 2)),
-                ],
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.comment,
-                          size: GlassConstants.iconCompact,
-                          color: AppTheme.errorColor),
-                      SizedBox(width: GlassConstants.spacingTight),
-                      Text('评论预览',
-                          style: TextStyle(
-                              fontSize: GlassConstants.fontSmall,
-                              fontWeight: AppTypography.semibold,
-                              color: AppTheme.getTextSecondary(context))),
-                    ],
-                  ),
-                  const SizedBox(height: GlassConstants.spacingSmall),
-                  Text(
-                    widget.review,
-                    style: TextStyle(
-                        fontSize: GlassConstants.fontBody,
-                        height: AppTypography.bodyHeight,
-                        color: AppTheme.getDetailTextPrimary(context)),
-                    maxLines: 8,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    overlay.insert(_overlayEntry!);
-  }
-
-  void _removeOverlay() {
-    _overlayEntry?.remove();
-    _overlayEntry = null;
-  }
-
-  @override
-  void dispose() {
-    _removeOverlay();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      onEnter: (_) {
-        if (mounted) _showOverlay();
-      },
-      onExit: (_) {
-        _removeOverlay();
-      },
-      child: GestureDetector(
-        onTap: widget.onTap,
-        onDoubleTap: widget.onDoubleTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(
-              horizontal: GlassConstants.spacingSmall,
-              vertical: GlassConstants.spacingTiny),
-          decoration: BoxDecoration(
-            color: AppTheme.errorColor.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(GlassConstants.radiusCompact),
-            border:
-                Border.all(color: AppTheme.errorColor.withValues(alpha: 0.3)),
-          ),
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.comment,
-                  size: GlassConstants.iconCompact, color: AppTheme.errorColor),
-              SizedBox(width: GlassConstants.spacingTiny),
-              Text('评论',
-                  style: TextStyle(
-                      fontSize: GlassConstants.fontSmall,
-                      color: AppTheme.errorColor,
-                      fontWeight: AppTypography.medium)),
-            ],
-          ),
-        ),
-      ),
-    );
+  Future<void> _commitReview(double? rating, String review) async {
+    final repo = ref.read(gameRepositoryProvider);
+    final gameId = _currentGame.id ?? await repo.insertGame(_currentGame);
+    final text = rating != null && review.trim().isNotEmpty ? review : null;
+    if (rating == null) {
+      await repo.deleteRatingReview(gameId);
+    } else {
+      await repo.updateRatingReview(gameId, rating, text);
+    }
+    if (!mounted) return;
+    setState(() => _currentGame =
+        _currentGame.copyWith(id: gameId, rating: rating ?? 0.0, review: text));
+    _refreshAllProviders();
+    AppTheme.showGlassToast(context,
+        message: rating == null ? '评论已删除' : '评论已保存');
   }
 }
 
@@ -5578,11 +5621,9 @@ class _InfoRow extends StatelessWidget {
 
 class _DetailReviewDialog extends StatefulWidget {
   final Game game;
-  final void Function(double rating, String review) onSave;
-  final VoidCallback onDelete;
+  final Future<void> Function(double? rating, String review) onSubmit;
 
-  const _DetailReviewDialog(
-      {required this.game, required this.onSave, required this.onDelete});
+  const _DetailReviewDialog({required this.game, required this.onSubmit});
 
   @override
   State<_DetailReviewDialog> createState() => _DetailReviewDialogState();
@@ -5591,6 +5632,8 @@ class _DetailReviewDialog extends StatefulWidget {
 class _DetailReviewDialogState extends State<_DetailReviewDialog> {
   late double _rating;
   late TextEditingController _reviewController;
+  bool _busy = false;
+  String? _error;
 
   @override
   void initState() {
@@ -5605,146 +5648,140 @@ class _DetailReviewDialogState extends State<_DetailReviewDialog> {
     super.dispose();
   }
 
+  Future<void> _submit({bool delete = false}) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.onSubmit(delete ? null : _rating, _reviewController.text);
+      if (mounted) Navigator.of(context).pop();
+    } catch (error, stackTrace) {
+      AppLogger.instance
+          .error('GameDetail', '写入评论失败', error.runtimeType, stackTrace);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = delete ? '评论未删除，请稍后重试' : '评论未保存，请稍后重试';
+        });
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: AppTheme.getSurfaceColor(context),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(GlassConstants.radiusLarge),
-      ),
-      child: Container(
-        width: 400,
-        padding: const EdgeInsets.all(GlassConstants.spacingLarge),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    return PopScope(
+        canPop: !_busy,
+        child: SizedBox(
+          width: LayoutConstants.compactFormDialogWidth,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(GlassConstants.spacingLarge),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(Icons.comment,
-                    color: AppTheme.errorColor,
-                    size: GlassConstants.iconControl),
-                const SizedBox(width: GlassConstants.spacingSmall),
-                Expanded(
-                  child: Text(
-                    widget.game.title ?? '未命名游戏',
-                    style: AppTypography.dialogTitle(context),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                IconButton(
-                  icon:
-                      const Icon(Icons.close, size: GlassConstants.iconControl),
-                  onPressed: () => Navigator.of(context).pop(),
-                ),
-              ],
-            ),
-            const SizedBox(height: GlassConstants.spacingComfortable),
-            Text('评分',
-                style: TextStyle(
-                    fontSize: GlassConstants.fontControl,
-                    fontWeight: AppTypography.semibold,
-                    color: AppTheme.getDetailTextPrimary(context))),
-            const SizedBox(height: GlassConstants.spacingSmall),
-            RatingInput(
-                value: _rating,
-                onChanged: (value) => setState(() => _rating = value)),
-            if (_rating > 0)
-              Padding(
-                padding: const EdgeInsets.only(top: GlassConstants.spacingTiny),
-                child: Text(
-                  _rating == _rating.roundToDouble()
-                      ? '${_rating.toInt()} / 5'
-                      : '$_rating / 5',
-                  style: TextStyle(
-                      fontSize: GlassConstants.fontSmall,
-                      color: AppTheme.getTextSecondary(context)),
-                ),
-              ),
-            const SizedBox(height: GlassConstants.spacingComfortable),
-            Text('评论',
-                style: TextStyle(
-                    fontSize: GlassConstants.fontControl,
-                    fontWeight: AppTypography.semibold,
-                    color: AppTheme.getDetailTextPrimary(context))),
-            const SizedBox(height: GlassConstants.spacingSmall),
-            TextField(
-              contextMenuBuilder: buildAppEditableTextContextMenu,
-              controller: _reviewController,
-              autofocus: true,
-              maxLines: 5,
-              style: TextStyle(
-                  fontSize: GlassConstants.fontControl,
-                  color: AppTheme.getDetailTextPrimary(context)),
-              decoration: InputDecoration(
-                hintText: '写下你的评论...',
-                hintStyle: TextStyle(
-                    color: AppTheme.getTextSecondary(context)
-                        .withValues(alpha: 0.5)),
-                filled: true,
-                fillColor: AppTheme.getInputFillColor(context),
-                border: OutlineInputBorder(
-                  borderRadius:
-                      BorderRadius.circular(GlassConstants.radiusSmall),
-                  borderSide:
-                      BorderSide(color: AppTheme.getBorderColor(context)),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius:
-                      BorderRadius.circular(GlassConstants.radiusSmall),
-                  borderSide:
-                      BorderSide(color: AppTheme.getBorderColor(context)),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius:
-                      BorderRadius.circular(GlassConstants.radiusSmall),
-                  borderSide:
-                      BorderSide(color: AppTheme.getPrimaryColor(context)),
-                ),
-                contentPadding:
-                    const EdgeInsets.all(GlassConstants.spacingCompact),
-              ),
-            ),
-            const SizedBox(height: GlassConstants.spacingLarge),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                TextButton.icon(
-                  onPressed: () {
-                    widget.onDelete();
-                    Navigator.of(context).pop();
-                  },
-                  icon: const Icon(Icons.delete_outline,
-                      size: GlassConstants.iconSmall,
-                      color: AppTheme.errorColor),
-                  label: const Text('删除',
-                      style: TextStyle(color: AppTheme.errorColor)),
-                ),
                 Row(
                   children: [
-                    TextButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: Text('取消',
-                          style: TextStyle(
-                              color: AppTheme.getTextSecondary(context))),
+                    Icon(Icons.comment_outlined,
+                        color: AppTheme.getPrimaryColor(context),
+                        size: GlassConstants.iconControl),
+                    const SizedBox(width: GlassConstants.spacingSmall),
+                    Expanded(
+                      child: Text(
+                        widget.game.title ?? '未命名游戏',
+                        style: AppTypography.dialogTitle(context),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    const SizedBox(width: GlassConstants.spacingCompact),
-                    ElevatedButton(
-                      onPressed: () {
-                        widget.onSave(_rating, _reviewController.text);
-                        Navigator.of(context).pop();
-                      },
-                      child: const Text('保存'),
+                    IconButton(
+                      icon: const Icon(Icons.close,
+                          size: GlassConstants.iconControl),
+                      tooltip: '关闭评论',
+                      onPressed:
+                          _busy ? null : () => Navigator.of(context).pop(),
                     ),
                   ],
                 ),
+                const SizedBox(height: GlassConstants.spacingComfortable),
+                Text('评分',
+                    style: TextStyle(
+                        fontSize: GlassConstants.fontControl,
+                        fontWeight: AppTypography.semibold,
+                        color: AppTheme.getDetailTextPrimary(context))),
+                const SizedBox(height: GlassConstants.spacingSmall),
+                RatingInput(
+                    value: _rating,
+                    onChanged: (value) {
+                      if (!_busy) setState(() => _rating = value);
+                    }),
+                if (_rating > 0)
+                  Padding(
+                    padding:
+                        const EdgeInsets.only(top: GlassConstants.spacingTiny),
+                    child: Text(
+                      _rating == _rating.roundToDouble()
+                          ? '${_rating.toInt()} / 5'
+                          : '$_rating / 5',
+                      style: TextStyle(
+                          fontSize: GlassConstants.fontSmall,
+                          color: AppTheme.getTextSecondary(context)),
+                    ),
+                  ),
+                const SizedBox(height: GlassConstants.spacingComfortable),
+                Text('评论',
+                    style: TextStyle(
+                        fontSize: GlassConstants.fontControl,
+                        fontWeight: AppTypography.semibold,
+                        color: AppTheme.getDetailTextPrimary(context))),
+                const SizedBox(height: GlassConstants.spacingSmall),
+                TextField(
+                  contextMenuBuilder: buildAppEditableTextContextMenu,
+                  controller: _reviewController,
+                  autofocus: true,
+                  readOnly: _busy,
+                  maxLines: 5,
+                  style: AppTypography.control(context),
+                  decoration:
+                      InputDecoration(hintText: '写下你的评论...', errorText: _error),
+                ),
+                const SizedBox(height: GlassConstants.spacingLarge),
+                Align(
+                    alignment: Alignment.centerRight,
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: GlassConstants.spacingSmall,
+                      runSpacing: GlassConstants.spacingSmall,
+                      children: [
+                        TextButton.icon(
+                          style: AppButtonStyles.muted(context),
+                          onPressed: _busy ? null : () => _submit(delete: true),
+                          icon: const Icon(Icons.delete_outline,
+                              size: GlassConstants.iconSmall,
+                              color: AppTheme.errorColor),
+                          label: const Text('删除',
+                              style: TextStyle(color: AppTheme.errorColor)),
+                        ),
+                        OutlinedButton(
+                          style: AppButtonStyles.outline(
+                              color: AppTheme.getTextSecondary(context)),
+                          onPressed:
+                              _busy ? null : () => Navigator.of(context).pop(),
+                          child: const Text('取消'),
+                        ),
+                        ElevatedButton(
+                          style: AppButtonStyles.solid(
+                              color: AppTheme.getPrimaryColor(context)),
+                          onPressed: _busy ? null : _submit,
+                          child: Text(_busy ? '处理中…' : '保存'),
+                        ),
+                      ],
+                    )),
               ],
             ),
-          ],
-        ),
-      ),
-    );
+          ),
+        ));
   }
 }
 

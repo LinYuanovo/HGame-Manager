@@ -1,11 +1,14 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/models/models.dart';
 import '../../../core/providers/providers.dart';
+import '../../../core/services/app_logger.dart';
 import '../../../core/utils/app_settings.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_control_row.dart';
+import '../../widgets/app_reorder_grid.dart';
 import '../../widgets/result_location.dart';
 import '../../widgets/app_dropdown.dart';
 import '../../widgets/tag_input_dialog.dart';
@@ -22,22 +25,32 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
     with SingleTickerProviderStateMixin {
   late AppTabController _tabController;
   final _searchController = TextEditingController();
+  final _searchFocus = <String, FocusNode>{
+    for (final type in [Tag.typeCustom, Tag.typeSeries]) type: FocusNode(),
+  };
   bool _isMultiSelectMode = false;
   final Set<int> _selectedTagIds = {};
+  final Map<int, String> _deleteErrors = {};
+  final Set<int> _missingTagIds = {};
+  bool _isDeleting = false;
+  bool _deleteDialogOpen = false;
   final Map<String, List<String>> _tagOrder = {};
   final Set<String> _manualTypes = {};
-  String? _dragType;
-  Tag? _draggingTag;
-  List<Tag>? _dragOrder;
-  List<int> _dragOriginIds = [];
-  final Map<String, GlobalKey> _gridKeys = {};
-  final Map<int, GlobalKey> _cardKeys = {};
   final _tagFocus = <int, FocusNode>{};
   int? _returnedTag;
   int _returnSequence = 0;
-  final Map<int, Offset> _shiftStarts = {};
-  final Map<int, Offset> _currentShift = {};
-  int _shiftTick = 0;
+  static const Set<String> _defaultSeries = {
+    'RPG',
+    'ADV',
+    'ACT',
+    'SLG',
+    'AVG',
+    'FPS',
+    'TPS'
+  };
+
+  bool _isDefaultSeries(Tag tag) =>
+      tag.type == Tag.typeSeries && _defaultSeries.contains(tag.name);
 
   @override
   void initState() {
@@ -98,142 +111,48 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
     return result;
   }
 
-  void _onDragStart(String type, List<Tag> visibleTags, Tag tag) {
-    setState(() {
-      _dragType = type;
-      _draggingTag = tag;
-      _dragOrder = List.of(visibleTags);
-      _dragOriginIds = visibleTags.map((tag) => tag.id ?? -1).toList();
-    });
-  }
-
-  /// 拖拽时按指针在网格中的位置实时计算插入点，两个方向灵敏度一致，
-  /// 拖过最后一张卡的中线即可排到最后。
-  void _onGridPointerMove(String type, Offset globalPosition) {
-    final dragged = _draggingTag;
-    final order = _dragOrder;
-    if (dragged == null || order == null || _dragType != type) return;
-    final gridContext = _gridKeys[type]?.currentContext;
-    final box = gridContext?.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize) return;
-    final local = box.globalToLocal(globalPosition);
-    const cross = 6;
-    const spacing = GlassConstants.spacingSmall;
-    const ratio = 2.5;
-    const paddingH = 16.0;
-    final cellWidth =
-        (box.size.width - paddingH * 2 - spacing * (cross - 1)) / cross;
-    if (cellWidth <= 0) return;
-    final cellHeight = cellWidth / ratio;
-    final col = ((local.dx - paddingH) / (cellWidth + spacing))
-        .floor()
-        .clamp(0, cross - 1);
-    final row = ((local.dy) / (cellHeight + spacing)).floor();
-    if (row < 0) return;
-    // 指针越过最后一张卡时直接排到末尾。
-    final rawIndex = row * cross + col;
-    var index = rawIndex >= order.length ? order.length : rawIndex;
-    if (rawIndex < order.length) {
-      final cellStartX = paddingH + col * (cellWidth + spacing);
-      if (local.dx - cellStartX > cellWidth / 2) index++;
+  void _commitVisibleOrder(String type, List<Tag> allTags,
+      List<Tag> visibleTags, List<Tag> reordered) {
+    final originalIds = visibleTags.map((tag) => tag.id).toSet();
+    if (visibleTags.length != reordered.length ||
+        !setEquals(originalIds, reordered.map((tag) => tag.id).toSet()) ||
+        listEquals(visibleTags.map((tag) => tag.id).toList(),
+            reordered.map((tag) => tag.id).toList())) {
+      return;
     }
-    final from = order.indexWhere((tag) => tag.id == dragged.id);
-    if (from < 0) return;
-    var to = index;
-    if (to > from) to--;
-    if (to == from) return;
-    // FLIP：先记录各卡片当前视觉位置，重排后反向偏移并动画归位。
-    final oldRects = _captureCardRects();
-    setState(() {
-      order.insert(to, order.removeAt(from));
-    });
-    WidgetsBinding.instance
-        .addPostFrameCallback((_) => _animateCardShifts(oldRects));
-  }
-
-  Map<int, Rect> _captureCardRects() {
-    final rects = <int, Rect>{};
-    for (final entry in _cardKeys.entries) {
-      final box = entry.value.currentContext?.findRenderObject() as RenderBox?;
-      if (box != null && box.hasSize && box.attached) {
-        // 叠加进行中的滑动偏移，取卡片的视觉位置而非布局位置。
-        final shift = _currentShift[entry.key] ?? Offset.zero;
-        rects[entry.key] = (box.localToGlobal(Offset.zero) + shift) & box.size;
-      }
-    }
-    return rects;
-  }
-
-  void _animateCardShifts(Map<int, Rect> oldRects) {
-    if (_dragOrder == null) return;
-    var changed = false;
-    for (final entry in _cardKeys.entries) {
-      final oldRect = oldRects[entry.key];
-      if (oldRect == null) continue;
-      final box = entry.value.currentContext?.findRenderObject() as RenderBox?;
-      if (box == null || !box.hasSize || !box.attached) continue;
-      final delta = oldRect.topLeft - box.localToGlobal(Offset.zero);
-      if (delta == Offset.zero) continue;
-      _shiftStarts[entry.key] = delta;
-      changed = true;
-    }
-    if (changed) {
-      setState(() => _shiftTick++);
-    }
-  }
-
-  void _endDrag(String type, List<Tag> allTags, List<Tag> visibleTags) {
-    final order = _dragOrder;
-    if (_dragType != type || order == null) return;
-    // 与拖拽前顺序比较，仅实际换位后才落库并切换为自定义排序。
-    var changed = order.length != _dragOriginIds.length;
-    if (!changed) {
-      for (var i = 0; i < order.length; i++) {
-        if (order[i].id != _dragOriginIds[i]) {
-          changed = true;
-          break;
-        }
-      }
-    }
-    // 松手即确认当前预览顺序。
-    final visibleIds = visibleTags.map((tag) => tag.id).toSet();
     var index = 0;
     final ids = allTags
-        .map((tag) => (visibleIds.contains(tag.id) ? order[index++].id : tag.id)
-            .toString())
+        .map((tag) =>
+            (originalIds.contains(tag.id) ? reordered[index++].id : tag.id)
+                .toString())
         .toList();
     setState(() {
-      if (changed) {
-        _tagOrder[type] = ids;
-        _manualTypes.add(type);
-      }
-      _dragType = null;
-      _draggingTag = null;
-      _dragOrder = null;
+      _tagOrder[type] = ids;
+      _manualTypes.add(type);
     });
-    if (changed) _saveTagOrders();
+    _saveTagOrders();
   }
 
-  /// 让位滑动动画：重排后从旧位置偏移滑到新位置。
-  Widget _buildShiftedChip(Tag tag) {
-    final shift = _shiftStarts[tag.id];
-    final chip = _buildTagChip(tag);
-    if (shift == null) return chip;
-    return TweenAnimationBuilder<Offset>(
-      key: ValueKey('shift-${tag.id}-$_shiftTick'),
-      tween: Tween(begin: shift, end: Offset.zero),
-      duration: AppMotion.duration(context, AppMotion.fast),
-      curve: AppMotion.curve,
-      onEnd: () {
-        _shiftStarts.remove(tag.id);
-        _currentShift[tag.id!] = Offset.zero;
-      },
-      builder: (context, offset, child) {
-        _currentShift[tag.id!] = offset;
-        return Transform.translate(offset: offset, child: child);
-      },
-      child: chip,
-    );
+  void _moveTag(Tag tag, int delta) {
+    final type = tag.type;
+    final provider =
+        type == Tag.typeCustom ? allTagsProvider : allSeriesProvider;
+    final allTags = ref.read(provider).value;
+    if (allTags == null) return;
+    final orderedTags = _sortTags(allTags, type);
+    final query = _searchController.text.trim().toLowerCase();
+    final visibleTags = orderedTags
+        .where((item) =>
+            query.isEmpty ||
+            (item.displayName ?? item.name).toLowerCase().contains(query))
+        .toList();
+    final from = visibleTags.indexWhere((item) => item.id == tag.id);
+    if (from < 0) return;
+    final to = (from + delta).clamp(0, visibleTags.length - 1);
+    if (to == from) return;
+    final reordered = List<Tag>.of(visibleTags);
+    reordered.insert(to, reordered.removeAt(from));
+    _commitVisibleOrder(type, orderedTags, visibleTags, reordered);
   }
 
   @override
@@ -242,6 +161,9 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
       focus.dispose();
     }
     _tabController.dispose();
+    for (final focus in _searchFocus.values) {
+      focus.dispose();
+    }
     _searchController.dispose();
     super.dispose();
   }
@@ -281,15 +203,6 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
     final tagsAsync = ref.watch(provider);
     return tagsAsync.when(
       data: (tags) {
-        if (tags.isEmpty) {
-          return EmptyStateWidget(
-            icon: type == Tag.typeCustom ? Icons.label : Icons.category,
-            message: type == Tag.typeCustom ? '暂无标签' : '暂无系列',
-            subMessage: type == Tag.typeCustom
-                ? '刮削游戏后自动生成标签'
-                : '系统预定义了 RPG、ADV 等系列，右键可管理自定义系列',
-          );
-        }
         final orderedTags = _sortTags(tags, type);
         final searchQuery = _searchController.text.trim().toLowerCase();
         final filteredTags = orderedTags
@@ -299,15 +212,6 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
                     .toLowerCase()
                     .contains(searchQuery))
             .toList();
-        // 拖拽过程中使用实时预览顺序，松手后落库。
-        final displayedTags =
-            (_dragType == type && _dragOrder != null && !_isMultiSelectMode)
-                ? _dragOrder!
-                : filteredTags;
-
-        // 计算总数量
-        final totalCount = displayedTags.length;
-
         return Column(
           children: [
             Padding(
@@ -316,6 +220,8 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
                 children: [
                   Expanded(
                     child: GlassSearchBar(
+                      key: ValueKey('category-search-$type'),
+                      focusNode: _searchFocus[type],
                       controller: _searchController,
                       hintText: type == Tag.typeCustom ? '搜索标签...' : '搜索系列...',
                       onChanged: (_) => setState(() {}),
@@ -350,16 +256,19 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
                   const SizedBox(width: GlassConstants.spacingSmall),
                   // 多选按钮
                   GestureDetector(
-                    onTap: () {
-                      setState(() {
-                        if (_isMultiSelectMode) {
-                          _isMultiSelectMode = false;
-                          _selectedTagIds.clear();
-                        } else {
-                          _isMultiSelectMode = true;
-                        }
-                      });
-                    },
+                    onTap: _isDeleting
+                        ? null
+                        : () {
+                            setState(() {
+                              if (_isMultiSelectMode) {
+                                _isMultiSelectMode = false;
+                                _selectedTagIds.clear();
+                                _deleteErrors.clear();
+                              } else {
+                                _isMultiSelectMode = true;
+                              }
+                            });
+                          },
                     child: Container(
                       padding:
                           const EdgeInsets.all(GlassConstants.spacingSmall),
@@ -413,20 +322,25 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
                     ),
                     const SizedBox(width: GlassConstants.spacingMedium),
                     GestureDetector(
-                      onTap: () => _deleteSelectedTags(),
-                      child: Text('删除选中',
+                      onTap: _isDeleting || _selectedTagIds.isEmpty
+                          ? null
+                          : _deleteSelectedTags,
+                      child: Text(_isDeleting ? '正在删除' : '删除选中',
                           style: TextStyle(
                               fontSize: GlassConstants.fontTitle,
                               color: AppTheme.errorColor)),
                     ),
                     const SizedBox(width: GlassConstants.spacingMedium),
                     GestureDetector(
-                      onTap: () {
-                        setState(() {
-                          _isMultiSelectMode = false;
-                          _selectedTagIds.clear();
-                        });
-                      },
+                      onTap: _isDeleting
+                          ? null
+                          : () {
+                              setState(() {
+                                _isMultiSelectMode = false;
+                                _selectedTagIds.clear();
+                                _deleteErrors.clear();
+                              });
+                            },
                       child: Text('取消选择',
                           style: TextStyle(
                               fontSize: GlassConstants.fontTitle,
@@ -435,56 +349,101 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
                   ],
                 ),
               ),
-            Expanded(
-              child: Listener(
-                onPointerMove: (event) =>
-                    _onGridPointerMove(type, event.position),
-                child: GridView.builder(
-                  key: _gridKeys.putIfAbsent(type, () => GlobalKey()),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: GlassConstants.spacingMedium),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 6,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 2.5,
-                  ),
-                  itemCount: totalCount,
-                  itemBuilder: (context, index) {
-                    final tag = displayedTags[index];
-                    if (_isMultiSelectMode || tag.id == null) {
-                      return _buildTagChip(tag);
-                    }
-                    return LayoutBuilder(
-                      builder: (context, constraints) => Draggable<Tag>(
-                        key: _cardKeys.putIfAbsent(tag.id!, () => GlobalKey()),
-                        data: tag,
-                        maxSimultaneousDrags: 1,
-                        onDragStarted: () =>
-                            _onDragStart(type, displayedTags, tag),
-                        onDragEnd: (_) =>
-                            _endDrag(type, orderedTags, displayedTags),
-                        feedback: Material(
-                          color: Colors.transparent,
-                          child: SizedBox(
-                            width: constraints.maxWidth,
-                            height: constraints.maxHeight,
-                            child: _buildTagChip(tag),
-                          ),
-                        ),
-                        childWhenDragging: Opacity(
-                          opacity: 0.35,
-                          child: _buildShiftedChip(tag),
-                        ),
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.grab,
-                          child: _buildShiftedChip(tag),
+            if (!_isMultiSelectMode)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  GlassConstants.spacingMedium,
+                  0,
+                  GlassConstants.spacingMedium,
+                  GlassConstants.spacingSmall,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.drag_indicator,
+                      size: GlassConstants.iconSmall,
+                      color: AppTheme.getTextSecondary(context),
+                    ),
+                    const SizedBox(width: GlassConstants.spacingSmall),
+                    Expanded(
+                      child: Text(
+                        '拖动排序；聚焦后按 Ctrl + 方向键，也可右键前移或后移',
+                        style: TextStyle(
+                          fontSize: GlassConstants.fontControl,
+                          color: AppTheme.getTextSecondary(context),
                         ),
                       ),
-                    );
-                  },
+                    ),
+                  ],
                 ),
               ),
+            Expanded(
+              child: filteredTags.isEmpty
+                  ? Semantics(
+                      liveRegion: true,
+                      label: tags.isEmpty
+                          ? (type == Tag.typeCustom ? '暂无标签' : '暂无系列')
+                          : '没有找到匹配的分类，可清除搜索后查看全部',
+                      child: EmptyStateWidget(
+                        icon: tags.isEmpty
+                            ? (type == Tag.typeCustom
+                                ? Icons.label
+                                : Icons.category)
+                            : Icons.search_off_outlined,
+                        message: tags.isEmpty
+                            ? (type == Tag.typeCustom ? '暂无标签' : '暂无系列')
+                            : '没有找到匹配的分类',
+                        subMessage: tags.isEmpty
+                            ? (type == Tag.typeCustom
+                                ? '可手动添加，也可在刮削游戏后生成标签'
+                                : '可直接添加自定义系列')
+                            : '当前搜索：${_searchController.text.trim()}',
+                        subMessageMaxLines: 2,
+                        action: tags.isEmpty
+                            ? null
+                            : TextButton.icon(
+                                onPressed: () {
+                                  _searchController.clear();
+                                  setState(() {});
+                                  _searchFocus[type]?.requestFocus();
+                                },
+                                icon: const Icon(Icons.clear),
+                                label: const Text('清除搜索'),
+                              ),
+                      ),
+                    )
+                  : filteredTags.any((tag) => tag.id == null)
+                      ? GridView.builder(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: GlassConstants.spacingMedium),
+                          gridDelegate:
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: LayoutConstants.categoryGridColumns,
+                            mainAxisSpacing: GlassConstants.spacingSmall,
+                            crossAxisSpacing: GlassConstants.spacingSmall,
+                            childAspectRatio:
+                                LayoutConstants.categoryTileAspect,
+                          ),
+                          itemCount: filteredTags.length,
+                          itemBuilder: (context, index) =>
+                              _buildTagChip(filteredTags[index]),
+                        )
+                      : AppReorderGrid<Tag>(
+                          items: filteredTags,
+                          itemId: (tag) => tag.id!,
+                          columns: LayoutConstants.categoryGridColumns,
+                          aspectRatio: LayoutConstants.categoryTileAspect,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: GlassConstants.spacingMedium),
+                          enabled: !_isMultiSelectMode,
+                          itemFocusNode: (tag) =>
+                              _tagFocus.putIfAbsent(tag.id!, () => FocusNode()),
+                          itemBuilder: (context, tag) => _buildTagChip(tag),
+                          feedbackBuilder: (context, tag) =>
+                              _buildTagChip(tag, feedback: true),
+                          onReorder: (reordered) => _commitVisibleOrder(
+                              type, orderedTags, filteredTags, reordered),
+                        ),
             ),
           ],
         );
@@ -492,22 +451,21 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
       loading: () => const AppSkeleton(
           layout: SkeletonLayout.tags, showToolbar: true, label: '正在加载分类'),
       error: (error, _) => AppLoadError(
-          message: '加载失败：$error', onRetry: () => ref.invalidate(provider)),
+          message: '分类列表加载失败，请重试。', onRetry: () => ref.invalidate(provider)),
     );
   }
 
-  Widget _buildTagChip(Tag tag) {
+  Widget _buildTagChip(Tag tag, {bool feedback = false}) {
     final isSelected = _selectedTagIds.contains(tag.id);
-    final titleAnchor =
-        tag.id == null || _isMultiSelectMode || _draggingTag != null
-            ? null
-            : (this, tag.id);
+    final titleAnchor = tag.id == null || _isMultiSelectMode || feedback
+        ? null
+        : (this, tag.id);
     Widget card = GestureDetector(
       onSecondaryTapUp: _isMultiSelectMode
           ? null
           : (details) => _showTagContextMenu(tag, details.globalPosition),
       child: GlassCard(
-        focusNode: tag.id != null && _draggingTag == null
+        focusNode: tag.id != null && !feedback
             ? _tagFocus.putIfAbsent(tag.id!, () => FocusNode())
             : null,
         padding: const EdgeInsets.symmetric(
@@ -515,6 +473,7 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
             vertical: GlassConstants.spacingSmall),
         onTap: () {
           if (_isMultiSelectMode) {
+            if (_isDeleting) return;
             setState(() {
               if (isSelected) {
                 _selectedTagIds.remove(tag.id);
@@ -571,6 +530,15 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
                       fontWeight: AppTypography.medium),
                 ),
               ),
+              if (_deleteErrors.containsKey(tag.id))
+                Tooltip(
+                  key: ValueKey('tag-delete-error-${tag.id}'),
+                  message: _deleteErrors[tag.id]!,
+                  child: Icon(Icons.error_outline,
+                      size: GlassConstants.iconSmall,
+                      color: AppTheme.errorColor,
+                      semanticLabel: _deleteErrors[tag.id]),
+                ),
               if (tag.gameCount > 0)
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -616,7 +584,7 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
         ),
       ),
     );
-    if (tag.id != null && _draggingTag == null) {
+    if (tag.id != null) {
       if (_returnedTag == tag.id)
         card = ResultLocation(
             key: ValueKey((tag.id, _returnSequence)), child: card);
@@ -624,8 +592,73 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
     return card;
   }
 
+  List<Tag> _selectedTags() {
+    return (ref.read(allTagsProvider).value ?? <Tag>[])
+        .followedBy(ref.read(allSeriesProvider).value ?? <Tag>[])
+        .where((tag) => _selectedTagIds.contains(tag.id))
+        .toList();
+  }
+
+  void _refreshTags() {
+    ref.invalidate(allTagsProvider);
+    ref.invalidate(allSeriesProvider);
+    ref.invalidate(favoriteTagsProvider);
+  }
+
+  Future<List<Tag>> _deleteTags(List<Tag> targets) async {
+    final tagRepo = ref.read(tagRepositoryProvider);
+    final failed = <Tag>[];
+    for (final tag in targets) {
+      try {
+        final deleted = await tagRepo.deleteTag(tag.id!);
+        if (deleted == 0) {
+          failed.add(tag);
+          _missingTagIds.add(tag.id!);
+          _deleteErrors[tag.id!] = '记录已不存在，请刷新后核对。';
+        } else {
+          _missingTagIds.remove(tag.id);
+          _deleteErrors.remove(tag.id);
+        }
+      } catch (error, stackTrace) {
+        failed.add(tag);
+        AppLogger.instance
+            .error('Categories', '删除分类失败（ID：${tag.id}）', error, stackTrace);
+        _deleteErrors[tag.id!] = '删除失败，请重试。';
+      }
+    }
+    return failed;
+  }
+
+  void _showDeletionResult(int successCount, int failureCount,
+      {int skippedCount = 0}) {
+    AppTheme.showGlassToast(context,
+        message: '分类删除完成：成功 $successCount 项'
+            '${failureCount > 0 ? '，失败 $failureCount 项' : ''}'
+            '${skippedCount > 0 ? '，跳过 $skippedCount 项' : ''}',
+        icon: failureCount == 0 ? Icons.check_circle : Icons.error_outline,
+        iconColor:
+            failureCount == 0 ? AppTheme.successColor : AppTheme.errorColor,
+        duration: const Duration(seconds: 4));
+    if (failureCount > 0) {
+      setState(() {});
+    }
+  }
+
   Future<void> _deleteSelectedTags() async {
-    if (_selectedTagIds.isEmpty) return;
+    if (_isDeleting || _deleteDialogOpen || _selectedTagIds.isEmpty) return;
+    _deleteDialogOpen = true;
+    setState(() => _isDeleting = true);
+    final targets = _selectedTags();
+    final removable = targets
+        .where(
+            (tag) => !_isDefaultSeries(tag) && !_missingTagIds.contains(tag.id))
+        .toList();
+    final skipped = targets.where(_isDefaultSeries).toList();
+    final missingCount = targets.length - removable.length - skipped.length;
+    if (targets.isEmpty) {
+      setState(() => _isDeleting = false);
+      return;
+    }
 
     final confirmed = await showGlassDialog<bool>(
       context: context,
@@ -637,8 +670,28 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
           children: [
             Text('删除选中', style: AppTypography.dialogTitle(context)),
             const SizedBox(height: GlassConstants.spacingCompact),
-            Text('确定要删除选中的 ${_selectedTagIds.length} 个标签/系列吗？',
+            Text('确定要删除选中的 ${removable.length} 个标签/系列吗？此操作不可撤销。',
                 style: TextStyle(color: AppTheme.getTextSecondary(context))),
+            const SizedBox(height: GlassConstants.spacingSmall),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 240),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final tag in removable)
+                      Text('• ${tag.displayName ?? tag.name}'),
+                    if (skipped.isNotEmpty)
+                      Text(
+                          '预设系列将跳过：${skipped.map((tag) => tag.name).join('、')}',
+                          style: TextStyle(color: AppTheme.warningColor)),
+                  ],
+                ),
+              ),
+            ),
+            if (missingCount > 0)
+              Text('$missingCount 项已不存在，本次不再提交删除；请刷新后核对。',
+                  style: TextStyle(color: AppTheme.warningColor)),
             const SizedBox(height: GlassConstants.spacingComfortable),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
@@ -649,7 +702,9 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
                 ),
                 const SizedBox(width: GlassConstants.spacingSmall),
                 ElevatedButton(
-                  onPressed: () => Navigator.pop(context, true),
+                  onPressed: removable.isEmpty
+                      ? null
+                      : () => Navigator.pop(context, true),
                   style: AppButtonStyles.solid(color: AppTheme.errorColor),
                   child: const Text('删除'),
                 ),
@@ -660,31 +715,29 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
       ),
     );
 
-    if (confirmed == true) {
-      final tagRepo = ref.read(tagRepositoryProvider);
-      for (final tagId in _selectedTagIds) {
-        await tagRepo.deleteTag(tagId);
-      }
-      ref.invalidate(allTagsProvider);
-      ref.invalidate(allSeriesProvider);
-      ref.invalidate(favoriteTagsProvider);
+    _deleteDialogOpen = false;
+    if (confirmed != true || !mounted) {
+      if (mounted) setState(() => _isDeleting = false);
+      return;
+    }
+    try {
+      final failed = await _deleteTags(removable);
       if (!mounted) return;
+      _refreshTags();
       setState(() {
-        _isMultiSelectMode = false;
-        _selectedTagIds.clear();
+        _selectedTagIds..retainAll(failed.map((tag) => tag.id).toSet());
+        if (_selectedTagIds.isEmpty) _isMultiSelectMode = false;
       });
-      if (mounted) {
-        AppTheme.showGlassToast(context,
-            message: '已删除 ${_selectedTagIds.length} 项');
-      }
+      _showDeletionResult(removable.length - failed.length, failed.length,
+          skippedCount: skipped.length);
+    } finally {
+      if (mounted) setState(() => _isDeleting = false);
     }
   }
 
   void _showTagContextMenu(Tag tag, Offset position) {
     // 默认系列类型不可右键操作
-    final defaultSeries = ['RPG', 'ADV', 'ACT', 'SLG', 'AVG', 'FPS', 'TPS'];
-    final isDefaultSeries =
-        tag.type == Tag.typeSeries && defaultSeries.contains(tag.name);
+    final isDefaultSeries = _isDefaultSeries(tag);
 
     AppTheme.showGlassMenu<String>(
       context: context,
@@ -726,6 +779,30 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
                           .withValues(alpha: 0.5))),
             ),
           ),
+        if (!_isMultiSelectMode) ...[
+          PopupMenuItem(
+            value: 'move-back',
+            key: ValueKey('tag-move-back-${tag.id}'),
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading:
+                  const Icon(Icons.arrow_back, size: GlassConstants.iconAction),
+              title: const Text('前移'),
+            ),
+          ),
+          PopupMenuItem(
+            value: 'move-forward',
+            key: ValueKey('tag-move-forward-${tag.id}'),
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.arrow_forward,
+                  size: GlassConstants.iconAction),
+              title: const Text('后移'),
+            ),
+          ),
+        ],
       ],
     ).then((value) {
       if (value == null) return;
@@ -734,7 +811,13 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
           _showEditTagDialog(tag);
           break;
         case 'delete':
-          _showDeleteTagConfirmDialog(tag);
+          if (!_isDeleting) _showDeleteTagConfirmDialog(tag);
+          break;
+        case 'move-back':
+          _moveTag(tag, -1);
+          break;
+        case 'move-forward':
+          _moveTag(tag, 1);
           break;
       }
     });
@@ -804,8 +887,11 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
     );
   }
 
-  void _showDeleteTagConfirmDialog(Tag tag) {
-    showGlassDialog(
+  Future<void> _showDeleteTagConfirmDialog(Tag tag) async {
+    if (_isDeleting || _deleteDialogOpen) return;
+    _deleteDialogOpen = true;
+    final missing = _missingTagIds.contains(tag.id);
+    final confirmed = await showGlassDialog<bool>(
       context: context,
       child: SizedBox(
         width: GlassConstants.dialogWidth,
@@ -818,24 +904,22 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
               Text(tag.type == Tag.typeCustom ? '删除标签' : '删除系列',
                   style: AppTypography.dialogTitle(context)),
               const SizedBox(height: GlassConstants.spacingCompact),
-              Text('确定要删除"${tag.displayName ?? tag.name}"吗？',
+              Text(
+                  missing
+                      ? '"${tag.displayName ?? tag.name}"已不存在，本次不再提交删除，请刷新后核对。'
+                      : '确定要删除"${tag.displayName ?? tag.name}"吗？此操作不可撤销。',
                   style: TextStyle(color: AppTheme.getTextSecondary(context))),
               const SizedBox(height: GlassConstants.spacingComfortable),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   TextButton(
-                      onPressed: () => Navigator.pop(context),
+                      onPressed: () => Navigator.pop(context, false),
                       child: const Text('取消')),
                   const SizedBox(width: GlassConstants.spacingSmall),
                   ElevatedButton(
-                    onPressed: () async {
-                      await ref.read(tagRepositoryProvider).deleteTag(tag.id!);
-                      ref.invalidate(allTagsProvider);
-                      ref.invalidate(allSeriesProvider);
-                      ref.invalidate(favoriteTagsProvider);
-                      Navigator.pop(context);
-                    },
+                    onPressed:
+                        missing ? null : () => Navigator.pop(context, true),
                     style: AppButtonStyles.solid(color: AppTheme.errorColor),
                     child: const Text('删除'),
                   ),
@@ -846,6 +930,26 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
         ),
       ),
     );
+    _deleteDialogOpen = false;
+    if (confirmed != true || !mounted) {
+      return;
+    }
+    setState(() => _isDeleting = true);
+    try {
+      final failed = await _deleteTags([tag]);
+      if (!mounted) return;
+      if (failed.isEmpty) _refreshTags();
+      _showDeletionResult(failed.isEmpty ? 1 : 0, failed.length);
+      if (failed.isNotEmpty) {
+        AppTheme.showGlassToast(context,
+            message: _deleteErrors[failed.single.id]!,
+            icon: Icons.error_outline,
+            iconColor: AppTheme.errorColor,
+            duration: const Duration(seconds: 4));
+      }
+    } finally {
+      if (mounted) setState(() => _isDeleting = false);
+    }
   }
 
   Future<void> _showAddTagDialog(String type) async {

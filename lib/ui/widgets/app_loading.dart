@@ -16,14 +16,32 @@ class AppLoadError extends StatelessWidget {
   Widget build(BuildContext context) => Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(GlassConstants.spacingMedium),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(message, textAlign: TextAlign.center),
-            const SizedBox(height: GlassConstants.spacingSmall),
-            OutlinedButton.icon(
-                onPressed: onRetry,
-                icon: const Icon(Icons.refresh),
-                label: const Text('重试')),
-          ]),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+                maxWidth: LayoutConstants.compactFormDialogWidth),
+            child: GlassContainer(
+              padding: const EdgeInsets.all(GlassConstants.spacingMedium),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.error_outline,
+                    size: GlassConstants.iconControl,
+                    color: AppTheme.errorColor),
+                const SizedBox(height: GlassConstants.spacingSmall),
+                Semantics(
+                    liveRegion: true,
+                    child: Text(message,
+                        style: AppTypography.control(context),
+                        textAlign: TextAlign.center)),
+                const SizedBox(height: GlassConstants.spacingSmall),
+                OutlinedButton.icon(
+                    style: AppButtonStyles.outline(
+                        color: AppTheme.getPrimaryColor(context)),
+                    onPressed: onRetry,
+                    icon: const Icon(Icons.refresh,
+                        size: GlassConstants.iconAction),
+                    label: const Text('重试')),
+              ]),
+            ),
+          ),
         ),
       );
 }

@@ -45,6 +45,9 @@ lib/
 │   │   ├── game_scanner_service.dart # 游戏扫描服务
 │   │   ├── game_move_service.dart # 目录搬运与数据库路径同步
 │   │   ├── scrape_apply_service.dart # 共享刮削处理
+│   │   ├── scrape_review_service.dart # 候选确认、自动保存与集中移动
+│   │   ├── game_tag_edit_service.dart # 资料、标签和同步改名
+│   │   ├── metadata_translation_service.dart # 元信息翻译与原文快照
 │   │   ├── database_backup_service.dart # 数据库快照与还原
 │   │   ├── backup_service.dart  # 游戏存档备份与还原
 │   │   ├── app_data_migration_service.dart # 应用数据迁移
@@ -77,6 +80,7 @@ lib/
 │   │   └── app_theme.dart       # 玻璃拟态主题和组件
 │   └── widgets/                 # 共享组件
 │       ├── game_list_widget.dart # 游戏列表组件
+│       ├── game_path_dialog.dart # 游戏移动与重新定位输入
 │       ├── sidebar_widget.dart  # 侧边栏组件
 │       └── title_bar_widget.dart # 标题栏组件
 └── scraper/                     # 网页抓取器
@@ -330,6 +334,14 @@ enum NavRoute {
 
 路由枚举还包含图标。七个内容页由 `AppRouter` 切换；「设置」通过侧边栏打开弹窗，游戏详情也是弹窗。
 
+启动检查、恢复更新与设置页手动更新共用应用级进度通知，其生命周期独立于页面和弹窗。`AppUpdateService` 先下载并检查解压后的程序文件，再通知界面、启动安装脚本；下载字节达到总量不触发安装。
+
+详情、图库和设置通过 `DraftExitGuard` 处理关闭、返回和遮罩：以各自的待提交值判断是否询问。`WindowController.runCloseIfAllowed` 先从内到外收集所有草稿的决定，再清理并关闭主窗；任一层选择继续编辑时保留所有草稿。整库导入和正在提交的表单会阻止关闭。
+
+`AppReorderGrid` 按图片路径或分类 ID 跟踪卡片。指针移动只更新网格预览；有效放下或键盘移位才把新顺序交给调用方。`ImageManagerDialog` 保持封面路径不变，在「保存」时才写图库；`CategoriesPage` 只替换完整序列中的可见槽位，并通过 `AppSettings.tagOrderKey` 保存对应类型的自定义顺序。取消、原位放下和越界按键不改变设置。
+
+`AppTheme.showGlassToast` 按 Flutter `Overlay` 维护一条当前提示。短状态保留最新一条，操作提示按到达顺序展示；排队时不计时。鼠标悬停或按钮聚焦会暂停计时，离开后重新计时。操作所属路由退出时移除提示，保存后产生的普通状态不会被弹窗关闭吞掉。列表加载失败用 `AppLoadError` 在原位置提供重试，不能用会消失的提示代替仍待处理的错误。
+
 ## 核心服务
 
 ### GameScannerService
@@ -338,7 +350,7 @@ enum NavRoute {
 - 批量写入数据库
 - 支持取消扫描
 - 增量扫描（跳过未修改游戏）
-- 普通游戏路径失效时保留原记录并标记「路径失效」；扫描恢复手动名称及自动名称，游戏库刷新扫描元数据，刮削中心另行扫描来源链接
+- 扫描写库时在事务内比对快照与当前路径所属的记录 ID，跳过已经移动或被占用的路径。普通游戏路径失效时保留原记录并提示重新定位；通关本体缺失时按登记路径维护元数据快照，展示用备份不回写为本体。游戏库刷新扫描元数据，刮削中心另行扫描来源链接。
 
 ### AppDataMigrationService / GameDataMigrationService
 - 前者在启动时查找旧安装数据，保留迁移备份；无权限的候选目录会跳过，迁移检查异常记录日志后继续启动
@@ -351,6 +363,8 @@ enum NavRoute {
 
 ### SavePathService
 - 自动扫描游戏存档位置
+- 已玩、通关页分别快照自己的 Provider 候选；`scanGameSavePaths` 将显式选择限制为候选交集，区分本体、仅备份、已有位置和新发现，按游戏 ID 写回。扫描过程中目录或已保存位置改变时，不用先前的探测结果覆盖它。
+- 首次升级和读取通关页共用 `ClearedGamePathUtils.isClearedMigrationPath` 推断旧记录：旧 `Cleared` 路径段或已配置的通关根目录才是依据；普通库的 `Backup` 路径段不等于通关。迁移不反向清除已标记的状态。
 - 基于 AppData\LocalLow 和 AppData\Local 目录
 - 智能识别游戏名（排除引擎 EXE）
 - 置信度评分排序
@@ -366,7 +380,7 @@ enum NavRoute {
 
 ### FolderRenameService / ClearedMetadataBackupService
 - 前者按可配置规则组合游戏 ID、厂商、系列、标题和版本，过滤非法目录名，并调用共享搬运服务
-- 后者保存通关游戏元数据，支持本体删除后的记录保留；详情页标题变更也会同步调整通关备份目录名
+- 后者保存通关游戏元数据，支持本体删除后的记录保留。`GameRepository.findBackupPathForGame` 的读路径允许旧备份近似匹配；修改路径要求备份有明确登记，或旧备份元数据标题精确匹配且没有其他记录占用。详情页保存标题后，`FolderRenameService.syncRelatedBackupName` 单独同步关联备份；即使文件夹名未变，也更新其名称元数据。`GameMoveService` 在事务内更新备份记录（如有）、本体的备份引用及元数据，写库失败时回滚该次备份搬运。
 
 ### Fan2dService
 - 2DFan 论坛存档搜索和下载
@@ -377,13 +391,13 @@ enum NavRoute {
 
 ### FolderTransferService
 - 游戏目录搬运（同卷 rename 快路径 / 跨卷 1MB 分块复制）
-- 进度回调（扫描 → 复制 → 校验 → 清理）、每文件失败重试（3 次退避）
+- 跨卷进度依次报告扫描、复制、校验、提交变更（有写库回调时）、清理和完成；同卷直接改名在改名前进入提交阶段。提交及清理不再接受取消。每文件复制失败仍按 3 次退避重试。
 - 完整性校验（文件数量 + 每文件大小 + 目录结构），失败或取消时清理目标、保留源
 - 目标目录已存在、与源互相包含、含符号链接时直接拒绝
 - 两阶段提交：校验通过后先调 `commit`（写库），再删除源；`commit` 失败时跨卷删除目标副本、同卷尝试 rename 回原名，回滚失败会报告文件实际位置
 
 ### GameMoveService
-- 列表右键的 `move_folder` 根据原目录是否存在，分别执行「移动文件夹」或「重新定位」。前者实际搬运文件，后者通过 `relocateGame` 只关联现有目录。详情编辑同步改名、刮削整理及通关移入/移回也复用路径服务。
+- 移动游戏文件夹共享入口（列表移动、详情修改路径、自动重命名、刮削整理、通关移入/移回共用）
 - 委托 FolderTransferService 完成搬运，写库作为 `commit` 在两阶段提交中执行：`GameRepository.moveGameRecords` 在同一 SQLite 事务中更新数据库路径、图片引用、启动器、存档路径与正文引用；metadata 写入或事务提交失败时回滚并还原原文件
 - 写库失败时尝试回滚，瞬时锁冲突自动重试 2 次；回滚未完成时报告文件实际位置和清理提示
 - 搬运失败/取消时数据库保持不变
@@ -395,6 +409,8 @@ enum NavRoute {
 - `DatabaseHelper.runMaintenance` 阻止新的数据库访问跨越替换阶段；文件系统与 SQLite 之间仍不具备断电原子性
 
 ### 列表封面
+
+详情的「管理图片」以路径标识封面。`GalleryDraftStore` 把本地或网络新增图片暂存在系统临时目录，确认时独占创建目标并复制；`GameRepository.setGameImages` 在同一 SQLite 事务提交顺序和封面索引。事务失败只回收本次发布的文件，草稿可重试；成功后才清理已移出的托管文件，保留外部图片、其他已登记图片和正文／本游戏元数据仍可能引用的图片。清理出错单独报告，不回滚已提交图集。
 - ListView/GridView 按需构建 `Image`，使用 Flutter 图片缓存管理生命周期
 - 默认保留原始分辨率；启用「节省封面内存」后按宽度 768 解码，原文件保持不变，详情媒体独立处理
 - 下载器写入及共享刮削发布同路径图片后同时失效原图和省内存缓存；列表以图片路径、图片记录 ID 和刷新状态更新组件
@@ -406,6 +422,7 @@ enum NavRoute {
 - 流程：syncTags 标签同步、downloadAndApplyImages 图片下载与引用重写、fixImageUrlsInMetadata 元数据修复、moveGameToSorted/organizeFolder 目录整理、applyScrapeResult 总编排
 - 共享图片处理通过 `confirmImageCleanup` 请求旧配图保留或删除选择；默认保留，保留时同步图库记录。五种适用入口复用旧配图确认弹窗，正文引用映射使用本次刮削的图片集合。
 - 图片默认并发 3；刮削中心抓取线程数可选 1–8；停止抓取后保留已取得的候选，确认前不写入刮削资料
+- `AppRouter` 首次访问后保留本次运行的 `ScraperPage`。切页禁用其焦点和动效，不销毁队列、日志或统计。需人工确认的批次留在结果入口；自动保存沿用共享保存链，只有站点验证和旧配图询问需要回到前台。后台完成通知通过同一侧栏路由返回。
 - `translateGameMetadata` 在图片本地化后、目录整理前统一翻译并持久化，URL 三入口与 Steam/DLsite 导入共用。
 - `requirePersistence` 用于批量确认：元数据或图片失败时恢复本次刮削字段、标签、图片及原文件；游玩时长等运行数据独立保留。
 
@@ -433,9 +450,11 @@ enum NavRoute {
 - 论坛自定义域名对旧 source_url 的自动重写（`resolveWithCustomDomain`）
 - 宽松但有限制的同站匹配：仅比较主域名（host 最后两段）首标签是否含站点品牌词
 - 访问来源/快速刮削/重新刮削/刮削中心入口统一调用
+- 详情成功保存新的非空来源并重读记录后，「立即刮削」复用 `_rescrapeGame`，不会关闭详情或另起批量扫描；确认/自动保存仍取该次任务的偏好。保存资料与后续抓取分别反馈。
 
 ### WebdavService
 - 游戏级 WebDAV 备份文件夹管理
+- `listBackups`、`listGameFolders`、`listGameBackups` 共享 PROPFIND 状态判断；正常空目录返回空集合，失败以分类错误传给设置页、单游戏云备份页或上传预检。单游戏子目录不存在和备份根目录首次创建分别处理。
 - 模糊匹配云端游戏文件夹（双向近似匹配+置信度）
 - 单独游戏存档的上传/下载/删除
 - 游戏库数据库、设置和可选图片备份，支持增量图片上传
@@ -477,8 +496,11 @@ enum NavRoute {
   - 置顶：默认 CTRL+2
   - 上滑/下滑：默认 CTRL+↑/↓（步长 300px）
 - 主窗口通过 `WindowController.invokeMethod` 转发 updateContent/scroll/togglePin/closeWindow/focus；子窗口关闭时回调 `guideWindowClosed`
+- `GuideInlineImage` 按游戏、图位和路径识别请求。可读取的图保留原比例和预览入口；失败仅影响该图位，用户重试时清除相应图片缓存，切换游戏后丢弃旧请求结果。
 
 ## UI 组件
+
+工具页通过 `ToolLaunchService` 按记录标识跟踪启动请求与实际进程退出码。服务在页面切换时保留，启动中和运行中的同一记录不会重复启动，其他工具可独立运行。修改路径或移除记录不终止外部进程；过期的退出回调不覆盖新的启动状态。
 
 ### 玻璃拟态组件
 - `GlassContainer` - 毛玻璃容器
@@ -487,6 +509,7 @@ enum NavRoute {
 - `GlassChip` - 标签芯片
 - `GlassAppBar` - 毛玻璃应用栏
 - `GlassSearchBar` - 搜索栏
+- `ReviewPreviewButton` - 详情评论入口。预览通过 `OverlayPortal` 相对按钮布局，避开窗口边缘；停留和移出宽限独立于进场动效。关闭预览、路由失活或组件卸载会释放计时器，评论保存或删除成功后同步当前详情记录。
 - `GlassTabBar` - 标签栏
 - `AppDropdown<T>` - 按选项实际内容定宽的选择菜单；鼠标点击定位，没有点击位置时菜单右边缘对齐选择框右边缘；支持键盘选择、滚动、窗口边界约束及圆角状态反馈
 - `AppControlRow` - 单行表单中输入框、选择框与按钮共用可见高度；紧凑行和普通行由 `AppControlMetrics` 按当前字体与文字缩放计算尺寸
@@ -494,6 +517,8 @@ enum NavRoute {
 
 ### 多选控制器
 - `MultiSelectController<T>` - 通用多选状态管理（支持全选、范围选择）
+- 游戏列表/海报的范围选择按过滤、排序后的同一集合计算；页内全选/反选与主动跨页选择分别保留。删除前快照目标，`GameBatchDeleteService` 区分文件、记录与黑名单的结果，页面逐项呈现；本地存档用 `BackupService.deleteBackup` 的返回值，分类按 SQLite 实际删除行数汇总。
+- 游戏与分类列表用原集合判断「库为空」，用过滤后的集合判断「无匹配」。清除过滤后把焦点还给对应的 `GlassSearchBar`。攻略搜索以已提交的「来源＋关键词」标识结果，草稿独立；旧请求不能覆盖较新的提交。刮削中心逐库汇总 `ScraperLibraryScanResult` 的条目、跳过数和读取失败，不从空列表反推扫描结果。
 
 ### 动画组件
 - `StaggeredItem` - 交错动画列表项
@@ -544,6 +569,11 @@ class GlassConstants {
 - 基于 JSON 文件的配置存储
 - 存储位置: `<exe_dir>/hgame_manager_data/settings.json`
 - 替代 SharedPreferences，保持数据本地化
+- 设置表单比较打开时的基线，只把更改过的键交给 `commitValues`。它与去抖自动保存、`flush`、窗口状态保存共用写入队列；先写同目录临时文件并替换原文件，成功才在内存发布表单值。写入失败向调用者报告，其他即时偏好仍保留。
+- 整理目录与通关目录按库配对。嵌套源库取最具体的根；源库和目标目录重叠时，只有所有候选都指向同一目标才搬运。
+- 标记通关通过通关根目录的 Windows 排他文件锁串行发布备份。`GameMoveService` 在同一数据库事务提交本体路径、通关状态和备份引用；提交前失败会回收本次创建的副本。
+- `GameMoveService.relocateGame` 使用数据库中的原本体路径核对游戏 ID；目标与任一记录明确关联的 `cleared_backup_path` 相同时，仍保留备份作为展示来源，不把它登记为游戏本体。
+- 对未登记备份路径的旧记录，重新定位也排除 `cleared_paths` 中的 `Backup` 和 `sorted_paths` 中的 `Cleared/Backup` 子树。没有有效的多库整理目录时才读取旧的 `sorted_path`。
 
 ### 配置项
 - `cover_memory_saving` - 封面节省内存模式，默认 false 使用原图分辨率；true 按 768px 宽解码，列表与海报共用。
@@ -565,8 +595,20 @@ class GlassConstants {
 - `game_list_sort_mode_games` / `game_list_sort_mode_played` / `game_list_sort_mode_cleared` - 游戏、已玩、通关页面各自的排序模式
 - `game_list_pagination_mode` - 游戏列表分页模式 ('paginated' | 'infiniteScroll')
 - `game_list_items_per_page` - 列表视图每页显示数量 (int, 3-20, 默认5)
+- `theme_mode` - 浅色或深色；`reduce_motion` - 减弱页面、弹窗及图片动效
+- `no_image_mode` - 无图模式；`double_click_launch` - 双击卡片启动游戏
+- `keep_played_in_games` / `favorite_first` - 已玩游戏保留在游戏库 / 收藏游戏优先
+- `scrape_mode_configs` / `rename_rules` - 五种入口的整理行为与文件夹命名规则
+- `scan_ignore_folders` / `game_blacklist` - 扫描忽略目录与游戏黑名单
+- `backup_images` / `poster_cover_aspect_ratio` - 备份包含图片 / 海报封面比例
+- `sidebar_config` / `context_menu_games` / `context_menu_played` - 侧边栏和两类游戏右键菜单
+- `auto_update_enabled` / `auto_update_frequency` / `last_successful_update_check` - 应用更新检查配置
+- `xpath_parsers` / `metadata_translation` - 自定义站点解析器与元信息翻译配置
+- `proxy_mode` / `proxy_url` / `proxy_test_url` - 网络代理模式、地址及测试目标；测试目标留空时使用 `https://www.google.com/`
+- `cookie_*` / `domain_*` / `webdav_*` - 站点凭据、自定义域名及 WebDAV 配置
 - `guide_window_hotkey_toggle` / `guide_window_hotkey_pin` / `guide_window_hotkey_scroll_up` / `guide_window_hotkey_scroll_down` - 攻略浮窗全局快捷键（HotKey JSON 格式）
-- 代理设置、Cookie 设置等
+
+设置分为「通用、管理、刮削、网络、备份、关于」。外观和部分通用开关立即保存；目录、刮削、网络与备份表单按页面底部「保存」提交。密钥、Cookie 等以本地 JSON 保存，不纳入源码或公开文档。
 
 ## 网页抓取器
 
