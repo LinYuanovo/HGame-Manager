@@ -154,6 +154,114 @@ void main() {
       await database.close();
     });
 
+    test('本地导出在同一目标卷发布并替换有效旧包', () async {
+      final databasePath = path.join(tempDir.path, 'library.db');
+      final settingsPath = path.join(tempDir.path, 'settings.json');
+      final outputPath = path.join(tempDir.path, 'backups', 'library.zip');
+      await File(settingsPath).writeAsString('{"theme":"dark"}');
+      final database = await _createDatabase(
+        databasePath,
+        gamePath: path.join(tempDir.path, 'game'),
+        title: 'Export target test',
+      );
+      final oldArchive = Archive()
+        ..addFile(ArchiveFile('old.txt', 3, [111, 108, 100]));
+      await Directory(path.dirname(outputPath)).create(recursive: true);
+      await File(outputPath).writeAsBytes(ZipEncoder().encode(oldArchive));
+
+      await DatabaseBackupWorkflowService().exportLocalBackup(
+        database: database,
+        databasePath: databasePath,
+        settingsPath: settingsPath,
+        outputPath: outputPath,
+        imageMode: BackupImageMode.none,
+        flushSettings: () async {},
+      );
+
+      final exported =
+          ZipDecoder().decodeBytes(await File(outputPath).readAsBytes());
+      expect(exported.files.map((file) => file.name),
+          containsAll(['database.db', 'settings.json']));
+      expect(exported.files.any((file) => file.name == 'old.txt'), isFalse);
+      await database.close();
+    });
+
+    test('本地导出制作失败时保留原有有效目标包', () async {
+      final databasePath = path.join(tempDir.path, 'library.db');
+      final settingsPath = path.join(tempDir.path, 'settings.json');
+      final outputPath = path.join(tempDir.path, 'existing.zip');
+      final imagePath = path.join(tempDir.path, 'missing-image.png');
+      final database = await _createDatabase(
+        databasePath,
+        gamePath: path.join(tempDir.path, 'game'),
+        title: 'Failed export test',
+        imagePath: imagePath,
+      );
+      final previousArchive = Archive()
+        ..addFile(ArchiveFile('keep.txt', 4, [107, 101, 101, 112]));
+      final previousBytes = ZipEncoder().encode(previousArchive);
+      await File(outputPath).writeAsBytes(previousBytes);
+
+      await expectLater(
+        DatabaseBackupWorkflowService().exportLocalBackup(
+          database: database,
+          databasePath: databasePath,
+          settingsPath: settingsPath,
+          outputPath: outputPath,
+          imageMode: BackupImageMode.full,
+          flushSettings: () async {},
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      expect(await File(outputPath).readAsBytes(), previousBytes);
+      final leftover = Directory(tempDir.path)
+          .listSync()
+          .whereType<Directory>()
+          .where((directory) =>
+              path.basename(directory.path).startsWith('.hgm-export-'));
+      expect(leftover, isEmpty);
+      await database.close();
+    });
+
+    test('本地导出拒绝数据库、SQLite sidecar、设置及设置备份路径', () async {
+      final databasePath = path.join(tempDir.path, 'library.db');
+      final settingsPath = path.join(tempDir.path, 'settings.json');
+      await File(settingsPath).writeAsString('{}');
+      await File('$settingsPath.bak').writeAsString('{}');
+      final database = await _createDatabase(
+        databasePath,
+        gamePath: path.join(tempDir.path, 'game'),
+        title: 'Protected export test',
+      );
+      final protectedPaths = [
+        databasePath,
+        path.join(tempDir.path, 'subdir', '..', 'library.db-wal'),
+        '$databasePath-shm',
+        '$databasePath-journal',
+        settingsPath,
+        '$settingsPath.bak',
+      ];
+
+      for (final outputPath in protectedPaths) {
+        await expectLater(
+          DatabaseBackupWorkflowService().exportLocalBackup(
+            database: database,
+            databasePath: databasePath,
+            settingsPath: settingsPath,
+            outputPath: outputPath,
+            imageMode: BackupImageMode.none,
+            flushSettings: () async {},
+          ),
+          throwsA(isA<FileSystemException>()),
+          reason: '拒绝覆盖受保护文件：${path.basename(outputPath)}',
+        );
+      }
+
+      expect(await _readGameTitle(databasePath), 'Protected export test');
+      await database.close();
+    });
+
     test('兼容纯数据库文件并保留现有设置', () async {
       final databasePath = path.join(tempDir.path, 'library.db');
       final importedPath = path.join(tempDir.path, 'imported.db');

@@ -3984,17 +3984,6 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
 
   Future<void> _exportLocalBackup() async {
     final dbPath = await DatabaseHelper.getDatabasePath();
-    final dbFile = File(dbPath);
-    if (!await dbFile.exists()) {
-      if (mounted) {
-        AppTheme.showGlassToast(context,
-            message: '数据库文件不存在',
-            icon: Icons.error_outline,
-            iconColor: AppTheme.errorColor);
-      }
-      return;
-    }
-
     final now = DateTime.now();
     final timestamp =
         '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
@@ -4007,44 +3996,14 @@ class _SettingsDialogContentState extends ConsumerState<SettingsDialogContent> {
     if (result == null) return;
 
     try {
-      final target = File(result);
-      final staging = await target.parent.createTemp('.hgm-export-');
-      var keepStaging = false;
-      try {
-        final pending =
-            File('${staging.path}${Platform.pathSeparator}backup.zip');
-        await DatabaseBackupWorkflowService().createArchiveFile(
-          database: await DatabaseHelper.database,
-          settingsPath: await AppPaths.settingsFile,
-          outputPath: pending.path,
-          imageMode:
-              _backupImages ? BackupImageMode.full : BackupImageMode.none,
-          flushSettings: ref.read(sharedPreferencesProvider).flush,
-        );
-        final previous =
-            File('${staging.path}${Platform.pathSeparator}previous.zip');
-        final hadPrevious = await target.exists();
-        if (hadPrevious) await target.rename(previous.path);
-        try {
-          await pending.rename(target.path);
-        } catch (_) {
-          if (hadPrevious && await previous.exists()) {
-            try {
-              await previous.rename(target.path);
-            } catch (error) {
-              keepStaging = true;
-              throw FileSystemException(
-                '导出发布失败，旧备份保留在 ${previous.path}：$error',
-              );
-            }
-          }
-          rethrow;
-        }
-      } finally {
-        if (!keepStaging && await staging.exists()) {
-          await staging.delete(recursive: true);
-        }
-      }
+      await DatabaseBackupWorkflowService().exportLocalBackup(
+        database: await DatabaseHelper.database,
+        databasePath: dbPath,
+        settingsPath: await AppPaths.settingsFile,
+        outputPath: result,
+        imageMode: _backupImages ? BackupImageMode.full : BackupImageMode.none,
+        flushSettings: ref.read(sharedPreferencesProvider).flush,
+      );
 
       if (mounted) {
         AppTheme.showGlassToast(context, message: '导出成功: $result');

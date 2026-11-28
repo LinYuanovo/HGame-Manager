@@ -31,6 +31,88 @@ class DatabaseBackupWorkflowService {
   })  : _imageService = imageService ?? BackupImageService(),
         _recordService = recordService ?? BackupImageRecordService();
 
+  Future<void> exportLocalBackup({
+    required Database database,
+    required String databasePath,
+    required String settingsPath,
+    required String outputPath,
+    required BackupImageMode imageMode,
+    required Future<void> Function() flushSettings,
+  }) async {
+    await _validateLocalExportTarget(
+      outputPath,
+      databasePath: databasePath,
+      settingsPath: settingsPath,
+    );
+
+    final target = File(path.absolute(outputPath));
+    await target.parent.create(recursive: true);
+    final staging = await target.parent.createTemp('.hgm-export-');
+    var keepStaging = false;
+    try {
+      final pending = File(path.join(staging.path, 'backup.zip'));
+      await createArchiveFile(
+        database: database,
+        settingsPath: settingsPath,
+        outputPath: pending.path,
+        imageMode: imageMode,
+        flushSettings: flushSettings,
+      );
+
+      final previous = File(path.join(staging.path, 'previous.zip'));
+      final hadPrevious = await target.exists();
+      if (hadPrevious) await target.rename(previous.path);
+      try {
+        await pending.rename(target.path);
+      } catch (_) {
+        if (hadPrevious && await previous.exists()) {
+          try {
+            await previous.rename(target.path);
+          } catch (error) {
+            keepStaging = true;
+            throw FileSystemException(
+              '导出发布失败，旧备份保留在 ${previous.path}：$error',
+            );
+          }
+        }
+        rethrow;
+      }
+    } finally {
+      if (!keepStaging && await staging.exists()) {
+        await staging.delete(recursive: true);
+      }
+    }
+  }
+
+  Future<void> _validateLocalExportTarget(
+    String outputPath, {
+    required String databasePath,
+    required String settingsPath,
+  }) async {
+    final target = path.canonicalize(path.absolute(outputPath));
+    final protectedPaths = [
+      databasePath,
+      '$databasePath-wal',
+      '$databasePath-shm',
+      '$databasePath-journal',
+      settingsPath,
+      '$settingsPath.bak',
+    ];
+    for (final protectedPath in protectedPaths) {
+      final protected = path.canonicalize(path.absolute(protectedPath));
+      if (path.equals(target, protected)) {
+        throw const FileSystemException('导出位置不能覆盖数据库、设置或其备份文件');
+      }
+      if (await FileSystemEntity.type(outputPath, followLinks: false) !=
+              FileSystemEntityType.notFound &&
+          await FileSystemEntity.type(protectedPath, followLinks: false) !=
+              FileSystemEntityType.notFound &&
+          await FileSystemEntity.identical(outputPath, protectedPath)) {
+        throw const FileSystemException('导出位置指向数据库、设置或其备份文件');
+      }
+    }
+  }
+
   Future<List<BackupImageAsset>> createArchiveFile({
     required Database database,
     required String settingsPath,
