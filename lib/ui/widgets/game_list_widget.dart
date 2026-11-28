@@ -24,6 +24,7 @@ import '../../../core/utils/app_settings.dart';
 import 'multi_select_controller.dart';
 import 'game_batch_delete_dialog.dart';
 import 'game_list_action_dialogs.dart';
+import 'game_list_play_info.dart';
 import 'game_path_dialog.dart';
 import 'folder_move_progress_dialog.dart';
 import 'picture_motion.dart';
@@ -1660,7 +1661,7 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                 const SizedBox(width: GlassConstants.spacingCompact),
                 _buildFavoriteButton(game),
                 const SizedBox(width: GlassConstants.spacingSmall),
-                _buildPlayInfo(game),
+                GameListPlayInfo(game: game),
               ],
             ),
           ),
@@ -2134,37 +2135,6 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                 ? AppTheme.getFavoriteColor(context)
                 : AppTheme.getTextSecondary(context).withValues(alpha: 0.4),
           )),
-    );
-  }
-
-  Widget _buildPlayInfo(Game game) {
-    String infoText;
-    if (game.isPlayed) {
-      infoText = '已玩 ${game.playCount}次';
-    } else {
-      infoText = '未游玩';
-    }
-
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        Text(infoText,
-            style: TextStyle(
-                fontSize: GlassConstants.fontBody,
-                color: game.isPlayed
-                    ? AppTheme.successColor
-                    : AppTheme.getTextSecondary(context)
-                        .withValues(alpha: 0.5))),
-        if (game.lastPlayedTime != null) ...[
-          const SizedBox(height: GlassConstants.spacingMicro),
-          Text(_formatDate(game.lastPlayedTime!),
-              style: TextStyle(
-                  fontSize: GlassConstants.fontBody,
-                  color: AppTheme.getTextSecondary(context)
-                      .withValues(alpha: 0.4))),
-        ],
-      ],
     );
   }
 
@@ -2792,10 +2762,6 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
 
   String _formatPath(String path) {
     return path.replaceAll('\\', '/');
-  }
-
-  String _formatDate(DateTime date) {
-    return '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
   }
 
   Future<void> _markAsCleared(Game game) async {
