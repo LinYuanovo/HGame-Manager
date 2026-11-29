@@ -137,8 +137,7 @@ void main() {
       },
     );
 
-    expect(
-        await AppSettings.getSortedPathForGame(r'E:\Shared\Demo'), isEmpty);
+    expect(await AppSettings.getSortedPathForGame(r'E:\Shared\Demo'), isEmpty);
     expect(await AppSettings.getClearedPathForGame(r'E:\Shared\Demo'), isEmpty);
 
     await loadSettings(
@@ -152,11 +151,9 @@ void main() {
       },
     );
 
-    expect(
-        await AppSettings.getSortedPathForGame(r'E:\Archive\Nested\Demo'),
+    expect(await AppSettings.getSortedPathForGame(r'E:\Archive\Nested\Demo'),
         isEmpty);
-    expect(
-        await AppSettings.getClearedPathForGame(r'E:\Archive\Nested\Demo'),
+    expect(await AppSettings.getClearedPathForGame(r'E:\Archive\Nested\Demo'),
         isEmpty);
   });
 
@@ -178,7 +175,6 @@ void main() {
         r'E:\FinishedB');
     expect(await AppSettings.getClearedPathForGame(r'D:\Sorted\Sub\Demo'),
         isEmpty);
-    expect(
-        await AppSettings.getClearedPathForGame(r'D:\Sorted\Demo'), isEmpty);
+    expect(await AppSettings.getClearedPathForGame(r'D:\Sorted\Demo'), isEmpty);
   });
 }
