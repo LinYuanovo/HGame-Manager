@@ -49,6 +49,7 @@ import '../../../core/utils/backup_image_reference_resolver.dart';
 import '../../../core/utils/game_data_paths.dart';
 import '../../../core/utils/media_reference_parser.dart';
 import '../../widgets/image_manager_dialog.dart';
+import '../../widgets/app_control_row.dart';
 import '../../widgets/picture_motion.dart';
 import '../../widgets/review_preview_button.dart';
 import '../../widgets/result_location.dart';
@@ -4427,21 +4428,48 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
                             .copyWith(color: AppTheme.errorColor))))
           else
             const Spacer(),
-          TextButton.icon(
-            key: const ValueKey('detail-cancel-button'),
-            onPressed: _isSavingTags ? null : _cancelEditing,
-            icon: const Icon(Icons.close, size: GlassConstants.iconAction),
-            label: const Text('取消'),
-            style: AppButtonStyles.muted(context),
-          ),
-          const SizedBox(width: GlassConstants.spacingCompact),
-          ElevatedButton.icon(
-            key: const ValueKey('detail-save-button'),
-            onPressed: _isSavingTags || _titleController.text.trim().isEmpty
-                ? null
-                : _saveChanges,
-            icon: const Icon(Icons.save, size: GlassConstants.iconAction),
-            label: Text(_isSavingTags ? '正在保存' : '保存修改'),
+          AppControlRow(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextButton.icon(
+                key: const ValueKey('detail-cancel-button'),
+                onPressed: _isSavingTags ? null : _cancelEditing,
+                icon: const Icon(Icons.close, size: GlassConstants.iconAction),
+                label: const Text('取消'),
+                style: AppButtonStyles.muted(context).copyWith(
+                  minimumSize: const WidgetStatePropertyAll(Size.zero),
+                  padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(
+                      horizontal: GlassConstants.spacingCompact)),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape:
+                      const WidgetStatePropertyAll(AppButtonStyles.actionShape),
+                ),
+              ),
+              const SizedBox(width: GlassConstants.spacingCompact),
+              if (_gameDirectoryExists) ...[
+                OutlinedButton.icon(
+                  key: const ValueKey('detail-save-and-rename-button'),
+                  onPressed:
+                      _isSavingTags || _titleController.text.trim().isEmpty
+                          ? null
+                          : () => _saveChanges(renameFolder: true),
+                  icon: const Icon(Icons.drive_file_rename_outline,
+                      size: GlassConstants.iconAction),
+                  label: const Text('保存并重命名'),
+                  style: AppButtonStyles.outline(
+                      color: AppTheme.getPrimaryColor(context)),
+                ),
+                const SizedBox(width: GlassConstants.spacingCompact),
+              ],
+              ElevatedButton.icon(
+                key: const ValueKey('detail-save-button'),
+                onPressed: _isSavingTags || _titleController.text.trim().isEmpty
+                    ? null
+                    : _saveChanges,
+                icon: const Icon(Icons.save, size: GlassConstants.iconAction),
+                label: Text(_isSavingTags ? '正在保存' : '保存修改'),
+              ),
+            ],
           ),
         ],
       ),
@@ -4502,7 +4530,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
     ]);
   }
 
-  Future<void> _saveChanges() async {
+  Future<void> _saveChanges({bool renameFolder = false}) async {
     if (_isSavingTags || _titleController.text.trim().isEmpty) return;
     setState(() {
       _isSavingTags = true;
@@ -4583,7 +4611,8 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
         }
       }
       String? destinationPath;
-      if (_syncRenameFolder && titleChanged && _gameDirectoryExists) {
+      if (_gameDirectoryExists &&
+          (renameFolder || (_syncRenameFolder && titleChanged))) {
         final name = FolderRenameService.buildNameFromRules(
             await _renameRules, updatedGame);
         FolderRenameService.validateFolderName(name);
