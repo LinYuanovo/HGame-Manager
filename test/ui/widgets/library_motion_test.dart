@@ -9,6 +9,7 @@ import 'package:hgame_manager/core/utils/app_settings.dart';
 import 'package:hgame_manager/core/repositories/game_repository.dart';
 import 'package:hgame_manager/ui/widgets/multi_select_controller.dart';
 import 'package:hgame_manager/ui/pages/categories/tag_games_page.dart';
+import 'package:hgame_manager/ui/theme/app_theme.dart';
 import 'package:hgame_manager/ui/widgets/game_list_widget.dart';
 
 class _LibrarySettings extends Fake implements AppSettings {
@@ -138,6 +139,95 @@ void main() {
           ])))));
       await tester.pumpAndSettle();
       expect(find.text('V2.0'), findsOneWidget);
+    });
+  }
+
+  testWidgets('列表视图长版本号保持左右留白对称', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1150, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final settings = _LibrarySettings();
+    settings.strings['game_list_view_mode'] = 'list';
+    const longVersion = 'V2.0.15-Final-Remastered-Deluxe-Edition';
+    await tester.pumpWidget(ProviderScope(
+        overrides: [sharedPreferencesProvider.overrideWithValue(settings)],
+        child: MaterialApp(
+            home: Scaffold(
+                body: GameListWidget(games: [
+          Game(id: 1, path: 'long-list', title: '长版本列表', version: longVersion)
+        ])))));
+    await tester.pumpAndSettle();
+    final versionText = find.text(longVersion);
+    final cover =
+        find.ancestor(of: versionText, matching: find.byType(ClipRRect)).first;
+    final badge =
+        find.ancestor(of: versionText, matching: find.byType(Container)).first;
+    final coverRect = tester.getRect(cover);
+    final badgeRect = tester.getRect(badge);
+    expect(
+        badgeRect.left,
+        greaterThanOrEqualTo(
+            coverRect.left + GlassConstants.spacingTiny - 0.5));
+    expect(badgeRect.right,
+        lessThanOrEqualTo(coverRect.right - GlassConstants.spacingTiny + 0.5));
+    expect(badgeRect.bottom,
+        lessThanOrEqualTo(coverRect.bottom - GlassConstants.spacingTiny + 0.5));
+  });
+
+  for (final columns in [4, 8]) {
+    testWidgets('海报视图 $columns 列下评分与长版本号并排不重叠且不溢出', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1150, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final settings = _LibrarySettings();
+      settings.strings['game_list_view_mode'] = 'poster';
+      const longVersion = 'V2.1.0-Deluxe-Final-Remastered';
+      await tester.pumpWidget(ProviderScope(
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(settings),
+            isFixedColumnCountProvider.overrideWith((ref) => true),
+            fixedColumnCountProvider.overrideWith((ref) => columns),
+          ],
+          child: MaterialApp(
+              home: Scaffold(
+                  body: GameListWidget(games: [
+            Game(
+              id: 1,
+              path: 'rated-versioned',
+              title: '评分版本游戏',
+              version: longVersion,
+              rating: 4.5,
+            )
+          ])))));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final versionText = find.text(longVersion);
+      final cover = find
+          .ancestor(of: versionText, matching: find.byType(ClipRRect))
+          .first;
+      final badge = find
+          .ancestor(of: versionText, matching: find.byType(Container))
+          .first;
+      final rating = find
+          .ancestor(
+              of: find
+                  .descendant(of: cover, matching: find.byIcon(Icons.star))
+                  .first,
+              matching: find.byType(Container))
+          .first;
+      final coverRect = tester.getRect(cover);
+      final badgeRect = tester.getRect(badge);
+      final ratingRect = tester.getRect(rating);
+      expect(
+          ratingRect.left,
+          greaterThanOrEqualTo(
+              coverRect.left + GlassConstants.spacingSmall - 0.5));
+      expect(
+          badgeRect.right,
+          lessThanOrEqualTo(
+              coverRect.right - GlassConstants.spacingSmall + 0.5));
+      expect(
+          badgeRect.left,
+          greaterThanOrEqualTo(
+              ratingRect.right + GlassConstants.spacingTiny - 0.5));
     });
   }
 

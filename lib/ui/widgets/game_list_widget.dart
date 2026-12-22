@@ -1554,7 +1554,18 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                             borderRadius: BorderRadius.circular(
                                 GlassConstants.radiusSmall)),
                         if (game.version?.trim().isNotEmpty == true)
-                          _buildVersionBadge(game, poster: false),
+                          Positioned(
+                            left: GlassConstants.spacingTiny,
+                            right: GlassConstants.spacingTiny,
+                            bottom: GlassConstants.spacingTiny,
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: _buildVersionBadge(
+                                game.version!.trim(),
+                                poster: false,
+                              ),
+                            ),
+                          ),
                         if (game.isCleared)
                           _buildClearedBadges(isBackupOnly, poster: false)
                         else if (game.isPlayed &&
@@ -1811,8 +1822,6 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           borderRadius: BorderRadius.vertical(
                               top:
                                   Radius.circular(GlassConstants.radiusLarge))),
-                      if (game.version?.trim().isNotEmpty == true)
-                        _buildVersionBadge(game, poster: true),
                       if (game.isCleared)
                         _buildClearedBadges(isBackupOnly, poster: true)
                       else if (game.isPlayed &&
@@ -1886,42 +1895,9 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           ),
                         ),
                       ),
-                      if (game.rating > 0)
-                        Positioned(
-                          bottom: 8,
-                          left: 8,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: GlassConstants.spacingTight,
-                                vertical: GlassConstants.spacingTiny),
-                            decoration: BoxDecoration(
-                              color: AppTheme.getOverlayColor(context)
-                                  .withValues(alpha: 0.7),
-                              borderRadius: BorderRadius.circular(
-                                  GlassConstants.radiusCompact),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: List.generate(5, (index) {
-                                final starValue = index + 1;
-                                if (game.rating >= starValue) {
-                                  return Icon(Icons.star,
-                                      size: GlassConstants.iconControl,
-                                      color: AppTheme.getStarColor(context));
-                                } else if (game.rating >= starValue - 0.5) {
-                                  return Icon(Icons.star_half,
-                                      size: GlassConstants.iconControl,
-                                      color: AppTheme.getStarColor(context));
-                                } else {
-                                  return Icon(Icons.star_border,
-                                      size: GlassConstants.iconControl,
-                                      color: AppTheme.getSurfaceColor(context)
-                                          .withValues(alpha: 0.5));
-                                }
-                              }),
-                            ),
-                          ),
-                        ),
+                      if (game.rating > 0 ||
+                          game.version?.trim().isNotEmpty == true)
+                        _buildPosterBottomBadges(game),
                     ],
                   ),
                 ),
@@ -2016,44 +1992,115 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
         ));
   }
 
-  Widget _buildVersionBadge(Game game, {required bool poster}) {
-    final version = game.version!.trim();
+  Widget _buildPosterBottomBadges(Game game) {
+    final hasRating = game.rating > 0;
+    final version = game.version?.trim() ?? '';
+    final hasVersion = version.isNotEmpty;
     return Positioned(
-      right: poster ? GlassConstants.spacingSmall : GlassConstants.spacingTiny,
-      bottom: poster ? GlassConstants.spacingSmall : GlassConstants.spacingTiny,
-      left: 0,
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: poster
-                ? GlassConstants.spacingTight
-                : GlassConstants.spacingMicro,
-            vertical: GlassConstants.spacingMicro,
-          ),
-          decoration: BoxDecoration(
-            color: AppTheme.getPrimaryColor(context).withValues(alpha: 0.82),
-            borderRadius: BorderRadius.circular(poster
-                ? GlassConstants.radiusCompact
-                : GlassConstants.radiusTiny),
-            border: Border.all(
-              color:
-                  AppTheme.getBorderLightColor(context).withValues(alpha: 0.2),
-              width: GlassConstants.spacingHairline,
-            ),
-          ),
-          child: Text(
-            version,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: poster
-                  ? GlassConstants.fontControl
-                  : GlassConstants.fontSmall,
-              color: AppTheme.getOnPrimaryColor(context),
-              fontWeight: AppTypography.medium,
-            ),
-          ),
+      left: GlassConstants.spacingSmall,
+      right: GlassConstants.spacingSmall,
+      bottom: GlassConstants.spacingSmall,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (!hasRating) {
+            return Align(
+              alignment: Alignment.centerRight,
+              child: _buildVersionBadge(version, poster: true),
+            );
+          }
+          if (!hasVersion) {
+            return Align(
+              alignment: Alignment.centerLeft,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: _buildRatingBadge(game.rating),
+              ),
+            );
+          }
+          final maxRatingWidth = (constraints.maxWidth * 0.65)
+              .clamp(0.0, constraints.maxWidth)
+              .toDouble();
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxRatingWidth),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: _buildRatingBadge(game.rating),
+                ),
+              ),
+              const SizedBox(width: GlassConstants.spacingTiny),
+              Flexible(
+                child: _buildVersionBadge(version, poster: true),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildRatingBadge(double rating) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+          horizontal: GlassConstants.spacingTight,
+          vertical: GlassConstants.spacingTiny),
+      decoration: BoxDecoration(
+        color: AppTheme.getOverlayColor(context).withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(GlassConstants.radiusCompact),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: List.generate(5, (index) {
+          final starValue = index + 1;
+          if (rating >= starValue) {
+            return Icon(Icons.star,
+                size: GlassConstants.iconControl,
+                color: AppTheme.getStarColor(context));
+          } else if (rating >= starValue - 0.5) {
+            return Icon(Icons.star_half,
+                size: GlassConstants.iconControl,
+                color: AppTheme.getStarColor(context));
+          } else {
+            return Icon(Icons.star_border,
+                size: GlassConstants.iconControl,
+                color:
+                    AppTheme.getSurfaceColor(context).withValues(alpha: 0.5));
+          }
+        }),
+      ),
+    );
+  }
+
+  Widget _buildVersionBadge(String version, {required bool poster}) {
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal:
+            poster ? GlassConstants.spacingTight : GlassConstants.spacingMicro,
+        vertical: GlassConstants.spacingMicro,
+      ),
+      decoration: BoxDecoration(
+        color: AppTheme.getPrimaryColor(context).withValues(alpha: 0.82),
+        borderRadius: BorderRadius.circular(
+            poster ? GlassConstants.radiusCompact : GlassConstants.radiusTiny),
+        border: Border.all(
+          color: AppTheme.getBorderLightColor(context).withValues(alpha: 0.2),
+          width: GlassConstants.spacingHairline,
+        ),
+      ),
+      child: Text(
+        version,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize:
+              poster ? GlassConstants.fontControl : GlassConstants.fontSmall,
+          color: AppTheme.getOnPrimaryColor(context),
+          fontWeight: AppTypography.medium,
         ),
       ),
     );

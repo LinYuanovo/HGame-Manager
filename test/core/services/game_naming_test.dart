@@ -431,6 +431,51 @@ void main() {
         'V2.0');
   }, skip: !Platform.isWindows);
 
+  test('清空版本号保存并重命名后同步清理元数据且重扫不带回旧值', () async {
+    final game = await createGame();
+    final withVersion = game.copyWith(version: 'V2.0');
+    final rename = FolderRenameService(gameRepository: repository);
+    final withVersionPath = path.join(
+        temporary.path, (await rename.buildNewFolderName(withVersion))!);
+    final savedWithVersion =
+        (await GameTagEditService(repository: repository).saveDetails(
+      previous: game,
+      edited: withVersion,
+      tags: withVersion.tags,
+      metadataChanges: const {'version': 'V2.0'},
+      destinationPath: withVersionPath,
+      sourceUrl: withVersion.sourceUrl,
+      missingOriginalPath: null,
+    ))
+            .saved;
+
+    final cleared = savedWithVersion.copyWith(version: null);
+    final clearedPath =
+        path.join(temporary.path, (await rename.buildNewFolderName(cleared))!);
+    final clearedResult =
+        await GameTagEditService(repository: repository).saveDetails(
+      previous: savedWithVersion,
+      edited: cleared,
+      tags: cleared.tags,
+      metadataChanges: const {'version': null},
+      destinationPath: clearedPath,
+      sourceUrl: cleared.sourceUrl,
+      missingOriginalPath: null,
+    );
+
+    expect(clearedResult.saved.path, clearedPath);
+    expect(clearedResult.saved.version, isNull);
+    expect(await Directory(clearedPath).exists(), isTrue);
+    expect(
+        jsonDecode(await GameDataPaths.metadataFile(clearedPath)
+            .readAsString())['version'],
+        isNull);
+
+    await GameScannerService(gameRepository: repository)
+        .scanGameLibrary(temporary.path);
+    expect((await repository.getGameById(game.id!))?.version, isNull);
+  }, skip: !Platform.isWindows);
+
   test('重新添加已有元数据的目录时保留手动名称', () async {
     final game = await createGame();
     await GameTagEditService(repository: repository).saveTags(
