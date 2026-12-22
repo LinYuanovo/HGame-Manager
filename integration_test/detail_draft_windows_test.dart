@@ -17,6 +17,7 @@ import 'package:hgame_manager/core/services/game_data_migration_service.dart';
 import 'package:hgame_manager/core/utils/app_paths.dart';
 import 'package:hgame_manager/core/utils/app_settings.dart';
 import 'package:hgame_manager/ui/pages/games/game_detail_page.dart';
+import 'package:hgame_manager/ui/theme/app_theme.dart';
 import 'package:hgame_manager/ui/widgets/picture_motion.dart';
 import 'package:hgame_manager/ui/widgets/tag_input_dialog.dart';
 import 'package:hgame_manager/ui/controllers/window_controller.dart';
@@ -98,7 +99,9 @@ void main() {
   tearDown(() => TestWidgetsFlutterBinding.instance.testTextInput.unregister());
 
   Future<({GameRepository repository, int id})> pumpDetail(WidgetTester tester,
-      {bool withImage = false, _DelayedMigration? migration}) async {
+      {bool withImage = false,
+      _DelayedMigration? migration,
+      ThemeData? theme}) async {
     final temporary =
         await Directory.systemTemp.createTemp('hgm_detail_draft_');
     AppPaths.overrideRootDirForTesting(path.join(temporary.path, 'app-data'));
@@ -138,6 +141,7 @@ void main() {
     }
     await tester.binding.setSurfaceSize(const Size(1280, 900));
     final host = MaterialApp(
+      theme: theme,
       home: Scaffold(
         body: Builder(
           builder: (context) => TextButton(
@@ -320,6 +324,52 @@ void main() {
             .map((tag) => tag.name),
         contains('合成标签'));
   });
+
+  testWidgets('版本修改可保存并按规则重命名目录', (tester) async {
+    final fixture = await pumpDetail(tester);
+    final before = (await fixture.repository.getGameById(fixture.id))!;
+    await tester.tap(find.byTooltip('编辑'));
+    await tester.pumpAndSettle();
+    await _typeIn(
+        tester, find.byKey(const ValueKey('detail-version-field')), '已写入版本');
+    await tester
+        .tap(find.byKey(const ValueKey('detail-save-and-rename-button')));
+    await _waitFor(
+        tester, () => find.byTooltip('编辑').hitTestable().evaluate().isNotEmpty);
+
+    final saved = (await fixture.repository.getGameById(fixture.id))!;
+    final expectedPath =
+        path.join(path.dirname(before.path), '[原厂商] 合成标题 已写入版本');
+    expect(saved.version, '已写入版本');
+    expect(saved.path, expectedPath);
+    expect(await Directory(expectedPath).exists(), isTrue);
+  }, skip: !Platform.isWindows);
+
+  for (final dark in [false, true]) {
+    testWidgets('详情编辑操作按钮可见边界和圆角一致（${dark ? '深色' : '浅色'}）', (tester) async {
+      await pumpDetail(tester,
+          theme: dark ? AppTheme.darkTheme() : AppTheme.lightTheme());
+      await tester.tap(find.byTooltip('编辑'));
+      final rename =
+          find.byKey(const ValueKey('detail-save-and-rename-button'));
+      await _waitFor(tester, () => rename.evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+
+      Finder surface(Finder button) =>
+          find.descendant(of: button, matching: find.byType(Material)).first;
+      final save = tester.getRect(surface(_saveButton()));
+      for (final button in [_cancelButton(), rename, _saveButton()]) {
+        final face = surface(button);
+        final bounds = tester.getRect(face);
+        expect(bounds.top, closeTo(save.top, 0.5));
+        expect(bounds.bottom, closeTo(save.bottom, 0.5));
+        expect(
+            tester.widget<Material>(face).shape,
+            isA<RoundedRectangleBorder>().having((shape) => shape.borderRadius,
+                '圆角', BorderRadius.circular(GlassConstants.radiusMedium)));
+      }
+    });
+  }
 
   for (final section in ['intro', 'guide']) {
     testWidgets('${section == 'intro' ? '正文' : '攻略'}编辑改回不提示，保存真实入库',

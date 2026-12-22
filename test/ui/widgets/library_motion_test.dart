@@ -123,6 +123,24 @@ void main() {
     expect(find.text('游戏18').hitTestable(), findsOneWidget);
   });
 
+  for (final poster in [false, true]) {
+    testWidgets('${poster ? '海报' : '列表'}视图在封面角落显示版本号', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1150, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final settings = _LibrarySettings();
+      settings.strings['game_list_view_mode'] = poster ? 'poster' : 'list';
+      await tester.pumpWidget(ProviderScope(
+          overrides: [sharedPreferencesProvider.overrideWithValue(settings)],
+          child: MaterialApp(
+              home: Scaffold(
+                  body: GameListWidget(games: [
+            Game(id: 1, path: 'versioned', title: '版本游戏', version: 'V2.0')
+          ])))));
+      await tester.pumpAndSettle();
+      expect(find.text('V2.0'), findsOneWidget);
+    });
+  }
+
   testWidgets('多选模式下回车勾选当前游戏并保留列表', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1150, 700));
     addTearDown(() => tester.binding.setSurfaceSize(null));

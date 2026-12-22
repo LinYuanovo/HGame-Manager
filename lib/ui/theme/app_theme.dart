@@ -219,6 +219,10 @@ abstract final class AppTypography {
 }
 
 abstract final class AppButtonStyles {
+  static const actionShape = RoundedRectangleBorder(
+      borderRadius:
+          BorderRadius.all(Radius.circular(GlassConstants.radiusMedium)));
+
   static WidgetStateProperty<Color?> controlOverlay(BuildContext context) {
     final primary = AppTheme.getPrimaryColor(context);
     return WidgetStateProperty.resolveWith((states) {
@@ -297,6 +301,7 @@ abstract final class AppButtonStyles {
   static ButtonStyle outline({Color? color, bool compact = false}) =>
       OutlinedButton.styleFrom(
         foregroundColor: color,
+        shape: actionShape,
         side: color == null ? null : BorderSide(color: color),
         padding: compact ? _compactPadding : null,
         minimumSize: compact ? Size.zero : null,
@@ -631,9 +636,7 @@ class AppTheme {
           padding: const EdgeInsets.symmetric(
               horizontal: GlassConstants.spacingLarge,
               vertical: GlassConstants.spacingCompact),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(GlassConstants.radiusMedium),
-          ),
+          shape: AppButtonStyles.actionShape,
           elevation: 0,
         ),
       ),
@@ -820,9 +823,7 @@ class AppTheme {
           padding: const EdgeInsets.symmetric(
               horizontal: GlassConstants.spacingLarge,
               vertical: GlassConstants.spacingCompact),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(GlassConstants.radiusMedium),
-          ),
+          shape: AppButtonStyles.actionShape,
           elevation: 0,
         ),
       ),

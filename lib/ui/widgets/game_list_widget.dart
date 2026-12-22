@@ -1553,6 +1553,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                             fit: BoxFit.cover,
                             borderRadius: BorderRadius.circular(
                                 GlassConstants.radiusSmall)),
+                        if (game.version?.trim().isNotEmpty == true)
+                          _buildVersionBadge(game, poster: false),
                         if (game.isCleared)
                           _buildClearedBadges(isBackupOnly, poster: false)
                         else if (game.isPlayed &&
@@ -1809,6 +1811,8 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
                           borderRadius: BorderRadius.vertical(
                               top:
                                   Radius.circular(GlassConstants.radiusLarge))),
+                      if (game.version?.trim().isNotEmpty == true)
+                        _buildVersionBadge(game, poster: true),
                       if (game.isCleared)
                         _buildClearedBadges(isBackupOnly, poster: true)
                       else if (game.isPlayed &&
@@ -2010,6 +2014,49 @@ class _GameListWidgetState extends ConsumerState<GameListWidget> {
           frameBuilder: appImageFrameBuilder,
           errorBuilder: (_, __, ___) => _buildCoverPlaceholder(width, height),
         ));
+  }
+
+  Widget _buildVersionBadge(Game game, {required bool poster}) {
+    final version = game.version!.trim();
+    return Positioned(
+      right: poster ? GlassConstants.spacingSmall : GlassConstants.spacingTiny,
+      bottom: poster ? GlassConstants.spacingSmall : GlassConstants.spacingTiny,
+      left: 0,
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: poster
+                ? GlassConstants.spacingTight
+                : GlassConstants.spacingMicro,
+            vertical: GlassConstants.spacingMicro,
+          ),
+          decoration: BoxDecoration(
+            color: AppTheme.getPrimaryColor(context).withValues(alpha: 0.82),
+            borderRadius: BorderRadius.circular(poster
+                ? GlassConstants.radiusCompact
+                : GlassConstants.radiusTiny),
+            border: Border.all(
+              color:
+                  AppTheme.getBorderLightColor(context).withValues(alpha: 0.2),
+              width: GlassConstants.spacingHairline,
+            ),
+          ),
+          child: Text(
+            version,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: poster
+                  ? GlassConstants.fontControl
+                  : GlassConstants.fontSmall,
+              color: AppTheme.getOnPrimaryColor(context),
+              fontWeight: AppTypography.medium,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildCoverPlaceholder(double? width, double? height) {

@@ -406,6 +406,31 @@ void main() {
     expect(await File(path.join(game.path, 'game.exe')).readAsString(), '测试程序');
   }, skip: !Platform.isWindows);
 
+  test('版本只变化时保存并按规则重命名文件夹', () async {
+    final game = await createGame();
+    final edited = game.copyWith(version: 'V2.0');
+    final rename = FolderRenameService(gameRepository: repository);
+    final name = await rename.buildNewFolderName(edited);
+    final destination = path.join(temporary.path, name!);
+
+    final result = await GameTagEditService(repository: repository).saveDetails(
+        previous: game,
+        edited: edited,
+        tags: edited.tags,
+        metadataChanges: const {'version': 'V2.0'},
+        destinationPath: destination,
+        sourceUrl: edited.sourceUrl,
+        missingOriginalPath: null);
+
+    expect(result.saved.path, destination);
+    expect(await Directory(destination).exists(), isTrue);
+    expect((await repository.getGameById(game.id!))?.version, 'V2.0');
+    expect(
+        jsonDecode(await GameDataPaths.metadataFile(destination)
+            .readAsString())['version'],
+        'V2.0');
+  }, skip: !Platform.isWindows);
+
   test('重新添加已有元数据的目录时保留手动名称', () async {
     final game = await createGame();
     await GameTagEditService(repository: repository).saveTags(
