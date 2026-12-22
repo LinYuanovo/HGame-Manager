@@ -4592,7 +4592,7 @@ class _GameDetailDialogState extends ConsumerState<GameDetailDialog> {
 
       final metadataChanges = <String, dynamic>{
         'maker': updatedGame.maker,
-        if (newVersion != null) 'version': newVersion,
+        'version': newVersion,
         if (newIntro != null) 'intro': newIntro,
         if (newFeatures != null) 'features': newFeatures,
         if (newChangelog != null) 'changelog': newChangelog,

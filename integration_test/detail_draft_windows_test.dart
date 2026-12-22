@@ -16,6 +16,7 @@ import 'package:hgame_manager/core/repositories/tag_repository.dart';
 import 'package:hgame_manager/core/services/game_data_migration_service.dart';
 import 'package:hgame_manager/core/utils/app_paths.dart';
 import 'package:hgame_manager/core/utils/app_settings.dart';
+import 'package:hgame_manager/core/utils/game_data_paths.dart';
 import 'package:hgame_manager/ui/pages/games/game_detail_page.dart';
 import 'package:hgame_manager/ui/theme/app_theme.dart';
 import 'package:hgame_manager/ui/widgets/picture_motion.dart';
@@ -343,6 +344,29 @@ void main() {
     expect(saved.version, '已写入版本');
     expect(saved.path, expectedPath);
     expect(await Directory(expectedPath).exists(), isTrue);
+    expect(
+        jsonDecode(await GameDataPaths.metadataFile(expectedPath)
+            .readAsString())['version'],
+        '已写入版本');
+
+    await tester.tap(find.byTooltip('编辑'));
+    await tester.pumpAndSettle();
+    await _typeIn(
+        tester, find.byKey(const ValueKey('detail-version-field')), '');
+    await tester
+        .tap(find.byKey(const ValueKey('detail-save-and-rename-button')));
+    await _waitFor(
+        tester, () => find.byTooltip('编辑').hitTestable().evaluate().isNotEmpty);
+
+    final cleared = (await fixture.repository.getGameById(fixture.id))!;
+    final clearedPath = path.join(path.dirname(before.path), '[原厂商] 合成标题');
+    expect(cleared.version, isNull);
+    expect(cleared.path, clearedPath);
+    expect(await Directory(clearedPath).exists(), isTrue);
+    expect(
+        jsonDecode(await GameDataPaths.metadataFile(clearedPath)
+            .readAsString())['version'],
+        isNull);
   }, skip: !Platform.isWindows);
 
   for (final dark in [false, true]) {
